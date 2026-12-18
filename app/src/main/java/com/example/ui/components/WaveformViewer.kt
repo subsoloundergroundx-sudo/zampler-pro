@@ -1,0 +1,169 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.HelveticaFontFamily
+import com.example.ui.theme.PastelPink
+import com.example.ui.theme.RetroBorder
+import com.example.ui.theme.RetroDarkBg
+import com.example.ui.theme.RetroPlayGreen
+
+@Composable
+fun WaveformViewer(
+    waveformPoints: List<Float>,
+    cropStart: Float,
+    cropEnd: Float,
+    onCropChange: (Float, Float) -> Unit,
+    activeColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(110.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(RetroDarkBg)
+            .border(1.dp, RetroBorder, RoundedCornerShape(6.dp))
+            .testTag("waveform_viewer")
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+                .pointerInput(cropStart, cropEnd) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val widthPx = size.width.toFloat()
+                        val deltaNorm = dragAmount.x / widthPx
+                        val touchXNorm = (change.position.x / widthPx).coerceIn(0f, 1f)
+
+                        // If closer to start handle, adjust start; otherwise adjust end
+                        val distStart = kotlin.math.abs(touchXNorm - cropStart)
+                        val distEnd = kotlin.math.abs(touchXNorm - cropEnd)
+
+                        if (distStart < distEnd) {
+                            val newStart = (cropStart + deltaNorm).coerceIn(0f, cropEnd - 0.05f)
+                            onCropChange(newStart, cropEnd)
+                        } else {
+                            val newEnd = (cropEnd + deltaNorm).coerceIn(cropStart + 0.05f, 1f)
+                            onCropChange(cropStart, newEnd)
+                        }
+                    }
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val midY = h / 2f
+
+            // 1. Draw 8-bit oscilloscope grid lines
+            val gridColor = Color(0x1A7EE787)
+            val numGridLines = 8
+            for (i in 1..numGridLines) {
+                val gx = (w / numGridLines) * i
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+            }
+            drawLine(gridColor, Offset(0f, midY), Offset(w, midY), strokeWidth = 1f)
+
+            // 2. Draw Waveform Peaks
+            val points = if (waveformPoints.isNotEmpty()) waveformPoints else List(64) { 0.2f }
+            val step = w / points.size.toFloat()
+
+            val wavePath = Path()
+            wavePath.moveTo(0f, midY)
+
+            for (i in points.indices) {
+                val px = i * step
+                val peakH = (points[i] * (midY - 4f)).coerceIn(2f, midY - 2f)
+                drawLine(
+                    color = activeColor.copy(alpha = 0.85f),
+                    start = Offset(px, midY - peakH),
+                    end = Offset(px, midY + peakH),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+
+            // 3. Dim out cropped regions
+            val startPx = cropStart * w
+            val endPx = cropEnd * w
+
+            // Left dimmed region
+            drawRect(
+                color = Color.Black.copy(alpha = 0.55f),
+                topLeft = Offset(0f, 0f),
+                size = androidx.compose.ui.geometry.Size(startPx, h)
+            )
+
+            // Right dimmed region
+            drawRect(
+                color = Color.Black.copy(alpha = 0.55f),
+                topLeft = Offset(endPx, 0f),
+                size = androidx.compose.ui.geometry.Size(w - endPx, h)
+            )
+
+            // 4. Crop Handles with Visual Arrow Icons
+            // Start Handle (Left Marker) with cyan/green line
+            drawLine(
+                color = RetroPlayGreen,
+                start = Offset(startPx, 0f),
+                end = Offset(startPx, h),
+                strokeWidth = 3.dp.toPx()
+            )
+
+            // End Handle (Right Marker) with pink line
+            drawLine(
+                color = PastelPink,
+                start = Offset(endPx, 0f),
+                end = Offset(endPx, h),
+                strokeWidth = 3.dp.toPx()
+            )
+        }
+
+        // Overlay Arrow Icons on crop boundaries
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 6.dp, top = 4.dp)
+        ) {
+            Text(
+                text = "◄ CROP",
+                fontFamily = HelveticaFontFamily,
+                fontSize = 10.sp,
+                color = RetroPlayGreen
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 6.dp, top = 4.dp)
+        ) {
+            Text(
+                text = "CROP ►",
+                fontFamily = HelveticaFontFamily,
+                fontSize = 10.sp,
+                color = PastelPink
+            )
+        }
+    }
+}

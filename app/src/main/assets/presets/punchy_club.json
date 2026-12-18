@@ -1,0 +1,24 @@
+{
+  "name": "PUNCHY CLUB MASTER",
+  "category": "DANCE",
+  "description": "High-impact compression with 5dB makeup gain and subtle stereo widening delay",
+  "params": {
+    "comp_bypass": 0.0,
+    "comp_thresh": -14.0,
+    "comp_ratio": 5.0,
+    "comp_attack": 8.0,
+    "comp_release": 80.0,
+    "comp_makeup": 5.0,
+    "comp_wet": 1.0,
+    "filter_bypass": 1.0,
+    "crush_bypass": 1.0,
+    "delay_bypass": 0.0,
+    "delay_time": 0.125,
+    "delay_feedback": 0.20,
+    "delay_wet": 0.18,
+    "reverb_bypass": 0.0,
+    "reverb_size": 0.25,
+    "reverb_damp": 0.40,
+    "reverb_wet": 0.15
+  }
+}

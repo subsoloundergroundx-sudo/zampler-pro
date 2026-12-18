@@ -1,0 +1,28 @@
+{
+  "name": "LO-FI RETRO 12-BIT",
+  "category": "LO-FI",
+  "description": "Downsampled 12-bit crunch with aggressive tape saturation and dark lowpass filtering",
+  "params": {
+    "crush_bypass": 0.0,
+    "crush_rate": 3.0,
+    "crush_depth": 0.55,
+    "crush_wet": 0.85,
+    "filter_bypass": 0.0,
+    "filter_cutoff": 4200.0,
+    "filter_res": 0.25,
+    "filter_type": 0.0,
+    "filter_wet": 1.0,
+    "delay_bypass": 1.0,
+    "reverb_bypass": 0.0,
+    "reverb_size": 0.35,
+    "reverb_damp": 0.70,
+    "reverb_wet": 0.25,
+    "comp_bypass": 0.0,
+    "comp_thresh": -18.0,
+    "comp_ratio": 6.0,
+    "comp_attack": 5.0,
+    "comp_release": 80.0,
+    "comp_makeup": 4.0,
+    "comp_wet": 1.0
+  }
+}

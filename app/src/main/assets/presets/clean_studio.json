@@ -1,0 +1,21 @@
+{
+  "name": "CLEAN STUDIO",
+  "category": "STUDIO",
+  "description": "Transparent dynamics control with light parallel reverb",
+  "params": {
+    "comp_bypass": 0.0,
+    "comp_thresh": -10.0,
+    "comp_ratio": 2.5,
+    "comp_attack": 20.0,
+    "comp_release": 150.0,
+    "comp_makeup": 1.5,
+    "comp_wet": 1.0,
+    "filter_bypass": 1.0,
+    "crush_bypass": 1.0,
+    "delay_bypass": 1.0,
+    "reverb_bypass": 0.0,
+    "reverb_size": 0.30,
+    "reverb_damp": 0.60,
+    "reverb_wet": 0.12
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "zampler",
+  "description": "8-bit retro-futuristic audio sampler and mastering processor powered by high-performance Oboe C++ audio engine. ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
