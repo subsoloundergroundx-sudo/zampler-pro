@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.example.NativeEngine
 import com.example.PadMode
 import com.example.PadUiModel
+import com.example.core.PerformanceScheduler
 import com.example.ui.theme.HelveticaFontFamily
 import com.example.ui.theme.PastelBlue
 import com.example.ui.theme.PastelMint
@@ -153,7 +154,7 @@ fun PadEditView(
     LaunchedEffect(padIndex) {
         while (isActive) {
             playheadPosition = NativeEngine.getPadPlayhead(padIndex)
-            delay(33) // ~30 fps
+            delay(PerformanceScheduler.telemetryIntervalMs(isPlaying = true))
         }
     }
 
@@ -436,11 +437,16 @@ fun PadEditView(
                             .width(48.dp)
                             .fillMaxHeight()
                             .testTag("start_handle_touch_area")
-                            .pointerInput(totalFrames, snapZeroCrossing) {
-                                detectDragGestures { change, dragAmount ->
+                            .pointerInput(totalFrames, snapZeroCrossing, containerWidthPx) {
+                                var accumX = 0f
+                                detectDragGestures(
+                                    onDragStart = {
+                                        accumX = (startFrame.toFloat() / totalFrames.toFloat().coerceAtLeast(1f)) * containerWidthPx
+                                    }
+                                ) { change, dragAmount ->
                                     change.consume()
-                                    val currentX = with(density) { startHandleXDp.toPx() } + dragAmount.x
-                                    val newFraction = (currentX / containerWidthPx).coerceIn(0f, 1f)
+                                    accumX = (accumX + dragAmount.x).coerceIn(0f, containerWidthPx)
+                                    val newFraction = (accumX / containerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     var newFrame = (newFraction * totalFrames).roundToInt()
                                     newFrame = newFrame.coerceIn(0, (endFrame - 32).coerceAtLeast(0))
 
@@ -491,11 +497,16 @@ fun PadEditView(
                             .width(48.dp)
                             .fillMaxHeight()
                             .testTag("end_handle_touch_area")
-                            .pointerInput(totalFrames, snapZeroCrossing) {
-                                detectDragGestures { change, dragAmount ->
+                            .pointerInput(totalFrames, snapZeroCrossing, containerWidthPx) {
+                                var accumX = containerWidthPx
+                                detectDragGestures(
+                                    onDragStart = {
+                                        accumX = (endFrame.toFloat() / totalFrames.toFloat().coerceAtLeast(1f)) * containerWidthPx
+                                    }
+                                ) { change, dragAmount ->
                                     change.consume()
-                                    val currentX = with(density) { endHandleXDp.toPx() } + dragAmount.x
-                                    val newFraction = (currentX / containerWidthPx).coerceIn(0f, 1f)
+                                    accumX = (accumX + dragAmount.x).coerceIn(0f, containerWidthPx)
+                                    val newFraction = (accumX / containerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     var newFrame = (newFraction * totalFrames).roundToInt()
                                     newFrame = newFrame.coerceIn((startFrame + 32).coerceAtMost(totalFrames), totalFrames)
 

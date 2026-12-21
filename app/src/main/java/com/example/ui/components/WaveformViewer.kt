@@ -47,28 +47,37 @@ fun WaveformViewer(
             .border(1.dp, RetroBorder, RoundedCornerShape(6.dp))
             .testTag("waveform_viewer")
     ) {
+        val currentCropStart = androidx.compose.runtime.rememberUpdatedState(cropStart)
+        val currentCropEnd = androidx.compose.runtime.rememberUpdatedState(cropEnd)
+        val currentOnCropChange = androidx.compose.runtime.rememberUpdatedState(onCropChange)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 4.dp, vertical = 6.dp)
-                .pointerInput(cropStart, cropEnd) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val widthPx = size.width.toFloat()
-                        val deltaNorm = dragAmount.x / widthPx
-                        val touchXNorm = (change.position.x / widthPx).coerceIn(0f, 1f)
-
-                        // If closer to start handle, adjust start; otherwise adjust end
-                        val distStart = kotlin.math.abs(touchXNorm - cropStart)
-                        val distEnd = kotlin.math.abs(touchXNorm - cropEnd)
-
-                        if (distStart < distEnd) {
-                            val newStart = (cropStart + deltaNorm).coerceIn(0f, cropEnd - 0.05f)
-                            onCropChange(newStart, cropEnd)
-                        } else {
-                            val newEnd = (cropEnd + deltaNorm).coerceIn(cropStart + 0.05f, 1f)
-                            onCropChange(cropStart, newEnd)
+                .pointerInput(Unit) {
+                    var draggingStart = true
+                    var accumStart = 0f
+                    var accumEnd = 1f
+                    detectDragGestures(
+                        onDragStart = { startOffset ->
+                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                            val touchXNorm = (startOffset.x / widthPx).coerceIn(0f, 1f)
+                            accumStart = currentCropStart.value
+                            accumEnd = currentCropEnd.value
+                            val distStart = kotlin.math.abs(touchXNorm - accumStart)
+                            val distEnd = kotlin.math.abs(touchXNorm - accumEnd)
+                            draggingStart = distStart <= distEnd
                         }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        val deltaNorm = dragAmount.x / widthPx
+                        if (draggingStart) {
+                            accumStart = (accumStart + deltaNorm).coerceIn(0f, (accumEnd - 0.05f).coerceAtLeast(0f))
+                        } else {
+                            accumEnd = (accumEnd + deltaNorm).coerceIn((accumStart + 0.05f).coerceAtMost(1f), 1f)
+                        }
+                        currentOnCropChange.value(accumStart, accumEnd)
                     }
                 }
         ) {

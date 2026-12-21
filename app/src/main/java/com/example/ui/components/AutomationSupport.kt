@@ -3,6 +3,14 @@ package com.example.ui.components
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.project.AutomationPoint
 import com.example.project.AutomationTargetType
+import com.example.project.TimelineAutomationClip
+
+data class AutomationParamKey(
+    val targetType: AutomationTargetType,
+    val targetId: Int = 0,
+    val targetSubId: Int = 0,
+    val targetParamId: Int = 0
+)
 
 data class AutomationTargetSpec(
     val label: String,
@@ -20,10 +28,18 @@ data class AutomationTargetSpec(
         if (kotlin.math.abs(span) < 1e-6f) return 0.5f
         return ((currentValue - minValue) / span).coerceIn(0f, 1f)
     }
+
+    fun key(): AutomationParamKey = AutomationParamKey(
+        targetType = targetType,
+        targetId = targetId,
+        targetSubId = targetSubId,
+        targetParamId = targetParamId
+    )
 }
 
 val LocalAutomationCreator = staticCompositionLocalOf<((AutomationTargetSpec) -> Unit)?> { null }
 val LocalAutomationRecorder = staticCompositionLocalOf<((AutomationTargetSpec) -> Unit)?> { null }
+val LocalLiveAutomationValues = staticCompositionLocalOf<Map<AutomationParamKey, Float>> { emptyMap() }
 
 fun createDefaultAutomationPoints(
     currentNorm: Float,
@@ -52,4 +68,27 @@ fun evaluateAutomationNorm(points: List<AutomationPoint>, localBeat: Float): Flo
         }
     }
     return sorted.last().valueNorm
+}
+
+fun evaluateAutomationClipsMap(
+    clips: List<TimelineAutomationClip>,
+    beat: Float
+): Map<AutomationParamKey, Float> {
+    if (clips.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<AutomationParamKey, Float>()
+    for (clip in clips) {
+        if (clip.mute || clip.points.isEmpty()) continue
+        val endBeat = clip.startBeat + clip.lengthBeats
+        if (beat < clip.startBeat || beat > endBeat) continue
+        val norm = evaluateAutomationNorm(clip.points, beat - clip.startBeat)
+        val value = clip.minValue + norm * (clip.maxValue - clip.minValue)
+        val key = AutomationParamKey(
+            targetType = clip.targetType,
+            targetId = clip.targetId,
+            targetSubId = clip.targetSubId,
+            targetParamId = clip.targetParamId
+        )
+        result[key] = value
+    }
+    return result
 }

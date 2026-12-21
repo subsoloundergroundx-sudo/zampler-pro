@@ -22,6 +22,8 @@ fun PadSamplerTheme(
             AppThemeStyle.BITWIG -> Color(0xFFFFB300)
             AppThemeStyle.DARK_HARDWARE_SYNTH -> Color(0xFF00E5FF)
             AppThemeStyle.RETRO_KOALA -> PastelYellow
+            AppThemeStyle.LOGIC_PRO -> Color(0xFF34C770)
+            AppThemeStyle.EIGHT_BIT_LITE -> Color(0xFFFFD447)
         },
         background = visuals.bgPrimary,
         surface = visuals.bgPanel,

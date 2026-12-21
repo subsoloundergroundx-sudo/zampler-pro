@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.NativeEngine
 import com.example.PadUiModel
+import com.example.core.PerformanceScheduler
 import com.example.project.AutomationTargetType
 import com.example.project.MixerChannelConfig
 import com.example.project.MixerSlotConfig
@@ -91,6 +92,12 @@ import kotlin.math.log10
 private val MainMasterStripBg = Color(0xFF332670)
 private val MainMasterSlotEmpty = Color(0xFF3C2E82)
 
+enum class MixerStripSize(val label: String, val stripWidthDp: Int, val mainWidthDp: Int, val gapDp: Int) {
+    SMALL("SM", stripWidthDp = 36, mainWidthDp = 44, gapDp = 2),
+    MEDIUM("MD", stripWidthDp = 74, mainWidthDp = 96, gapDp = 4),
+    BIG("LG", stripWidthDp = 108, mainWidthDp = 128, gapDp = 5)
+}
+
 @Composable
 fun MixerView(
     channels: List<MixerChannelConfig>,
@@ -113,6 +120,8 @@ fun MixerView(
     var routingChannelIndex by remember { mutableStateOf<Int?>(null) }
     var pluginPickerSlot by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var openPopupSlot by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var copiedPluginChain by remember { mutableStateOf<List<MixerSlotConfig>?>(null) }
+    var stripSize by remember { mutableStateOf(MixerStripSize.BIG) }
 
     val channelPeaksL = remember { FloatArray(NativeEngine.NUM_MIXER_CHANNELS) }
     val channelPeaksR = remember { FloatArray(NativeEngine.NUM_MIXER_CHANNELS) }
@@ -164,7 +173,7 @@ fun MixerView(
                 masterCorrelation = (masterCorrelation + (1.0f - masterCorrelation) * 0.25f)
                 if (any) meterTick++
             }
-            delay(33L)
+            delay(PerformanceScheduler.telemetryIntervalMs(isPlaying = isEngineRunning))
         }
     }
 
@@ -184,7 +193,7 @@ fun MixerView(
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            // Koala Top Readout Row: CPU: XX% + MIXER label
+            // Koala Top Readout Row: CPU: XX% + FL Studio Size Mode Selector (SM / MD / LG)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -201,15 +210,55 @@ fun MixerView(
                     modifier = Modifier.testTag("mixer_cpu_label")
                 )
 
-                Text(
-                    text = if (isCompactWidth) "10×10 MIXER" else "MIXER 10 CH × 10 SLOTS • TAP CH TO ROUTE",
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp,
-                    color = KoalaCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!isCompactWidth) {
+                        Text(
+                            text = "10 CH",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = KoalaCyan,
+                            modifier = Modifier.padding(end = 3.dp)
+                        )
+                    }
+                    MixerStripSize.entries.forEach { mode ->
+                        val active = stripSize == mode
+                        val tag = when (mode) {
+                            MixerStripSize.SMALL -> "mixer_size_small"
+                            MixerStripSize.MEDIUM -> "mixer_size_medium"
+                            MixerStripSize.BIG -> "mixer_size_big"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clickable { stripSize = mode }
+                                .padding(vertical = 8.dp, horizontal = 2.dp)
+                                .testTag(tag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (active) KoalaCyan else KoalaMixerSlotEmpty)
+                                    .border(1.dp, if (active) Color.White else KoalaMixerBorder, RoundedCornerShape(4.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontFamily = HelveticaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp,
+                                    color = if (active) Color.Black else RetroTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Horizontal Scrollable 10 Channel Strips + Rightmost MAIN Mastering Bus Strip
@@ -224,7 +273,7 @@ fun MixerView(
                     .fillMaxWidth()
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(stripSize.gapDp.dp)
             ) {
                 for (chIdx in 0 until NativeEngine.NUM_MIXER_CHANNELS) {
                     val ch = channels.getOrNull(chIdx) ?: MixerChannelConfig(chIdx)
@@ -232,6 +281,7 @@ fun MixerView(
 
                     KoalaChannelStrip(
                         channel = ch,
+                        stripSize = stripSize,
                         routedPads = routedPads,
                         peakL = channelPeaksL[chIdx],
                         peakR = channelPeaksR[chIdx],
@@ -267,6 +317,7 @@ fun MixerView(
                 // Rightmost MAIN Master Bus Strip: brighter surface, 10 mastering plugin slots, LUFS & Stereo Phase meters
                 KoalaMainStrip(
                     masterChannel = masterBus,
+                    stripSize = stripSize,
                     masterVolume = masterVolume,
                     masterMuted = masterMuted,
                     peakL = masterPeakL,
@@ -329,7 +380,8 @@ fun MixerView(
                         }
                         val curSlot = updatedSlots[slotIdx]
                         val newParams = curSlot.params.toMutableList()
-                        while (newParams.size < 6) newParams.add(0.5f)
+                        val needSize = maxOf(6, pIdx + 1)
+                        while (newParams.size < needSize) newParams.add(0.5f)
                         newParams[pIdx] = v
                         updatedSlots[slotIdx] = curSlot.copy(params = newParams)
                         curCh.copy(slots = updatedSlots)
@@ -365,7 +417,16 @@ fun MixerView(
                     }
                     openPopupSlot = null
                 },
-                onDismiss = { openPopupSlot = null }
+                onDismiss = { openPopupSlot = null },
+                onMoveSlot = { delta ->
+                    val targetSlot = (slotIdx + delta).coerceIn(0, NativeEngine.NUM_MIXER_SLOTS - 1)
+                    if (targetSlot != slotIdx) {
+                        val reordered = reorderMixerSlots(ch.slots, slotIdx, targetSlot)
+                        syncChannelChainToNative(chIdx, reordered)
+                        onUpdateChannel(chIdx) { curCh -> curCh.copy(slots = reordered) }
+                        openPopupSlot = chIdx to targetSlot
+                    }
+                }
             )
         }
     }
@@ -414,12 +475,23 @@ fun MixerView(
         )
     }
 
-    // 3. Channel Header Routing & Pan Pop-Up Dialog
+    // 3. Channel Header Routing, Pan & FX Chain Copy/Paste Pop-Up Dialog
     routingChannelIndex?.let { chIdx ->
         val ch = channels.getOrNull(chIdx) ?: MixerChannelConfig(chIdx)
         ChannelRoutingDialog(
             channel = ch,
             pads = pads,
+            hasCopiedChain = copiedPluginChain != null,
+            onCopyChain = {
+                copiedPluginChain = cloneMixerPluginChain(ch.slots)
+            },
+            onPasteChain = {
+                copiedPluginChain?.let { src ->
+                    val cloned = cloneMixerPluginChain(src)
+                    syncChannelChainToNative(chIdx, cloned)
+                    onUpdateChannel(chIdx) { it.copy(slots = cloned) }
+                }
+            },
             onAssignPadToChannel = onAssignPadToChannel,
             onPanChange = { v -> NativeEngine.setMixerChannelPan(chIdx, v) },
             onPanCommit = { v ->
@@ -431,9 +503,24 @@ fun MixerView(
     }
 }
 
+private fun syncChannelChainToNative(channelIndex: Int, slots: List<MixerSlotConfig>) {
+    if (!NativeEngine.isAvailable) return
+    for (i in 0 until NativeEngine.NUM_MIXER_SLOTS) {
+        val s = slots.getOrNull(i) ?: MixerSlotConfig(slotIndex = i)
+        NativeEngine.setMixerSlotPlugin(channelIndex, i, s.pluginType)
+        NativeEngine.setMixerSlotBypass(channelIndex, i, s.bypassed)
+        if (s.pluginType != 0) {
+            s.params.forEachIndexed { pIdx, pv ->
+                NativeEngine.setMixerSlotParam(channelIndex, i, pIdx, pv)
+            }
+        }
+    }
+}
+
 @Composable
 private fun KoalaChannelStrip(
     channel: MixerChannelConfig,
+    stripSize: MixerStripSize,
     routedPads: List<Int>,
     peakL: Float,
     peakR: Float,
@@ -447,10 +534,201 @@ private fun KoalaChannelStrip(
     onToggleSolo: () -> Unit
 ) {
     val chIdx = channel.channelIndex
+    val isSmall = stripSize == MixerStripSize.SMALL
+    val isMedium = stripSize == MixerStripSize.MEDIUM
+    val activeSlotCount = channel.slots.count { MixerPluginId.fromId(it.pluginType) != MixerPluginId.NONE }
+
+    if (isSmall) {
+        // FL Studio Thin Compact Strip (36dp wide): all 10 channels fit simultaneously on phone width
+        val peakMax = maxOf(peakL, peakR).coerceIn(0f, 1.15f)
+        Column(
+            modifier = Modifier
+                .width(stripSize.stripWidthDp.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(4.dp))
+                .background(KoalaMixerStripBg)
+                .border(1.dp, if (channel.solo) KoalaCyan else KoalaMixerBorder, RoundedCornerShape(4.dp))
+                .padding(2.dp)
+                .testTag("mixer_channel_$chIdx"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            // Compact Channel Number Header (tap to route)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (routedPads.isNotEmpty()) KoalaCyan.copy(alpha = 0.25f) else KoalaMixerSlotEmpty)
+                    .border(1.dp, if (routedPads.isNotEmpty()) KoalaCyan else KoalaMixerBorder.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
+                    .clickable { onOpenRouting() }
+                    .testTag("mixer_ch_header_$chIdx"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "${chIdx + 1}",
+                        fontFamily = HelveticaFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                    if (activeSlotCount > 0) {
+                        Text(
+                            text = "${activeSlotCount}FX",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 6.sp,
+                            color = KoalaCyan,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Scrollable stacked FX plugin slots list (zero squishing/clipping in SMALL mode)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.42f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(KoalaMixerSlotEmpty.copy(alpha = 0.45f))
+                    .border(1.dp, KoalaMixerBorder.copy(alpha = 0.4f), RoundedCornerShape(3.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(1.dp)
+                    .testTag("mixer_small_fx_list_$chIdx"),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                for (s in 0 until NativeEngine.NUM_MIXER_SLOTS) {
+                    val slot = channel.slots.getOrNull(s) ?: MixerSlotConfig(s)
+                    val plugin = MixerPluginId.fromId(slot.pluginType)
+                    val loaded = plugin != MixerPluginId.NONE
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                when {
+                                    loaded && slot.bypassed -> KoalaCyan.copy(alpha = 0.30f)
+                                    loaded -> KoalaCyan
+                                    else -> KoalaMixerSlotEmpty
+                                }
+                            )
+                            .clickable { onSlotClick(s) }
+                            .padding(horizontal = 2.dp)
+                            .testTag("mixer_slot_${chIdx}_$s"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (loaded) plugin.shortName.take(4) else "S${s + 1}",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 6.5.sp,
+                            color = when {
+                                !loaded -> RetroTextSecondary.copy(alpha = 0.6f)
+                                slot.bypassed -> Color.White.copy(alpha = 0.6f)
+                                else -> Color.Black
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip
+                        )
+                    }
+                }
+            }
+
+            // Slim Fader + Thin Peak Meter Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(KoalaMixerSlotEmpty.copy(alpha = 0.65f))
+                    .border(1.dp, KoalaMixerBorder.copy(alpha = 0.4f), RoundedCornerShape(3.dp))
+                    .padding(1.dp),
+                horizontalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                KoalaCoralVerticalFader(
+                    keyId = "ch_fader_sm_$chIdx",
+                    initial = channel.volume,
+                    defaultValue = 1.0f,
+                    onDragValue = onVolumeDrag,
+                    onCommitValue = onVolumeCommit,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("mixer_fader_$chIdx")
+                )
+                Canvas(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .fillMaxHeight()
+                ) {
+                    drawRect(color = Color(0xFF0A0D16), size = size)
+                    val frac = (peakMax / 1.15f).coerceIn(0f, 1f)
+                    val fillH = size.height * frac
+                    val color = when {
+                        peakMax > 0.96f -> KoalaCoral
+                        peakMax > 0.72f -> Color(0xFFF2C94C)
+                        else -> KoalaCyan
+                    }
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(0f, size.height - fillH),
+                        size = Size(size.width, fillH)
+                    )
+                }
+            }
+
+            // Compact Mute Toggle
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (channel.mute) KoalaCoral else KoalaMixerSlotEmpty)
+                    .border(1.dp, if (channel.mute) KoalaCoral else KoalaMixerBorder, RoundedCornerShape(3.dp))
+                    .clickable { onToggleMute() }
+                    .testTag("mixer_mute_$chIdx"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "M",
+                    fontFamily = HelveticaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = if (channel.mute) Color.White else KoalaCoral
+                )
+            }
+
+            // Compact Solo Toggle
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (channel.solo) KoalaCyan else KoalaMixerSlotEmpty)
+                    .border(1.dp, if (channel.solo) KoalaCyan else KoalaMixerBorder, RoundedCornerShape(3.dp))
+                    .clickable { onToggleSolo() }
+                    .testTag("mixer_solo_$chIdx"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "S",
+                    fontFamily = HelveticaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    color = if (channel.solo) Color.Black else KoalaCyan
+                )
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
-            .width(108.dp)
+            .width(stripSize.stripWidthDp.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(6.dp))
             .background(KoalaMixerStripBg)
@@ -593,7 +871,7 @@ private fun KoalaChannelStrip(
                 holdL = holdL,
                 holdR = holdR,
                 modifier = Modifier
-                    .width(46.dp)
+                    .width(if (isMedium) 24.dp else 46.dp)
                     .fillMaxHeight()
             )
         }
@@ -609,7 +887,7 @@ private fun KoalaChannelStrip(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .sizeIn(minWidth = if (isMedium) 30.dp else 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (channel.mute) KoalaCoral else KoalaMixerSlotEmpty)
                     .border(
@@ -625,7 +903,7 @@ private fun KoalaChannelStrip(
                     text = "M",
                     fontFamily = HelveticaFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
+                    fontSize = if (isMedium) 11.sp else 13.sp,
                     color = if (channel.mute) Color.White else KoalaCoral
                 )
             }
@@ -633,7 +911,7 @@ private fun KoalaChannelStrip(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .sizeIn(minWidth = if (isMedium) 30.dp else 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (channel.solo) KoalaCyan else KoalaMixerSlotEmpty)
                     .border(
@@ -649,7 +927,7 @@ private fun KoalaChannelStrip(
                     text = "S",
                     fontFamily = HelveticaFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
+                    fontSize = if (isMedium) 11.sp else 13.sp,
                     color = if (channel.solo) Color.Black else KoalaCyan
                 )
             }
@@ -660,6 +938,7 @@ private fun KoalaChannelStrip(
 @Composable
 private fun KoalaMainStrip(
     masterChannel: MixerChannelConfig,
+    stripSize: MixerStripSize,
     masterVolume: Float,
     masterMuted: Boolean,
     peakL: Float,
@@ -677,7 +956,7 @@ private fun KoalaMainStrip(
 
     Column(
         modifier = Modifier
-            .width(128.dp)
+            .width(stripSize.mainWidthDp.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(6.dp))
             .background(MainMasterStripBg)
@@ -961,17 +1240,20 @@ private fun KoalaCoralVerticalFader(
     modifier: Modifier = Modifier
 ) {
     val autoCreator = LocalAutomationCreator.current
+    val liveAuto = LocalLiveAutomationValues.current
     val haptic = LocalHapticFeedback.current
     var showMenu by remember { mutableStateOf(false) }
     var localValue by remember(keyId, initial) { mutableFloatStateOf(initial.coerceIn(0f, 1.25f)) }
+    val autoKey = remember(keyId, automationSpecBuilder) { automationSpecBuilder?.invoke(initial)?.key() }
+    val displayValue = autoKey?.let { liveAuto[it] }?.coerceIn(0f, 1.25f) ?: localValue
     val dragHolder = remember(keyId) { floatArrayOf(localValue) }
     SideEffect { dragHolder[0] = localValue }
 
-    val dbLabel = remember(localValue) {
+    val dbLabel = remember(displayValue) {
         when {
-            localValue <= 0.002f -> "-∞ dB"
+            displayValue <= 0.002f -> "-∞ dB"
             else -> {
-                val db = 20f * log10(localValue)
+                val db = 20f * log10(displayValue)
                 if (abs(db) < 0.05f) "0.0 dB" else "%.1f dB".format(db)
             }
         }
@@ -1039,7 +1321,7 @@ private fun KoalaCoralVerticalFader(
     ) {
         // Coral Solid Fill Bar from bottom up
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val norm = (localValue / 1.25f).coerceIn(0f, 1f)
+            val norm = (displayValue / 1.25f).coerceIn(0f, 1f)
             val fillH = size.height * norm
             if (fillH > 1f) {
                 drawRect(
@@ -1185,6 +1467,9 @@ private fun KoalaStereoVuMeter(
 private fun ChannelRoutingDialog(
     channel: MixerChannelConfig,
     pads: Map<Int, PadUiModel>,
+    hasCopiedChain: Boolean,
+    onCopyChain: () -> Unit,
+    onPasteChain: () -> Unit,
     onAssignPadToChannel: (padIndex: Int, channelIndex: Int) -> Unit,
     onPanChange: (Float) -> Unit,
     onPanCommit: (Float) -> Unit,
@@ -1193,40 +1478,63 @@ private fun ChannelRoutingDialog(
     val chIdx = channel.channelIndex
     var selectedBank by remember { mutableIntStateOf(0) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = RetroPanelBg,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "CH ${chIdx + 1} • PAD ROUTING",
-                        fontFamily = HelveticaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = KoalaCyan
-                    )
-                    Text(
-                        text = "Tap pads across banks □ × ○ △ to route to CH ${chIdx + 1}",
-                        fontFamily = HelveticaFontFamily,
-                        fontSize = 9.sp,
-                        color = RetroTextSecondary
-                    )
+    AnchoredMiniPopup(
+        title = "CH ${chIdx + 1} • ROUTING",
+        subtitle = "Pads □ × ○ △ -> CH ${chIdx + 1}",
+        accentColor = KoalaCyan,
+        testTag = "channel_routing_popup",
+        minWidthDp = 224,
+        maxWidthDp = 264,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+                // Copy / Paste FX Chain Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(RetroDarkBg)
+                            .border(1.dp, KoalaCyan, RoundedCornerShape(6.dp))
+                            .clickable { onCopyChain() }
+                            .testTag("mixer_copy_fx_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "COPY FX",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = KoalaCyan
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (hasCopiedChain) KoalaCyan.copy(alpha = 0.22f) else RetroDarkBg)
+                            .border(1.dp, if (hasCopiedChain) KoalaCyan else RetroBorder, RoundedCornerShape(6.dp))
+                            .clickable(enabled = hasCopiedChain) { onPasteChain() }
+                            .testTag("mixer_paste_fx_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "PASTE FX",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = if (hasCopiedChain) Color.White else RetroTextSecondary
+                        )
+                    }
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = RetroTextSecondary)
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
                 // Channel Stereo Pan Knob
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1355,17 +1663,8 @@ private fun ChannelRoutingDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            ) {
-                Text("DONE", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = KoalaCyan)
-            }
         }
-    )
-}
+    }
 
 @Composable
 private fun MixerPluginPickerDialog(
@@ -1375,39 +1674,25 @@ private fun MixerPluginPickerDialog(
     onSelectPlugin: (MixerPluginId) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = RetroPanelBg,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) {
-                        "MAIN (MASTER) • SLOT ${slotIndex + 1} PLUGINS"
-                    } else {
-                        "CH ${channelIndex + 1} • SLOT ${slotIndex + 1} PLUGINS"
-                    },
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) PastelMint else KoalaCyan
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = RetroTextSecondary)
-                }
-            }
+    AnchoredMiniPopup(
+        title = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) {
+            "MAIN • SLOT ${slotIndex + 1}"
+        } else {
+            "CH ${channelIndex + 1} • SLOT ${slotIndex + 1}"
         },
-        text = {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
-                    .testTag("plugin_picker_list"),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+        accentColor = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) PastelMint else KoalaCyan,
+        testTag = "plugin_picker_popup",
+        minWidthDp = 216,
+        maxWidthDp = 256,
+        onDismiss = onDismiss
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(250.dp)
+                .testTag("plugin_picker_list"),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
                 if (currentPluginId != 0) {
                     item {
                         Box(
@@ -1461,10 +1746,12 @@ private fun MixerPluginPickerDialog(
                                 color = plugin.accentColor
                             )
                             Text(
-                                text = if (plugin == MixerPluginId.SIDECHAIN) {
-                                    "DUCK • FREQ MASKING (CHILOREX STYLE)"
-                                } else {
-                                    plugin.params.joinToString(" • ") { it.name }
+                                text = when (plugin) {
+                                    MixerPluginId.SIDECHAIN -> "DUCK • FREQ MASKING (CHILOREX STYLE)"
+                                    MixerPluginId.FREE_CLIP -> "6 CURVES • DPC TRANSIENT • EROSION"
+                                    MixerPluginId.PRO_EQ_4V -> "4-BAND M/S • LIVE FFT • RES SUPPRESS"
+                                    MixerPluginId.OTT -> "3-BAND UP/DOWN • XFER STYLE"
+                                    else -> plugin.params.joinToString(" • ") { it.name }
                                 },
                                 fontFamily = HelveticaFontFamily,
                                 fontSize = 8.sp,
@@ -1473,34 +1760,27 @@ private fun MixerPluginPickerDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        val isNew = plugin == MixerPluginId.SIDECHAIN ||
+                            plugin == MixerPluginId.FREE_CLIP ||
+                            plugin == MixerPluginId.PRO_EQ_4V ||
+                            plugin == MixerPluginId.OTT
+                        val badgeColor = if (plugin == MixerPluginId.SIDECHAIN) KoalaCoral else plugin.accentColor
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    if (plugin == MixerPluginId.SIDECHAIN) KoalaCoral.copy(alpha = 0.2f)
-                                    else plugin.accentColor.copy(alpha = 0.16f)
-                                )
+                                .background(badgeColor.copy(alpha = if (isNew) 0.2f else 0.16f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = if (plugin == MixerPluginId.SIDECHAIN) "NEW" else plugin.category,
+                                text = if (isNew) "NEW" else plugin.category,
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 8.sp,
-                                color = if (plugin == MixerPluginId.SIDECHAIN) KoalaCoral else plugin.accentColor
+                                color = badgeColor
                             )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            ) {
-                Text("CANCEL", fontFamily = HelveticaFontFamily, color = KoalaCyan)
-            }
         }
-    )
-}
+    }

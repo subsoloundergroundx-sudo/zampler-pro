@@ -84,7 +84,9 @@ import com.example.audio.MasterRecorderConfig
 import com.example.audio.RenderDestination
 import com.example.project.PatternSlotConfig
 import com.example.project.SequenceNote
+import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.HelveticaFontFamily
+import com.example.ui.theme.LocalPadForgeVisuals
 import com.example.ui.theme.KoalaBurgundyBg
 import com.example.ui.theme.KoalaCoral
 import com.example.ui.theme.KoalaCyan
@@ -163,7 +165,7 @@ fun SequencerView(
     var mergeSelectedIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
 
     val activeSlot = patternBank.getOrElse(activePatternIndex) { PatternSlotConfig(activePatternIndex) }
-    val lengthSteps = activeSlot.lengthSteps.coerceIn(8, PatternBankUtils.MAX_STEPS)
+    val lengthSteps = activeSlot.lengthSteps.coerceIn(4, PatternBankUtils.MAX_STEPS)
 
     Column(
         modifier = modifier
@@ -564,13 +566,7 @@ fun SequencerView(
                     onDismissRequest = { showLengthMenu = false },
                     modifier = Modifier.background(KoalaPanelWine)
                 ) {
-                    listOf(
-                        8 to "1/2 BAR",
-                        16 to "1 BAR",
-                        32 to "2 BARS",
-                        64 to "4 BARS",
-                        128 to "8 BARS"
-                    ).forEach { (len, label) ->
+                    PatternBankUtils.PATTERN_LENGTH_OPTIONS.forEach { (len, label) ->
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -762,7 +758,7 @@ fun SequencerView(
                     )
                     Text(
                         text = if (mergeSelectedIndices.isEmpty()) "Selecione os blocos na ordem desejada"
-                        else "Total: ${PatternBankUtils.barLabelForLength(totalMergeSteps)} (máx 8 BARS)",
+                        else "Total: ${PatternBankUtils.barLabelForLength(totalMergeSteps)} (máx 16 BARS)",
                         fontFamily = HelveticaFontFamily,
                         fontSize = 9.sp,
                         color = RetroTextSecondary
@@ -1153,11 +1149,13 @@ private fun PatternBlockTile(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
 
+    val visuals = LocalPadForgeVisuals.current
+    val isLogicTheme = visuals.style == AppThemeStyle.LOGIC_PRO
     val bgColor = when {
         isDropHovered -> PastelPink.copy(alpha = 0.85f)
-        isActive -> KoalaCyan
-        hasNotes -> Color(0xFF0E475C)
-        else -> Color(0xFF535054)
+        isActive -> if (isLogicTheme) Color(0xFF2EC46E) else KoalaCyan
+        hasNotes -> if (isLogicTheme) Color(0xFF1F4B36) else Color(0xFF0E475C)
+        else -> if (isLogicTheme) Color(0xFF33363C) else Color(0xFF535054)
     }
     val borderColor = when {
         isDropHovered -> Color.White
@@ -1238,12 +1236,18 @@ private fun PatternBlockTile(
                     .padding(horizontal = 3.dp, vertical = 3.dp)
             ) {
                 val lenSteps = slot.lengthSteps.coerceIn(8, PatternBankUtils.MAX_STEPS)
-                val maxTicks = (lenSteps * 2).toFloat()
+                val lenStepsF = lenSteps.toFloat()
+                val maxTicks = lenStepsF * 2f
                 val rowH = (size.height / 16f).coerceAtLeast(1.8.dp.toPx())
-                slot.notes.forEach { n ->
-                    val nx = ((n.tick * 0.5f + n.shift) / lenSteps.toFloat()).coerceIn(0f, 0.96f) * size.width
-                    val nw = ((n.durationTicks / maxTicks) * size.width).coerceAtLeast(3.dp.toPx())
-                    val ny = ((n.padIndex % 16) / 16f) * (size.height - rowH)
+                val minW = 3.dp.toPx()
+                val phStrokeW = 1.8.dp.toPx()
+                val usableH = size.height - rowH
+                val slotNotes = slot.notes
+                for (i in slotNotes.indices) {
+                    val n = slotNotes[i]
+                    val nx = ((n.tick * 0.5f + n.shift) / lenStepsF).coerceIn(0f, 0.96f) * size.width
+                    val nw = ((n.durationTicks / maxTicks) * size.width).coerceAtLeast(minW)
+                    val ny = ((n.padIndex % 16) / 16f) * usableH
                     drawRect(
                         color = noteDotColor,
                         topLeft = Offset(nx, ny),
@@ -1252,12 +1256,12 @@ private fun PatternBlockTile(
                 }
 
                 if (isPlaying) {
-                    val phX = (playheadStepFloat / lenSteps.toFloat()).coerceIn(0f, 1f) * size.width
+                    val phX = (playheadStepFloat / lenStepsF).coerceIn(0f, 1f) * size.width
                     drawLine(
-                        color = KoalaBurgundyBg,
+                        color = if (isLogicTheme) Color.White else KoalaBurgundyBg,
                         start = Offset(phX, 0f),
                         end = Offset(phX, size.height),
-                        strokeWidth = 1.8.dp.toPx()
+                        strokeWidth = phStrokeW
                     )
                 }
             }

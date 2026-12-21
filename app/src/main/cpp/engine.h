@@ -19,10 +19,10 @@ constexpr size_t MAX_BUILTIN_SAMPLES = 16;
 constexpr size_t MAX_COMMANDS_PER_BLOCK = 64;
 constexpr size_t MAX_PARAMS = 64;
 
-constexpr size_t MAX_STEPS = 128;
-constexpr size_t MAX_TICKS = 256; // 32nd-note resolution (2 ticks per 16th-note step)
+constexpr size_t MAX_STEPS = 256;
+constexpr size_t MAX_TICKS = 512; // 32nd-note resolution (2 ticks per 16th-note step, up to 16 bars)
 constexpr size_t MAX_SCHEDULED_TRIGGERS = 96;
-constexpr size_t MAX_MELODIC_NOTES = 512; // Extra pitched / chord notes for melodic Piano Roll
+constexpr size_t MAX_MELODIC_NOTES = 768; // Extra pitched / chord notes for melodic Piano Roll
 
 enum class PlayMode : uint8_t {
     OneShot = 0,
@@ -78,7 +78,22 @@ enum PadParamId : uint8_t {
     PAD_PARAM_EQ_MID_GAIN = 26,
     PAD_PARAM_EQ_MID_Q = 27,
     PAD_PARAM_EQ_HIGH_FREQ = 28,
-    PAD_PARAM_EQ_HIGH_GAIN = 29
+    PAD_PARAM_EQ_HIGH_GAIN = 29,
+    PAD_PARAM_EQ_LOW_DYN = 30,
+    PAD_PARAM_EQ_LOW_DYN_THRESH = 31,
+    PAD_PARAM_EQ_LOW_DYN_RANGE = 32,
+    PAD_PARAM_EQ_LOW_MASK = 33,
+    PAD_PARAM_EQ_LOW_MASK_SENS = 34,
+    PAD_PARAM_EQ_MID_DYN = 35,
+    PAD_PARAM_EQ_MID_DYN_THRESH = 36,
+    PAD_PARAM_EQ_MID_DYN_RANGE = 37,
+    PAD_PARAM_EQ_MID_MASK = 38,
+    PAD_PARAM_EQ_MID_MASK_SENS = 39,
+    PAD_PARAM_EQ_HIGH_DYN = 40,
+    PAD_PARAM_EQ_HIGH_DYN_THRESH = 41,
+    PAD_PARAM_EQ_HIGH_DYN_RANGE = 42,
+    PAD_PARAM_EQ_HIGH_MASK = 43,
+    PAD_PARAM_EQ_HIGH_MASK_SENS = 44
 };
 
 // Global Parameter IDs for setParam(id, value)
@@ -889,7 +904,7 @@ struct MixerPluginSlotDsp {
 
     std::atomic<uint8_t> uiPluginType{0};
     std::atomic<uint8_t> bypassed{0};
-    std::atomic<float> params[6];
+    std::atomic<float> params[MAX_MIXER_SLOT_PARAMS];
     std::atomic<float> meterValues[5];
 
     // Lightweight inline per-slot DSP states (no large delay lines here)
@@ -900,15 +915,23 @@ struct MixerPluginSlotDsp {
     float lfoPhase{0.0f};
     float limiterEnv{1.0f};
     float toneLpL{0.0f}, toneLpR{0.0f};
+    // Free Clip (6 curves + DPC treble transient exciter + Erosion grit)
+    float dpcHpStateL{0.0f}, dpcHpStateR{0.0f};
+    float dpcFastEnv{0.0f}, dpcSlowEnv{0.0f};
+    float erosionPhase{0.0f};
+    uint32_t erosionRng{0x12345678u};
+    float freeClipInMeter{0.0f}, freeClipOutMeter{0.0f}, freeClipGrMeter{0.0f};
+    float freeClipDpcMeter{0.0f}, freeClipErosionMeter{0.0f};
 
     void init() noexcept {
         activeType = MixerPluginType::NONE;
         poolIndex = -1;
         uiPluginType.store(0, std::memory_order_relaxed);
         bypassed.store(0, std::memory_order_relaxed);
-        for (int i = 0; i < 6; ++i) {
+        for (size_t i = 0; i < MAX_MIXER_SLOT_PARAMS; ++i) {
             params[i].store(0.5f, std::memory_order_relaxed);
         }
+        params[MAX_MIXER_SLOT_PARAMS - 1].store(0.0f, std::memory_order_relaxed);
         for (int i = 0; i < 5; ++i) {
             meterValues[i].store(0.0f, std::memory_order_relaxed);
         }
@@ -923,6 +946,12 @@ struct MixerPluginSlotDsp {
         lfoPhase = 0.0f;
         limiterEnv = 1.0f;
         toneLpL = toneLpR = 0.0f;
+        dpcHpStateL = dpcHpStateR = 0.0f;
+        dpcFastEnv = dpcSlowEnv = 0.0f;
+        erosionPhase = 0.0f;
+        erosionRng = 0x12345678u;
+        freeClipInMeter = freeClipOutMeter = freeClipGrMeter = 0.0f;
+        freeClipDpcMeter = freeClipErosionMeter = 0.0f;
         for (int i = 0; i < 5; ++i) {
             meterValues[i].store(0.0f, std::memory_order_relaxed);
         }
@@ -1259,6 +1288,9 @@ public:
     bool setMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx, float normValue) noexcept;
     float getMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx) const noexcept;
     void getMixerSlotMeters(uint8_t ch, uint8_t slot, float* outMeters5) const noexcept;
+    void getOttMeters(uint8_t ch, uint8_t slot, float* outMeters9) const noexcept;
+    void setMixerEqMonitorSlot(int32_t ch, int32_t slot) noexcept;
+    bool readMixerEqTelemetry(float* out138) const noexcept;
 
     // Real-time telemetry readouts (wait-free atomics)
     float getPeakLevel() const noexcept { return peakLevel_.load(std::memory_order_relaxed); }
@@ -1389,6 +1421,8 @@ public:
     float getPadStretchBeats(uint8_t padIndex) const noexcept;
     bool isPadEqEnabled(uint8_t padIndex) const noexcept;
     float getPadEqParam(uint8_t padIndex, uint8_t eqParamId) const noexcept;
+    void setEqMonitorPad(int32_t padIndex) noexcept;
+    bool readLiveEqTelemetry(float* out134) const noexcept;
     bool isPadLoaded(uint8_t padIndex) const noexcept;
     int32_t getPadFrames(uint8_t padIndex) const noexcept;
     int32_t getPadStartFrame(uint8_t padIndex) const noexcept;
@@ -1459,7 +1493,7 @@ private:
     void scheduleTickBoundary(int32_t tickIndex, double baseStep16Frames, float curSwing, int32_t totalTicks) noexcept;
     void clearScheduledTriggers() noexcept;
     void renderMetronome(float* buffer, int32_t frames) noexcept;
-    void processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, float* buf, int32_t frames, float sr, float alpha, const bool* padActive) noexcept;
+    void processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSlotDsp& slot, float* buf, int32_t frames, float sr, float alpha, const bool* padActive) noexcept;
     void renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t resampleQuality = 0) noexcept;
     void renderOutputChunk(float* chunkOut, int32_t outFrames, int32_t osFactor, int32_t resampleQuality) noexcept;
 
@@ -1488,6 +1522,14 @@ private:
     PadEqParams padEqParams_[NUM_PADS];
     ThreeBandEqDsp padEqDsps_[NUM_PADS];
 
+    // Lock-free real-time Pre/Post EQ FFT monitor ring (zero alloc, zero mutex)
+    static constexpr uint32_t EQ_RING_SIZE = 1024;
+    static constexpr uint32_t EQ_RING_MASK = EQ_RING_SIZE - 1;
+    std::atomic<int32_t> eqMonitorPad_{-1};
+    std::atomic<uint32_t> eqRingWriteIdx_{0};
+    alignas(64) float eqPreRing_[EQ_RING_SIZE]{};
+    alignas(64) float eqPostRing_[EQ_RING_SIZE]{};
+
     // Preallocated per-chunk mix buses & sidechain key dry snapshots (zero heap allocations)
     alignas(64) float padMixBuffers_[NUM_PADS][MAX_AUDIO_CHUNK_FRAMES * 2];
     alignas(64) float channelMixBuffers_[NUM_MIXER_CHANNELS][MAX_AUDIO_CHUNK_FRAMES * 2];
@@ -1508,6 +1550,17 @@ private:
     bool chorusPoolUsed_[MAX_CHAN_CHORUS_POOL]{false};
     ChannelSidechainPoolItem sidechainPool_[MAX_CHAN_SIDECHAIN_POOL];
     bool sidechainPoolUsed_[MAX_CHAN_SIDECHAIN_POOL]{false};
+    ProEq4vPoolItem proEqPool_[MAX_CHAN_PROEQ_POOL];
+    bool proEqPoolUsed_[MAX_CHAN_PROEQ_POOL]{false};
+    OttPoolItem ottPool_[MAX_CHAN_OTT_POOL];
+    bool ottPoolUsed_[MAX_CHAN_OTT_POOL]{false};
+
+    // Lock-free real-time Pre/Post FFT monitor ring for Pro EQ 4V popup
+    std::atomic<int32_t> proEqMonitorCh_{-1};
+    std::atomic<int32_t> proEqMonitorSlot_{-1};
+    std::atomic<uint32_t> proEqRingWriteIdx_{0};
+    alignas(64) float proEqPreRing_[EQ_RING_SIZE]{};
+    alignas(64) float proEqPostRing_[EQ_RING_SIZE]{};
 
     // Pad active sample pointers (swapped lock-free via commandQueue_)
     SampleData* padSamples_[NUM_PADS];

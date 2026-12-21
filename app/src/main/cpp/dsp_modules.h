@@ -20,6 +20,9 @@ constexpr size_t MAX_CHAN_REVERB_POOL = 16;
 constexpr size_t MAX_CHAN_CHORUS_POOL = 28;
 constexpr int32_t CHAN_CHORUS_SAMPLES = 2048;
 constexpr size_t MAX_CHAN_SIDECHAIN_POOL = 24;
+constexpr size_t MAX_CHAN_PROEQ_POOL = 16;
+constexpr size_t MAX_CHAN_OTT_POOL = 16;
+constexpr size_t MAX_MIXER_SLOT_PARAMS = 24;
 
 enum class MixerPluginType : uint8_t {
     NONE = 0,
@@ -33,7 +36,10 @@ enum class MixerPluginType : uint8_t {
     CHORUS = 8,
     AUTOPAN = 9,
     LIMITER = 10,
-    SIDECHAIN = 11
+    SIDECHAIN = 11,
+    FREE_CLIP = 12,
+    PRO_EQ_4V = 13,
+    OTT = 14
 };
 
 inline float clampFloat(float v, float lo, float hi) noexcept {
@@ -333,6 +339,36 @@ struct PadEqParams {
     std::atomic<float> midQ{1.4f};
     std::atomic<float> highFreq{6500.0f};
     std::atomic<float> highGainDb{0.0f};
+
+    // Per-band Dynamic EQ & Mask EQ (Resonance Suppressor)
+    std::atomic<uint8_t> lowDynamic{0};
+    std::atomic<float> lowDynThresholdDb{-18.0f};
+    std::atomic<float> lowDynRangeDb{-6.0f};
+    std::atomic<uint8_t> lowMask{0};
+    std::atomic<float> lowMaskSens{0.45f};
+
+    std::atomic<uint8_t> midDynamic{0};
+    std::atomic<float> midDynThresholdDb{-18.0f};
+    std::atomic<float> midDynRangeDb{-6.0f};
+    std::atomic<uint8_t> midMask{0};
+    std::atomic<float> midMaskSens{0.45f};
+
+    std::atomic<uint8_t> highDynamic{0};
+    std::atomic<float> highDynThresholdDb{-18.0f};
+    std::atomic<float> highDynRangeDb{-6.0f};
+    std::atomic<uint8_t> highMask{0};
+    std::atomic<float> highMaskSens{0.45f};
+
+    // Lock-free live metering updated on audio thread, read by UI at 60fps
+    std::atomic<float> liveDynGainDb[3]{};
+    std::atomic<float> liveMaskCutDb[3]{};
+
+    PadEqParams() noexcept {
+        for (int i = 0; i < 3; ++i) {
+            liveDynGainDb[i].store(0.0f, std::memory_order_relaxed);
+            liveMaskCutDb[i].store(0.0f, std::memory_order_relaxed);
+        }
+    }
 };
 
 struct ThreeBandEqDsp {
@@ -345,6 +381,15 @@ struct ThreeBandEqDsp {
     float sHighF{6500.0f}, sHighG{0.0f};
     float sBypass{0.0f}; // 0 = enabled, 1 = bypassed
 
+    // Zero-allocation 1-pole crossover detectors for Dynamic EQ & Mask EQ
+    float splitLpLow{0.0f};
+    float splitLpHigh{0.0f};
+    float envRms[3]{0.0f, 0.0f, 0.0f};
+    float envPeak[3]{0.0f, 0.0f, 0.0f};
+    float envBroad{0.0f};
+    float sDynDb[3]{0.0f, 0.0f, 0.0f};
+    float sMaskDb[3]{0.0f, 0.0f, 0.0f};
+
     void reset() noexcept {
         lowShelf.resetState(); lowShelf.setIdentity();
         midBell.resetState(); midBell.setIdentity();
@@ -353,6 +398,15 @@ struct ThreeBandEqDsp {
         sMidF = 1000.0f; sMidG = 0.0f; sMidQ = 1.4f;
         sHighF = 6500.0f; sHighG = 0.0f;
         sBypass = 0.0f;
+        splitLpLow = 0.0f;
+        splitLpHigh = 0.0f;
+        envBroad = 0.0f;
+        for (int i = 0; i < 3; ++i) {
+            envRms[i] = 0.0f;
+            envPeak[i] = 0.0f;
+            sDynDb[i] = 0.0f;
+            sMaskDb[i] = 0.0f;
+        }
     }
 
     inline void processBlock(float* buffer,
@@ -361,7 +415,8 @@ struct ThreeBandEqDsp {
                              float tMidF, float tMidG, float tMidQ,
                              float tHighF, float tHighG,
                              bool enabled,
-                             float sampleRate) noexcept {
+                             float sampleRate,
+                             PadEqParams* dynParams = nullptr) noexcept {
         float targetBypass = enabled ? 0.0f : 1.0f;
         float blockAlpha = clampFloat(static_cast<float>(numFrames) / (0.010f * sampleRate), 0.05f, 1.0f);
 
@@ -374,15 +429,138 @@ struct ThreeBandEqDsp {
         sHighG += (tHighG - sHighG) * blockAlpha;
         sBypass += (targetBypass - sBypass) * blockAlpha;
 
+        const bool anyDynOrMask = (dynParams != nullptr) && (
+            dynParams->lowDynamic.load(std::memory_order_relaxed) != 0 ||
+            dynParams->midDynamic.load(std::memory_order_relaxed) != 0 ||
+            dynParams->highDynamic.load(std::memory_order_relaxed) != 0 ||
+            dynParams->lowMask.load(std::memory_order_relaxed) != 0 ||
+            dynParams->midMask.load(std::memory_order_relaxed) != 0 ||
+            dynParams->highMask.load(std::memory_order_relaxed) != 0
+        );
+
         float wet = 1.0f - sBypass;
-        bool isFlat = (std::abs(sLowG) < 0.05f && std::abs(sMidG) < 0.05f && std::abs(sHighG) < 0.05f);
+        bool isFlat = !anyDynOrMask && (std::abs(sLowG) < 0.05f && std::abs(sMidG) < 0.05f && std::abs(sHighG) < 0.05f);
         if (wet < 0.001f || isFlat) {
+            if (dynParams) {
+                for (int b = 0; b < 3; ++b) {
+                    sDynDb[b] *= 0.85f;
+                    sMaskDb[b] *= 0.85f;
+                    dynParams->liveDynGainDb[b].store(sDynDb[b], std::memory_order_relaxed);
+                    dynParams->liveMaskCutDb[b].store(sMaskDb[b], std::memory_order_relaxed);
+                }
+            }
             return;
         }
 
-        lowShelf.configureLowShelf(sLowF, sLowG, 0.707f, sampleRate);
-        midBell.configurePeaking(sMidF, sMidG, sMidQ, sampleRate);
-        highShelf.configureHighShelf(sHighF, sHighG, 0.707f, sampleRate);
+        // Fast per-block Dynamic EQ & Mask EQ (resonance suppressor) energy detection
+        float dynTarget[3]{0.0f, 0.0f, 0.0f};
+        float maskTarget[3]{0.0f, 0.0f, 0.0f};
+        if (anyDynOrMask && numFrames > 0) {
+            const float cLow = clampFloat(2.0f * kPi * clampFloat(sLowF * 1.4f, 60.0f, 600.0f) / sampleRate, 0.002f, 0.45f);
+            const float cHigh = clampFloat(2.0f * kPi * clampFloat(sHighF * 0.5f, 1200.0f, 8000.0f) / sampleRate, 0.02f, 0.85f);
+            float sumSq[3]{0.0f, 0.0f, 0.0f};
+            float peakB[3]{0.0f, 0.0f, 0.0f};
+            float broadSq = 0.0f;
+
+            for (int32_t i = 0; i < numFrames; ++i) {
+                const float mono = 0.5f * (buffer[i * 2] + buffer[i * 2 + 1]);
+                splitLpLow = sanitizeFloat(splitLpLow + cLow * (mono - splitLpLow));
+                splitLpHigh = sanitizeFloat(splitLpHigh + cHigh * (mono - splitLpHigh));
+                const float bLow = splitLpLow;
+                const float bMid = splitLpHigh - splitLpLow;
+                const float bHigh = mono - splitLpHigh;
+
+                const float a0 = std::abs(bLow);
+                const float a1 = std::abs(bMid);
+                const float a2 = std::abs(bHigh);
+                sumSq[0] += bLow * bLow;
+                sumSq[1] += bMid * bMid;
+                sumSq[2] += bHigh * bHigh;
+                if (a0 > peakB[0]) peakB[0] = a0;
+                if (a1 > peakB[1]) peakB[1] = a1;
+                if (a2 > peakB[2]) peakB[2] = a2;
+                broadSq += mono * mono;
+            }
+
+            const float invN = 1.0f / static_cast<float>(numFrames);
+            const float broadRms = std::sqrt(broadSq * invN + 1e-10f);
+            envBroad += (broadRms - envBroad) * ((broadRms > envBroad) ? 0.55f : 0.14f);
+
+            const bool dynOn[3]{
+                dynParams->lowDynamic.load(std::memory_order_relaxed) != 0,
+                dynParams->midDynamic.load(std::memory_order_relaxed) != 0,
+                dynParams->highDynamic.load(std::memory_order_relaxed) != 0
+            };
+            const float dynThresh[3]{
+                dynParams->lowDynThresholdDb.load(std::memory_order_relaxed),
+                dynParams->midDynThresholdDb.load(std::memory_order_relaxed),
+                dynParams->highDynThresholdDb.load(std::memory_order_relaxed)
+            };
+            const float dynRange[3]{
+                dynParams->lowDynRangeDb.load(std::memory_order_relaxed),
+                dynParams->midDynRangeDb.load(std::memory_order_relaxed),
+                dynParams->highDynRangeDb.load(std::memory_order_relaxed)
+            };
+            const bool maskOn[3]{
+                dynParams->lowMask.load(std::memory_order_relaxed) != 0,
+                dynParams->midMask.load(std::memory_order_relaxed) != 0,
+                dynParams->highMask.load(std::memory_order_relaxed) != 0
+            };
+            const float maskSens[3]{
+                clampFloat(dynParams->lowMaskSens.load(std::memory_order_relaxed), 0.0f, 1.0f),
+                clampFloat(dynParams->midMaskSens.load(std::memory_order_relaxed), 0.0f, 1.0f),
+                clampFloat(dynParams->highMaskSens.load(std::memory_order_relaxed), 0.0f, 1.0f)
+            };
+
+            for (int b = 0; b < 3; ++b) {
+                const float rms = std::sqrt(sumSq[b] * invN + 1e-10f);
+                envRms[b] += (rms - envRms[b]) * ((rms > envRms[b]) ? 0.60f : 0.14f);
+                envPeak[b] += (peakB[b] - envPeak[b]) * ((peakB[b] > envPeak[b]) ? 0.65f : 0.16f);
+
+                if (dynOn[b]) {
+                    const float levelDb = 20.0f * std::log10(std::max(1e-5f, envRms[b]));
+                    const float overDb = levelDb - dynThresh[b];
+                    if (overDb > 0.0f) {
+                        const float ratio = clampFloat(overDb / 18.0f, 0.0f, 1.0f);
+                        dynTarget[b] = dynRange[b] * ratio;
+                    }
+                }
+                if (maskOn[b] && envBroad > 1e-4f) {
+                    // Resonance ratio: how strongly this band spikes relative to RMS & broadband energy
+                    const float crest = envPeak[b] / std::max(1e-4f, envRms[b]);
+                    const float domRatio = envRms[b] / std::max(1e-4f, envBroad);
+                    const float excess = std::max(0.0f, (crest - 1.35f) * 0.45f + (domRatio - 0.55f) * 1.15f);
+                    maskTarget[b] = -clampFloat(excess * maskSens[b] * 14.0f, 0.0f, 12.0f * maskSens[b]);
+                }
+
+                // Smooth ballistic tracking (fast attack, musical release)
+                const float aDyn = (std::abs(dynTarget[b]) > std::abs(sDynDb[b])) ? 0.55f : 0.16f;
+                const float aMask = (maskTarget[b] < sMaskDb[b]) ? 0.55f : 0.16f;
+                sDynDb[b] += (dynTarget[b] - sDynDb[b]) * aDyn;
+                sMaskDb[b] += (maskTarget[b] - sMaskDb[b]) * aMask;
+                if (std::abs(sDynDb[b]) < 0.01f) sDynDb[b] = 0.0f;
+                if (std::abs(sMaskDb[b]) < 0.01f) sMaskDb[b] = 0.0f;
+                dynParams->liveDynGainDb[b].store(sDynDb[b], std::memory_order_relaxed);
+                dynParams->liveMaskCutDb[b].store(sMaskDb[b], std::memory_order_relaxed);
+            }
+        } else {
+            for (int b = 0; b < 3; ++b) {
+                sDynDb[b] *= 0.85f;
+                sMaskDb[b] *= 0.85f;
+                if (dynParams) {
+                    dynParams->liveDynGainDb[b].store(sDynDb[b], std::memory_order_relaxed);
+                    dynParams->liveMaskCutDb[b].store(sMaskDb[b], std::memory_order_relaxed);
+                }
+            }
+        }
+
+        const float effLowG = clampFloat(sLowG + sDynDb[0] + sMaskDb[0], -24.0f, 24.0f);
+        const float effMidG = clampFloat(sMidG + sDynDb[1] + sMaskDb[1], -24.0f, 24.0f);
+        const float effHighG = clampFloat(sHighG + sDynDb[2] + sMaskDb[2], -24.0f, 24.0f);
+
+        lowShelf.configureLowShelf(sLowF, effLowG, 0.707f, sampleRate);
+        midBell.configurePeaking(sMidF, effMidG, sMidQ, sampleRate);
+        highShelf.configureHighShelf(sHighF, effHighG, 0.707f, sampleRate);
 
         for (int32_t i = 0; i < numFrames; ++i) {
             float dryL = buffer[i * 2];
@@ -564,6 +742,16 @@ struct ChannelSidechainPoolItem {
     float meterBroad{0.0f};
     float meterBands[4]{0.0f, 0.0f, 0.0f, 0.0f};
 
+    // Cached crossover & envelope coefficients (skips tan/exp when params unchanged)
+    float cachedSr{0.0f};
+    float cachedAtt{-1.0f};
+    float cachedRel{-1.0f};
+    float a1_1{0.0f}, a2_1{0.0f}, a3_1{0.0f};
+    float a1_2{0.0f}, a2_2{0.0f}, a3_2{0.0f};
+    float a1_3{0.0f}, a2_3{0.0f}, a3_3{0.0f};
+    float attCoeff{0.01f};
+    float relCoeff{0.001f};
+
     void init() noexcept {
         keyX1.reset(); keyX2.reset(); keyX3.reset();
         tgtX1.reset(); tgtX2.reset(); tgtX3.reset();
@@ -577,6 +765,8 @@ struct ChannelSidechainPoolItem {
         smoothDepth = 0.75f;
         smoothAtt = 0.15f;
         smoothRel = 0.35f;
+        cachedSr = 0.0f;
+        cachedAtt = cachedRel = -1.0f;
     }
 
     inline void processBlock(float* tgtBuf,
@@ -594,26 +784,32 @@ struct ChannelSidechainPoolItem {
         const bool useBroadband = (pMode < 0.25f) || (pMode >= 0.75f);
         const bool useMasking   = (pMode >= 0.25f);
 
-        // Precompute crossover SVF constants for 180Hz, 900Hz, 3600Hz (Butterworth Q = 0.707 -> k = 1.414)
         constexpr float kCross = 1.41421356f;
-        auto calcSvf = [sr, kCross](float fc, float& a1, float& a2, float& a3) noexcept {
-            float f = clampFloat(fc, 20.0f, sr * 0.45f);
-            float g = std::tan(kPi * f / sr);
-            a1 = 1.0f / (1.0f + g * (g + kCross));
-            a2 = g * a1;
-            a3 = g * a2;
-        };
-        float a1_1, a2_1, a3_1;
-        float a1_2, a2_2, a3_2;
-        float a1_3, a2_3, a3_3;
-        calcSvf(180.0f,  a1_1, a2_1, a3_1);
-        calcSvf(900.0f,  a1_2, a2_2, a3_2);
-        calcSvf(3600.0f, a1_3, a2_3, a3_3);
+        if (sr != cachedSr) {
+            cachedSr = sr;
+            cachedAtt = cachedRel = -1.0f;
+            auto calcSvf = [sr, kCross](float fc, float& a1, float& a2, float& a3) noexcept {
+                float f = clampFloat(fc, 20.0f, sr * 0.45f);
+                float g = std::tan(kPi * f / sr);
+                a1 = 1.0f / (1.0f + g * (g + kCross));
+                a2 = g * a1;
+                a3 = g * a2;
+            };
+            calcSvf(180.0f,  a1_1, a2_1, a3_1);
+            calcSvf(900.0f,  a1_2, a2_2, a3_2);
+            calcSvf(3600.0f, a1_3, a2_3, a3_3);
+        }
 
-        float attMs = 1.0f + clampFloat(pAtt, 0.0f, 1.0f) * 79.0f;   // 1..80 ms
-        float relMs = 15.0f + clampFloat(pRel, 0.0f, 1.0f) * 585.0f; // 15..600 ms
-        float attCoeff = 1.0f - std::exp(-1.0f / (0.001f * attMs * sr));
-        float relCoeff = 1.0f - std::exp(-1.0f / (0.001f * relMs * sr));
+        if (std::abs(pAtt - cachedAtt) > 1e-4f) {
+            cachedAtt = pAtt;
+            float attMs = 1.0f + clampFloat(pAtt, 0.0f, 1.0f) * 79.0f;
+            attCoeff = 1.0f - std::exp(-1.0f / (0.001f * attMs * sr));
+        }
+        if (std::abs(pRel - cachedRel) > 1e-4f) {
+            cachedRel = pRel;
+            float relMs = 15.0f + clampFloat(pRel, 0.0f, 1.0f) * 585.0f;
+            relCoeff = 1.0f - std::exp(-1.0f / (0.001f * relMs * sr));
+        }
 
         float maxBlockGrBroad = 0.0f;
         float maxBlockGrBand[4]{0.0f, 0.0f, 0.0f, 0.0f};
@@ -713,6 +909,510 @@ struct ChannelSidechainPoolItem {
         meterBroad = std::max(maxBlockGrBroad, meterBroad * 0.85f);
         for (int b = 0; b < 4; ++b) {
             meterBands[b] = std::max(maxBlockGrBand[b], meterBands[b] * 0.85f);
+        }
+    }
+};
+
+// =============================================================================
+// Pro EQ 4V (FabFilter Pro-Q 3 style 4-Band Mid/Side Parametric EQ + Resonance Suppressor)
+// =============================================================================
+struct ProEqBiquad {
+    float b0{1.0f}, b1{0.0f}, b2{0.0f}, a1{0.0f}, a2{0.0f};
+    float z1{0.0f}, z2{0.0f};
+
+    void reset() noexcept { z1 = z2 = 0.0f; }
+
+    inline float process(float x) noexcept {
+        float y = b0 * x + z1;
+        z1 = sanitizeFloat(b1 * x - a1 * y + z2);
+        z2 = sanitizeFloat(b2 * x - a2 * y);
+        return y;
+    }
+
+    void setCoeffs(int shape, float freqHz, float gainDb, float qVal, float sr) noexcept {
+        const float fc = clampFloat(freqHz, 20.0f, sr * 0.45f);
+        const float q = clampFloat(qVal, 0.25f, 12.0f);
+        const float w0 = 2.0f * kPi * fc / sr;
+        const float cosW = std::cos(w0);
+        const float sinW = std::sin(w0);
+        const float alpha = sinW / (2.0f * q);
+        const float A = std::pow(10.0f, clampFloat(gainDb, -24.0f, 24.0f) * 0.025f); // 10^(dB/40)
+
+        float nb0 = 1.0f, nb1 = 0.0f, nb2 = 0.0f, na0 = 1.0f, na1 = 0.0f, na2 = 0.0f;
+        switch (shape) {
+            case 1: { // Low Shelf
+                const float twoSqrtAAlpha = 2.0f * std::sqrt(A) * alpha;
+                nb0 = A * ((A + 1.0f) - (A - 1.0f) * cosW + twoSqrtAAlpha);
+                nb1 = 2.0f * A * ((A - 1.0f) - (A + 1.0f) * cosW);
+                nb2 = A * ((A + 1.0f) - (A - 1.0f) * cosW - twoSqrtAAlpha);
+                na0 = (A + 1.0f) + (A - 1.0f) * cosW + twoSqrtAAlpha;
+                na1 = -2.0f * ((A - 1.0f) + (A + 1.0f) * cosW);
+                na2 = (A + 1.0f) + (A - 1.0f) * cosW - twoSqrtAAlpha;
+                break;
+            }
+            case 2: { // High Shelf
+                const float twoSqrtAAlpha = 2.0f * std::sqrt(A) * alpha;
+                nb0 = A * ((A + 1.0f) + (A - 1.0f) * cosW + twoSqrtAAlpha);
+                nb1 = -2.0f * A * ((A - 1.0f) + (A + 1.0f) * cosW);
+                nb2 = A * ((A + 1.0f) + (A - 1.0f) * cosW - twoSqrtAAlpha);
+                na0 = (A + 1.0f) - (A - 1.0f) * cosW + twoSqrtAAlpha;
+                na1 = 2.0f * ((A - 1.0f) - (A + 1.0f) * cosW);
+                na2 = (A + 1.0f) - (A - 1.0f) * cosW - twoSqrtAAlpha;
+                break;
+            }
+            case 3: { // High-Pass Cut (12dB/oct)
+                nb0 = (1.0f + cosW) * 0.5f;
+                nb1 = -(1.0f + cosW);
+                nb2 = (1.0f + cosW) * 0.5f;
+                na0 = 1.0f + alpha;
+                na1 = -2.0f * cosW;
+                na2 = 1.0f - alpha;
+                break;
+            }
+            case 4: { // Low-Pass Cut (12dB/oct)
+                nb0 = (1.0f - cosW) * 0.5f;
+                nb1 = 1.0f - cosW;
+                nb2 = (1.0f - cosW) * 0.5f;
+                na0 = 1.0f + alpha;
+                na1 = -2.0f * cosW;
+                na2 = 1.0f - alpha;
+                break;
+            }
+            case 0: // Bell (Peaking)
+            default: {
+                nb0 = 1.0f + alpha * A;
+                nb1 = -2.0f * cosW;
+                nb2 = 1.0f - alpha * A;
+                na0 = 1.0f + alpha / A;
+                na1 = -2.0f * cosW;
+                na2 = 1.0f - alpha / A;
+                break;
+            }
+        }
+        const float invA0 = 1.0f / std::max(1e-6f, na0);
+        b0 = nb0 * invA0;
+        b1 = nb1 * invA0;
+        b2 = nb2 * invA0;
+        a1 = na1 * invA0;
+        a2 = na2 * invA0;
+    }
+};
+
+struct ProEq4vPoolItem {
+    // 4 parametric bands, processed in Mid/Side domain
+    ProEqBiquad bandMid[4];
+    ProEqBiquad bandSide[4];
+
+    // 6-band dynamic Resonance Suppressor (Soothe / Pro-Q spectral tamer)
+    static constexpr int RES_BANDS = 6;
+    static constexpr float kResFreqs[RES_BANDS] = { 160.0f, 380.0f, 900.0f, 2100.0f, 4400.0f, 8200.0f };
+    ProEqBiquad resDetectM[RES_BANDS];
+    ProEqBiquad resCutM[RES_BANDS];
+    ProEqBiquad resCutS[RES_BANDS];
+    float resEnv[RES_BANDS]{};
+    float resCutDb[RES_BANDS]{};
+    float avgEnergyEnv{0.0f};
+    float smoothOutGain{1.0f};
+
+    // Live UI telemetry atomics (read lock-free by readMixerEqTelemetry)
+    std::atomic<float> liveResCutDb[RES_BANDS];
+    std::atomic<float> liveMidRms{0.0f};
+    std::atomic<float> liveSideRms{0.0f};
+    std::atomic<float> liveTotalSupDb{0.0f};
+
+    // Dirty-parameter caches (skips pow/cos/sin/exp when parameters are static)
+    float cachedSr{0.0f};
+    float cachedBandF[4]{-1.0f, -1.0f, -1.0f, -1.0f};
+    float cachedBandG[4]{-1.0f, -1.0f, -1.0f, -1.0f};
+    float cachedBandQ[4]{-1.0f, -1.0f, -1.0f, -1.0f};
+    float cachedBandSh[4]{-1.0f, -1.0f, -1.0f, -1.0f};
+    float cachedResSens{-1.0f};
+    float cachedResCutDb[RES_BANDS]{};
+    float cachedOutParam{-1.0f};
+    float cachedOutGainLin{1.0f};
+    float cachedResQ{4.5f};
+    float cachedAttC{0.005f};
+    float cachedRelC{0.0005f};
+
+    void init() noexcept {
+        for (int b = 0; b < 4; ++b) {
+            bandMid[b].reset();
+            bandSide[b].reset();
+            cachedBandF[b] = cachedBandG[b] = cachedBandQ[b] = cachedBandSh[b] = -1.0f;
+        }
+        for (int r = 0; r < RES_BANDS; ++r) {
+            resDetectM[r].reset();
+            resCutM[r].reset();
+            resCutS[r].reset();
+            resEnv[r] = 0.0f;
+            resCutDb[r] = 0.0f;
+            cachedResCutDb[r] = 99.0f;
+            liveResCutDb[r].store(0.0f, std::memory_order_relaxed);
+        }
+        avgEnergyEnv = 0.0f;
+        smoothOutGain = 1.0f;
+        cachedSr = 0.0f;
+        cachedResSens = cachedOutParam = -1.0f;
+        cachedOutGainLin = 1.0f;
+        liveMidRms.store(0.0f, std::memory_order_relaxed);
+        liveSideRms.store(0.0f, std::memory_order_relaxed);
+        liveTotalSupDb.store(0.0f, std::memory_order_relaxed);
+    }
+
+    inline void processBlock(float* buf,
+                             int32_t frames,
+                             const std::atomic<float>* params,
+                             float sr) noexcept {
+        const bool srDirty = (sr != cachedSr);
+        if (srDirty) {
+            cachedSr = sr;
+            cachedAttC = 1.0f - std::exp(-1.0f / (0.005f * sr));
+            cachedRelC = 1.0f - std::exp(-1.0f / (0.075f * sr));
+            cachedResSens = -1.0f;
+        }
+
+        // Unpack 4 parametric bands with dirty-flag coefficient cache
+        int msMode[4];
+        for (int b = 0; b < 4; ++b) {
+            const float fNorm = params[b * 4 + 0].load(std::memory_order_relaxed);
+            const float gNorm = params[b * 4 + 1].load(std::memory_order_relaxed);
+            const float qNorm = params[b * 4 + 2].load(std::memory_order_relaxed);
+            const float msNorm = params[b * 4 + 3].load(std::memory_order_relaxed);
+            const float shNorm = params[16 + b].load(std::memory_order_relaxed);
+            msMode[b] = (msNorm < 0.25f) ? 0 : ((msNorm < 0.75f) ? 1 : 2);
+
+            if (srDirty ||
+                std::abs(fNorm - cachedBandF[b]) > 1e-4f ||
+                std::abs(gNorm - cachedBandG[b]) > 1e-4f ||
+                std::abs(qNorm - cachedBandQ[b]) > 1e-4f ||
+                std::abs(shNorm - cachedBandSh[b]) > 1e-4f) {
+                cachedBandF[b] = fNorm;
+                cachedBandG[b] = gNorm;
+                cachedBandQ[b] = qNorm;
+                cachedBandSh[b] = shNorm;
+
+                const float freqHz = 20.0f * std::pow(1000.0f, clampFloat(fNorm, 0.0f, 1.0f));
+                const float gainDb = (clampFloat(gNorm, 0.0f, 1.0f) - 0.5f) * 36.0f;
+                const float qVal = 0.30f * std::pow(33.333f, clampFloat(qNorm, 0.0f, 1.0f));
+                int shape = 0;
+                if (shNorm < 0.17f) shape = 0;
+                else if (shNorm < 0.50f) shape = 1;
+                else if (shNorm < 0.83f) shape = 2;
+                else shape = (b < 2) ? 3 : 4;
+
+                bandMid[b].setCoeffs(shape, freqHz, gainDb, qVal, sr);
+                bandSide[b].setCoeffs(shape, freqHz, gainDb, qVal, sr);
+            }
+        }
+
+        const float resAmt = clampFloat(params[20].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float resSens = clampFloat(params[21].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float outParam = clampFloat(params[22].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        if (std::abs(outParam - cachedOutParam) > 1e-4f) {
+            cachedOutParam = outParam;
+            const float outGainDb = (outParam - 0.5f) * 24.0f;
+            cachedOutGainLin = std::pow(10.0f, outGainDb * 0.05f);
+        }
+        const float targetOutGain = cachedOutGainLin;
+        const float monNorm = params[23].load(std::memory_order_relaxed);
+        const int monMode = (monNorm < 0.25f) ? 0 : ((monNorm < 0.75f) ? 1 : 2);
+
+        const float attC = cachedAttC;
+        const float relC = cachedRelC;
+        const bool resDetDirty = srDirty || (std::abs(resSens - cachedResSens) > 1e-4f);
+        if (resDetDirty) {
+            cachedResSens = resSens;
+            cachedResQ = 3.2f + resSens * 4.5f;
+        }
+        const float resQ = cachedResQ;
+        for (int r = 0; r < RES_BANDS; ++r) {
+            const float fc = clampFloat(kResFreqs[r], 40.0f, sr * 0.44f);
+            if (resDetDirty) {
+                const float w0 = 2.0f * kPi * fc / sr;
+                const float cosW = std::cos(w0);
+                const float sinW = std::sin(w0);
+                const float alphaD = sinW / (2.0f * resQ);
+                const float invA0 = 1.0f / (1.0f + alphaD);
+                resDetectM[r].b0 = alphaD * invA0;
+                resDetectM[r].b1 = 0.0f;
+                resDetectM[r].b2 = -alphaD * invA0;
+                resDetectM[r].a1 = (-2.0f * cosW) * invA0;
+                resDetectM[r].a2 = (1.0f - alphaD) * invA0;
+            }
+            if (resDetDirty || std::abs(resCutDb[r] - cachedResCutDb[r]) > 0.02f) {
+                cachedResCutDb[r] = resCutDb[r];
+                resCutM[r].setCoeffs(0, fc, resCutDb[r], resQ * 0.9f, sr);
+                resCutS[r].setCoeffs(0, fc, resCutDb[r], resQ * 0.9f, sr);
+            }
+        }
+
+        constexpr float kSqrt2Inv = 0.70710678f;
+        float midSqSum = 0.0f;
+        float sideSqSum = 0.0f;
+        float blockResPeak[RES_BANDS]{};
+
+        for (int32_t i = 0; i < frames; ++i) {
+            const float inL = buf[i * 2];
+            const float inR = buf[i * 2 + 1];
+            float m = (inL + inR) * kSqrt2Inv;
+            float s = (inL - inR) * kSqrt2Inv;
+
+            // 1. 4-Band M/S Parametric EQ
+            for (int b = 0; b < 4; ++b) {
+                if (msMode[b] == 0) {
+                    m = bandMid[b].process(m);
+                    s = bandSide[b].process(s);
+                } else if (msMode[b] == 1) {
+                    m = bandMid[b].process(m);
+                } else {
+                    s = bandSide[b].process(s);
+                }
+            }
+
+            // 2. Dynamic Spectral Resonance Suppression
+            const float sigAbs = std::max(std::abs(m), std::abs(s) * 0.8f);
+            avgEnergyEnv = sanitizeFloat(avgEnergyEnv + (sigAbs - avgEnergyEnv) * ((sigAbs > avgEnergyEnv) ? attC : relC));
+            if (resAmt > 0.005f) {
+                for (int r = 0; r < RES_BANDS; ++r) {
+                    const float det = std::abs(resDetectM[r].process(m));
+                    const float c = (det > resEnv[r]) ? attC : relC;
+                    resEnv[r] = sanitizeFloat(resEnv[r] + (det - resEnv[r]) * c);
+                    if (resEnv[r] > blockResPeak[r]) blockResPeak[r] = resEnv[r];
+                    m = resCutM[r].process(m);
+                    s = resCutS[r].process(s);
+                }
+            }
+
+            midSqSum += m * m;
+            sideSqSum += s * s;
+
+            smoothOutGain += (targetOutGain - smoothOutGain) * 0.002f;
+            float outL, outR;
+            if (monMode == 1) { // MID solo audition
+                outL = m * smoothOutGain;
+                outR = m * smoothOutGain;
+            } else if (monMode == 2) { // SIDE solo audition
+                outL = s * smoothOutGain;
+                outR = -s * smoothOutGain;
+            } else {
+                outL = (m + s) * kSqrt2Inv * smoothOutGain;
+                outR = (m - s) * kSqrt2Inv * smoothOutGain;
+            }
+            buf[i * 2] = sanitizeFloat(outL);
+            buf[i * 2 + 1] = sanitizeFloat(outR);
+        }
+
+        // Compute dynamic cut dB for next block & telemetry (negative dB dips on FFT!)
+        const float refFloor = std::max(0.015f, avgEnergyEnv * (0.62f - resSens * 0.34f));
+        float maxCut = 0.0f;
+        for (int r = 0; r < RES_BANDS; ++r) {
+            float targetDb = 0.0f;
+            if (resAmt > 0.005f && blockResPeak[r] > refFloor) {
+                const float excess = (blockResPeak[r] - refFloor) / std::max(0.02f, refFloor);
+                targetDb = -clampFloat(excess * 7.5f * resAmt, 0.0f, 12.0f * resAmt);
+            }
+            resCutDb[r] += (targetDb - resCutDb[r]) * 0.35f;
+            if (std::abs(resCutDb[r]) < 0.05f) resCutDb[r] = 0.0f;
+            liveResCutDb[r].store(resCutDb[r], std::memory_order_relaxed);
+            if (-resCutDb[r] > maxCut) maxCut = -resCutDb[r];
+        }
+
+        const float invF = (frames > 0) ? (1.0f / static_cast<float>(frames)) : 0.0f;
+        const float midRms = std::sqrt(midSqSum * invF);
+        const float sideRms = std::sqrt(sideSqSum * invF);
+        const float pm = liveMidRms.load(std::memory_order_relaxed);
+        const float ps = liveSideRms.load(std::memory_order_relaxed);
+        liveMidRms.store(std::max(midRms, pm * 0.85f), std::memory_order_relaxed);
+        liveSideRms.store(std::max(sideRms, ps * 0.85f), std::memory_order_relaxed);
+        liveTotalSupDb.store(maxCut, std::memory_order_relaxed);
+    }
+};
+
+// =============================================================================
+// Xfer Records OTT-Inspired 3-Band Upward/Downward Multiband Compressor
+// Crossovers: 88 Hz (Low/Mid), 2500 Hz (Mid/High) using cached ZDF filters
+// =============================================================================
+struct OttPoolItem {
+    ZdfCrossoverLp xLow;  // 88 Hz
+    ZdfCrossoverLp xHigh; // 2500 Hz
+
+    float env[3]{0.0f, 0.0f, 0.0f};
+    float smoothGain[3]{1.0f, 1.0f, 1.0f};
+
+    // Cached crossover & time coefficients
+    float cachedSr{0.0f};
+    float cachedTime{-1.0f};
+    float a1L{0.0f}, a2L{0.0f}, a3L{0.0f};
+    float a1H{0.0f}, a2H{0.0f}, a3H{0.0f};
+    float attC[3]{0.01f, 0.02f, 0.03f};
+    float relC[3]{0.001f, 0.0015f, 0.002f};
+
+    // Cached gains
+    float cachedIn{-1.0f}, inGainLin{1.0f};
+    float cachedOut{-1.0f}, outGainLin{1.0f};
+    float cachedBG[3]{-1.0f, -1.0f, -1.0f}, bGainLin[3]{1.0f, 1.0f, 1.0f};
+
+    // Lock-free 9-float telemetry for Xfer-style popup visualizer
+    std::atomic<float> meterPre[3];
+    std::atomic<float> meterPost[3];
+    std::atomic<float> meterDelta[3]; // signed: +upward boost, -downward cut (-1..+1)
+
+    void init() noexcept {
+        xLow.reset();
+        xHigh.reset();
+        for (int b = 0; b < 3; ++b) {
+            env[b] = 0.0f;
+            smoothGain[b] = 1.0f;
+            cachedBG[b] = -1.0f;
+            bGainLin[b] = 1.0f;
+            meterPre[b].store(0.0f, std::memory_order_relaxed);
+            meterPost[b].store(0.0f, std::memory_order_relaxed);
+            meterDelta[b].store(0.0f, std::memory_order_relaxed);
+        }
+        cachedSr = 0.0f;
+        cachedTime = cachedIn = cachedOut = -1.0f;
+        inGainLin = outGainLin = 1.0f;
+    }
+
+    inline void processBlock(float* buf,
+                             int32_t frames,
+                             const std::atomic<float>* params,
+                             float sr) noexcept {
+        // Param layout:
+        // 0=DEPTH, 1=TIME, 2=IN_GAIN, 3=OUT_GAIN, 4=UPWD, 5=DNWD,
+        // 6..8=L/M/H GAIN, 9..11=L/M/H THRESH, 12..14=L/M/H UP/DN BIAS
+        const float depth = clampFloat(params[0].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float timeNorm = clampFloat(params[1].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float inNorm = clampFloat(params[2].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float outNorm = clampFloat(params[3].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float upAmt = clampFloat(params[4].load(std::memory_order_relaxed), 0.0f, 1.0f) * 2.0f;   // 0..200%
+        const float dnAmt = clampFloat(params[5].load(std::memory_order_relaxed), 0.0f, 1.0f) * 2.0f;   // 0..200%
+
+        constexpr float kCross = 1.41421356f;
+        const bool srDirty = (sr != cachedSr);
+        if (srDirty) {
+            cachedSr = sr;
+            cachedTime = -1.0f;
+            auto calcSvf = [sr, kCross](float fc, float& a1, float& a2, float& a3) noexcept {
+                const float g = std::tan(kPi * clampFloat(fc, 20.0f, sr * 0.45f) / sr);
+                a1 = 1.0f / (1.0f + g * (g + kCross));
+                a2 = g * a1;
+                a3 = g * a2;
+            };
+            calcSvf(88.0f, a1L, a2L, a3L);
+            calcSvf(2500.0f, a1H, a2H, a3H);
+        }
+
+        if (std::abs(timeNorm - cachedTime) > 1e-4f) {
+            cachedTime = timeNorm;
+            const float timeMult = 0.1f * std::pow(100.0f, timeNorm); // 10% .. 1000%
+            const float baseAttMs[3] = { 18.0f, 10.0f, 5.5f };
+            const float baseRelMs[3] = { 210.0f, 145.0f, 95.0f };
+            for (int b = 0; b < 3; ++b) {
+                attC[b] = 1.0f - std::exp(-1.0f / (0.001f * std::max(0.8f, baseAttMs[b] * timeMult) * sr));
+                relC[b] = 1.0f - std::exp(-1.0f / (0.001f * std::max(6.0f, baseRelMs[b] * timeMult) * sr));
+            }
+        }
+
+        if (std::abs(inNorm - cachedIn) > 1e-4f) {
+            cachedIn = inNorm;
+            inGainLin = std::pow(10.0f, ((inNorm - 0.5f) * 36.0f) * 0.05f);
+        }
+        if (std::abs(outNorm - cachedOut) > 1e-4f) {
+            cachedOut = outNorm;
+            outGainLin = std::pow(10.0f, ((outNorm - 0.5f) * 36.0f) * 0.05f);
+        }
+
+        float thrShift[3];
+        float bias[3];
+        for (int b = 0; b < 3; ++b) {
+            const float bg = clampFloat(params[6 + b].load(std::memory_order_relaxed), 0.0f, 1.0f);
+            if (std::abs(bg - cachedBG[b]) > 1e-4f) {
+                cachedBG[b] = bg;
+                bGainLin[b] = std::pow(10.0f, ((bg - 0.5f) * 24.0f) * 0.05f);
+            }
+            thrShift[b] = (clampFloat(params[9 + b].load(std::memory_order_relaxed), 0.0f, 1.0f) - 0.5f) * 0.35f;
+            bias[b] = clampFloat(params[12 + b].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        }
+
+        // Authentic OTT upward/downward thresholds (linear reference levels)
+        const float baseDnThr[3] = { 0.34f, 0.28f, 0.22f };
+        const float baseUpThr[3] = { 0.14f, 0.11f, 0.09f };
+
+        float blkPre[3]{}, blkPost[3]{}, blkDelta[3]{};
+
+        for (int32_t i = 0; i < frames; ++i) {
+            const float dryL = buf[i * 2];
+            const float dryR = buf[i * 2 + 1];
+            const float inL = dryL * inGainLin;
+            const float inR = dryR * inGainLin;
+
+            float b0L, midHiL, b0R, midHiR;
+            xLow.split(inL, inR, a1L, a2L, a3L, kCross, b0L, midHiL, b0R, midHiR);
+            float b1L, b2L, b1R, b2R;
+            xHigh.split(midHiL, midHiR, a1H, a2H, a3H, kCross, b1L, b2L, b1R, b2R);
+
+            float bandL[3] = { b0L, b1L, b2L };
+            float bandR[3] = { b0R, b1R, b2R };
+            float wetL = 0.0f;
+            float wetR = 0.0f;
+
+            for (int b = 0; b < 3; ++b) {
+                const float pk = std::max(std::abs(bandL[b]), std::abs(bandR[b]));
+                if (pk > blkPre[b]) blkPre[b] = pk;
+
+                const float c = (pk > env[b]) ? attC[b] : relC[b];
+                env[b] = sanitizeFloat(env[b] + (pk - env[b]) * c);
+
+                const float dnThr = clampFloat(baseDnThr[b] + thrShift[b], 0.08f, 0.85f);
+                const float upThr = clampFloat(baseUpThr[b] + thrShift[b] * 0.5f, 0.02f, dnThr * 0.85f);
+
+                // Band bias shifts upward vs downward intensity (0.5 = balanced)
+                const float bUpScale = upAmt * (0.4f + (1.0f - bias[b]) * 1.2f);
+                const float bDnScale = dnAmt * (0.4f + bias[b] * 1.2f);
+
+                float targetGain = 1.0f;
+                float signedDelta = 0.0f;
+                if (env[b] > dnThr) {
+                    // Downward compression above threshold (ratio ~5:1 scaled by DNWD)
+                    const float ratioOver = (env[b] - dnThr) / std::max(0.02f, env[b]);
+                    const float cut = clampFloat(ratioOver * 0.72f * bDnScale, 0.0f, 0.86f);
+                    targetGain = 1.0f - cut;
+                    signedDelta = -cut;
+                } else if (env[b] > 0.002f && env[b] < upThr) {
+                    // Upward compression lifts quiet tails & details aggressively like Xfer OTT!
+                    const float under = (upThr - env[b]) / std::max(0.02f, upThr);
+                    const float boost = clampFloat(under * 1.95f * bUpScale, 0.0f, 3.2f);
+                    targetGain = 1.0f + boost;
+                    signedDelta = clampFloat(boost / 3.2f, 0.0f, 1.0f);
+                }
+
+                smoothGain[b] += (targetGain - smoothGain[b]) * 0.012f;
+                const float g = smoothGain[b] * bGainLin[b];
+                const float oL = bandL[b] * g;
+                const float oR = bandR[b] * g;
+                wetL += oL;
+                wetR += oR;
+
+                const float opk = std::max(std::abs(oL), std::abs(oR));
+                if (opk > blkPost[b]) blkPost[b] = opk;
+                if (std::abs(signedDelta) > std::abs(blkDelta[b])) blkDelta[b] = signedDelta;
+            }
+
+            // Soft ceiling guard on extreme OTT makeup + Depth dry/wet mix
+            wetL = std::tanh(wetL * 0.85f * outGainLin) * 1.15f;
+            wetR = std::tanh(wetR * 0.85f * outGainLin) * 1.15f;
+            buf[i * 2]     = sanitizeFloat(dryL * (1.0f - depth) + wetL * depth);
+            buf[i * 2 + 1] = sanitizeFloat(dryR * (1.0f - depth) + wetR * depth);
+        }
+
+        for (int b = 0; b < 3; ++b) {
+            const float prevPre = meterPre[b].load(std::memory_order_relaxed);
+            const float prevPost = meterPost[b].load(std::memory_order_relaxed);
+            const float prevDel = meterDelta[b].load(std::memory_order_relaxed);
+            meterPre[b].store(std::max(clampFloat(blkPre[b], 0.0f, 1.2f), prevPre * 0.84f), std::memory_order_relaxed);
+            meterPost[b].store(std::max(clampFloat(blkPost[b], 0.0f, 1.2f), prevPost * 0.84f), std::memory_order_relaxed);
+            meterDelta[b].store(prevDel + (blkDelta[b] - prevDel) * 0.45f, std::memory_order_relaxed);
         }
     }
 };

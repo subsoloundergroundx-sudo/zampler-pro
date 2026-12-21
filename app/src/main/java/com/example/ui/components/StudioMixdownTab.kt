@@ -338,102 +338,6 @@ fun StudioMixdownTab(
             }
 
             // =========================================================================
-            // 0. PROJECTS LIST & SESSION SLOTS
-            // =========================================================================
-            if (section == DawWorkbenchSection.ALL || section == DawWorkbenchSection.RENDER) {
-                DawSectionCard(title = "PROJECTS & SESSIONS (${savedProjects.size})", accent = v.accentSecondary) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = newProjectName,
-                            onValueChange = { newProjectName = it.take(36) },
-                            label = { Text("Project Name (Active: $activeProjectId)", fontSize = 10.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("projects_name_input")
-                        )
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(v.cornerRadiusDp))
-                                .background(v.accentSecondary)
-                                .clickable {
-                                    val cleanName = newProjectName.trim().ifBlank { "Session_${System.currentTimeMillis() % 10000}" }
-                                    onSaveNamedProject(cleanName)
-                                    savedProjects = ProjectManager.listNamedProjects(context)
-                                }
-                                .padding(horizontal = 12.dp)
-                                .testTag("projects_save_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("SAVE SLOT", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                        }
-                    }
-                    if (savedProjects.isEmpty()) {
-                        Text(
-                            text = "No named slots yet. Save current project above to build your session bank.",
-                            color = v.textSecondary,
-                            fontSize = 10.sp
-                        )
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().testTag("projects_list"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            savedProjects.take(8).forEach { entry ->
-                                val isCur = entry.id == activeProjectId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(v.cornerRadiusDp))
-                                        .background(if (isCur) v.accentPrimary.copy(alpha = 0.18f) else v.bgPrimary)
-                                        .border(1.dp, if (isCur) v.accentPrimary else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
-                                        .padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(entry.name, color = v.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${entry.bpm.toInt()} BPM", color = v.textSecondary, fontSize = 9.sp)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(minWidth = 56.dp, minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(v.cornerRadiusDp))
-                                            .background(v.accentPrimary)
-                                            .clickable { onLoadNamedProject(entry) }
-                                            .padding(horizontal = 8.dp)
-                                            .testTag("project_load_${entry.id}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("LOAD", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(v.cornerRadiusDp))
-                                            .background(v.accentRecord.copy(alpha = 0.25f))
-                                            .border(1.dp, v.accentRecord, RoundedCornerShape(v.cornerRadiusDp))
-                                            .clickable {
-                                                onDeleteNamedProject(entry)
-                                                savedProjects = ProjectManager.listNamedProjects(context)
-                                            }
-                                            .testTag("project_delete_${entry.id}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("DEL", color = v.accentRecord, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // =========================================================================
             // 1. FL STUDIO MASTER MIXDOWN & OFFLINE RENDER
             // =========================================================================
             if (section == DawWorkbenchSection.ALL || section == DawWorkbenchSection.RENDER) {
@@ -1093,6 +997,24 @@ fun StudioMixdownTab(
                             accent = Color(0xFF00E5FF),
                             modifier = Modifier.weight(1f).testTag("daw_theme_hardware_synth"),
                             onClick = { onSelectTheme(AppThemeStyle.DARK_HARDWARE_SYNTH) }
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        DawChipTile(
+                            title = "LOGIC PRO",
+                            selected = currentTheme == AppThemeStyle.LOGIC_PRO,
+                            enabled = true,
+                            accent = Color(0xFF3587F5),
+                            modifier = Modifier.weight(1f).testTag("daw_theme_logic_pro"),
+                            onClick = { onSelectTheme(AppThemeStyle.LOGIC_PRO) }
+                        )
+                        DawChipTile(
+                            title = "8-BIT LITE",
+                            selected = currentTheme == AppThemeStyle.EIGHT_BIT_LITE,
+                            enabled = true,
+                            accent = Color(0xFF2CE68A),
+                            modifier = Modifier.weight(1f).testTag("daw_theme_8bit_lite"),
+                            onClick = { onSelectTheme(AppThemeStyle.EIGHT_BIT_LITE) }
                         )
                     }
 

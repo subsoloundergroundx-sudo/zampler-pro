@@ -80,12 +80,27 @@ object NativeEngine {
     const val PAD_PARAM_EQ_MID_Q = 27
     const val PAD_PARAM_EQ_HIGH_FREQ = 28
     const val PAD_PARAM_EQ_HIGH_GAIN = 29
+    const val PAD_PARAM_EQ_LOW_DYN = 30
+    const val PAD_PARAM_EQ_LOW_DYN_THRESH = 31
+    const val PAD_PARAM_EQ_LOW_DYN_RANGE = 32
+    const val PAD_PARAM_EQ_LOW_MASK = 33
+    const val PAD_PARAM_EQ_LOW_MASK_SENS = 34
+    const val PAD_PARAM_EQ_MID_DYN = 35
+    const val PAD_PARAM_EQ_MID_DYN_THRESH = 36
+    const val PAD_PARAM_EQ_MID_DYN_RANGE = 37
+    const val PAD_PARAM_EQ_MID_MASK = 38
+    const val PAD_PARAM_EQ_MID_MASK_SENS = 39
+    const val PAD_PARAM_EQ_HIGH_DYN = 40
+    const val PAD_PARAM_EQ_HIGH_DYN_THRESH = 41
+    const val PAD_PARAM_EQ_HIGH_DYN_RANGE = 42
+    const val PAD_PARAM_EQ_HIGH_MASK = 43
+    const val PAD_PARAM_EQ_HIGH_MASK_SENS = 44
 
     const val NUM_PADS = 64
     const val NUM_PAD_BANKS = 4
     const val PADS_PER_BANK = 16
-    const val MAX_STEPS = 128
-    const val MAX_TICKS = 256
+    const val MAX_STEPS = 256
+    const val MAX_TICKS = 512
 
     const val NUM_MIXER_CHANNELS = 10
     const val MASTER_BUS_CHANNEL = 10
@@ -223,6 +238,8 @@ object NativeEngine {
     external fun nativeGetPadStretchBeats(padIndex: Int): Float
     external fun nativeIsPadEqEnabled(padIndex: Int): Boolean
     external fun nativeGetPadEqParam(padIndex: Int, eqParamId: Int): Float
+    external fun nativeSetEqMonitorPad(padIndex: Int)
+    external fun nativeReadLiveEqTelemetry(out134: FloatArray): Boolean
 
     // 10-Channel x 10-Slot Mixer JNI
     external fun nativeSetMixerChannelVolume(ch: Int, vol: Float): Boolean
@@ -245,6 +262,9 @@ object NativeEngine {
     external fun nativeSetMixerSlotParam(ch: Int, slot: Int, paramIdx: Int, normValue: Float): Boolean
     external fun nativeGetMixerSlotParam(ch: Int, slot: Int, paramIdx: Int): Float
     external fun nativeGetMixerSlotMeters(ch: Int, slot: Int): FloatArray?
+    external fun nativeSetMixerEqMonitorSlot(ch: Int, slot: Int)
+    external fun nativeReadMixerEqTelemetry(out138: FloatArray): Boolean
+    external fun nativeGetOttMeters(ch: Int, slot: Int): FloatArray?
 
     // Master LUFS / Phase Correlation & Timeline Clips JNI
     external fun nativeGetMasterLufs(): Float
@@ -516,11 +536,39 @@ object NativeEngine {
         return f && g
     }
 
+    fun setPadEqDynamic(padIndex: Int, band: Int, enabled: Boolean, thresholdDb: Float, rangeDb: Float): Boolean {
+        val enId = when (band) { 0 -> PAD_PARAM_EQ_LOW_DYN; 1 -> PAD_PARAM_EQ_MID_DYN; else -> PAD_PARAM_EQ_HIGH_DYN }
+        val thId = when (band) { 0 -> PAD_PARAM_EQ_LOW_DYN_THRESH; 1 -> PAD_PARAM_EQ_MID_DYN_THRESH; else -> PAD_PARAM_EQ_HIGH_DYN_THRESH }
+        val rgId = when (band) { 0 -> PAD_PARAM_EQ_LOW_DYN_RANGE; 1 -> PAD_PARAM_EQ_MID_DYN_RANGE; else -> PAD_PARAM_EQ_HIGH_DYN_RANGE }
+        return setPadParam(padIndex, enId, if (enabled) 1f else 0f) &&
+            setPadParam(padIndex, thId, thresholdDb) &&
+            setPadParam(padIndex, rgId, rangeDb)
+    }
+
+    fun setPadEqMask(padIndex: Int, band: Int, enabled: Boolean, sensitivity: Float): Boolean {
+        val enId = when (band) { 0 -> PAD_PARAM_EQ_LOW_MASK; 1 -> PAD_PARAM_EQ_MID_MASK; else -> PAD_PARAM_EQ_HIGH_MASK }
+        val sId = when (band) { 0 -> PAD_PARAM_EQ_LOW_MASK_SENS; 1 -> PAD_PARAM_EQ_MID_MASK_SENS; else -> PAD_PARAM_EQ_HIGH_MASK_SENS }
+        return setPadParam(padIndex, enId, if (enabled) 1f else 0f) &&
+            setPadParam(padIndex, sId, sensitivity)
+    }
+
+    fun setEqMonitorPad(padIndex: Int) {
+        if (isLoaded) nativeSetEqMonitorPad(padIndex)
+    }
+
+    fun readLiveEqTelemetry(out134: FloatArray): Boolean {
+        return if (isLoaded && out134.size >= 134) nativeReadLiveEqTelemetry(out134) else false
+    }
+
     fun resetPadEq(padIndex: Int): Boolean {
         val e = setPadEqEnabled(padIndex, true)
         val l = setPadEqLow(padIndex, 100f, 0f)
         val m = setPadEqMid(padIndex, 1000f, 0f, 1.4f)
         val h = setPadEqHigh(padIndex, 6500f, 0f)
+        for (b in 0..2) {
+            setPadEqDynamic(padIndex, b, false, -18f, -6f)
+            setPadEqMask(padIndex, b, false, 0.45f)
+        }
         return e && l && m && h
     }
 
@@ -676,44 +724,6 @@ object NativeEngine {
         )
     }
 
-    @Volatile
-    var maxPluginQualityEnabled: Boolean = true
-        private set
-
-    fun enableMaxPluginQuality(enabled: Boolean) {
-        maxPluginQualityEnabled = enabled
-    }
-
-    fun offlineRenderHighQuality(
-        filePath: String,
-        mode: Int,
-        format: Int,
-        targetSampleRate: Int = 48000,
-        repeatCount: Int = 1,
-        tailMode: Int = TAIL_LEAVE,
-        tailSeconds: Float = 2.0f,
-        ditherEnabled: Boolean = true,
-        normalize: Boolean = true,
-        includeMasterFx: Boolean = true
-    ): Boolean {
-        val interp = if (maxPluginQualityEnabled) INTERP_SINC512 else INTERP_HERMITE6
-        val osFactor = if (maxPluginQualityEnabled) 4 else 2
-        return renderOfflineToFileEx(
-            filePath = filePath,
-            mode = mode,
-            format = format,
-            targetSampleRate = targetSampleRate,
-            interpolationMode = interp,
-            oversampleFactor = osFactor,
-            tailMode = tailMode,
-            tailSeconds = tailSeconds,
-            ditherEnabled = ditherEnabled,
-            normalize = normalize,
-            includeMasterFx = includeMasterFx,
-            repeatCount = repeatCount
-        )
-    }
-
     fun setLiveOversampling(factor: Int) {
         if (isLoaded) nativeSetLiveOversampling(factor.coerceIn(1, 2))
     }
@@ -820,6 +830,13 @@ object NativeEngine {
         if (isLoaded) nativeGetMixerSlotParam(ch, slot, paramIdx) else 0.5f
     fun getMixerSlotMeters(ch: Int, slot: Int): FloatArray =
         if (isLoaded) (nativeGetMixerSlotMeters(ch, slot) ?: FloatArray(5)) else FloatArray(5)
+    fun setMixerEqMonitorSlot(ch: Int, slot: Int) {
+        if (isLoaded) nativeSetMixerEqMonitorSlot(ch, slot)
+    }
+    fun readMixerEqTelemetry(out138: FloatArray): Boolean =
+        if (isLoaded && out138.size >= 138) nativeReadMixerEqTelemetry(out138) else false
+    fun getOttMeters(ch: Int, slot: Int): FloatArray =
+        if (isLoaded) (nativeGetOttMeters(ch, slot) ?: FloatArray(9)) else FloatArray(9)
 
     fun stopAll(): Boolean {
         return if (isLoaded) nativeStopAll() else false

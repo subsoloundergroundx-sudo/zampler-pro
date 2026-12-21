@@ -22,7 +22,8 @@ data class DecodedAudio(
     val frames: Int,
     val sampleRate: Int,
     val durationSec: Float,
-    val waveform: FloatArray
+    val waveform: FloatArray,
+    val sampleId: String = java.util.UUID.randomUUID().toString()
 )
 
 object AudioDecoder {
@@ -196,8 +197,11 @@ object AudioDecoder {
                 }
             }
 
-            // Extract mini-waveform (48 points for UI pad drawing)
-            val miniWaveform = generateWaveformPeaks(targetFloats, 48)
+            // Extract high-detail waveform + 4-level LOD min/max mipmap pyramid off the UI thread
+            val miniWaveform = generateWaveformPeaks(targetFloats, 256)
+            val sampleId = java.util.UUID.randomUUID().toString()
+            val pyramid = WaveformMipmapEngine.buildPyramidFromStereoPcm(sampleId, targetFloats)
+            WaveformMipmapEngine.storeMipmap(pyramid)
 
             // Copy to direct ByteBuffer in native byte order for zero-copy C++ consumption
             val directBuffer = ByteBuffer.allocateDirect(totalFrames * 2 * 4).order(ByteOrder.nativeOrder())
@@ -214,7 +218,8 @@ object AudioDecoder {
                     frames = totalFrames,
                     sampleRate = targetSampleRate,
                     durationSec = durationSec,
-                    waveform = miniWaveform
+                    waveform = miniWaveform,
+                    sampleId = sampleId
                 )
             )
         } catch (e: Throwable) {
@@ -311,10 +316,10 @@ object AudioDecoder {
         val frames = stereoFloats.size / 2
         if (frames <= 0) return peaks
 
-        val chunkSize = max(1, frames / points)
+        val framesPerPoint = frames.toFloat() / points.toFloat()
         for (p in 0 until points) {
-            val startFrame = p * chunkSize
-            val endFrame = (startFrame + chunkSize).coerceAtMost(frames)
+            val startFrame = (p * framesPerPoint).toInt().coerceIn(0, frames - 1)
+            val endFrame = (((p + 1) * framesPerPoint).toInt()).coerceIn(startFrame + 1, frames)
             var maxVal = 0.0f
             for (f in startFrame until endFrame) {
                 val l = abs(stereoFloats[f * 2])
@@ -322,7 +327,7 @@ object AudioDecoder {
                 val s = max(l, r)
                 if (s > maxVal) maxVal = s
             }
-            peaks[p] = maxVal.coerceIn(0.05f, 1.0f)
+            peaks[p] = maxVal.coerceIn(0.005f, 1.0f)
         }
         return peaks
     }

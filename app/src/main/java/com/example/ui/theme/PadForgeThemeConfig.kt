@@ -8,11 +8,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class AppThemeStyle(val label: String, val subtitle: String, val glass: Boolean = false) {
+enum class AppThemeStyle(
+    val label: String,
+    val subtitle: String,
+    val glass: Boolean = false,
+    val isLowPower: Boolean = false
+) {
     WINDOWS_PHONE_8("Windows Phone 8", "Metro flat tiles, clean geometry & live pulses", false),
     BITWIG("Bitwig Studio", "Charcoal DAW panels, orange/cyan accents & modular grid", false),
     RETRO_KOALA("Retro Koala", "Warm burgundy pads, coral trim & classic sampler vibe", false),
-    DARK_HARDWARE_SYNTH("Dark Hardware Synth", "Obsidian smoked glass, OLED cyan/amber LEDs & studio depth", true)
+    DARK_HARDWARE_SYNTH("Dark Hardware Synth", "Obsidian smoked glass, OLED cyan/amber LEDs & studio depth", true),
+    LOGIC_PRO("Logic Pro", "Graphite studio slate, Logic blue/emerald MIDI regions & crisp dividers", false),
+    EIGHT_BIT_LITE("8-Bit Lite", "Ultra-light flat pixel palette, zero animations or gradients", false, isLowPower = true)
 }
 
 enum class Wp8Accent(val id: String, val label: String, val color: Color, val secondary: Color) {
@@ -195,6 +202,72 @@ fun resolveVisualTokens(
             editorControlText = Color(0xFF0C1118),
             editorWaveformBg = Color(0xCC090D13),
             editorBorder = Color(0x6600D2FF)
+        )
+
+        AppThemeStyle.LOGIC_PRO -> PadForgeVisualTokens(
+            style = style,
+            wp8Accent = wp8Accent,
+            liveTilesEnabled = false,
+            bgPrimary = Color(0xFF282A2E),
+            bgTopBar = Color(0xFF33363C),
+            bgPanel = Color(0xFF2D3036),
+            bgSurface = Color(0xFF3B3F46),
+            bgTileEmpty = Color(0xFF2F3238),
+            bgTileLoaded = Color(0xFF2E7EE6),
+            borderColor = Color(0xFF4B5059),
+            accentPrimary = Color(0xFF3587F5),
+            accentSecondary = Color(0xFF34C770),
+            accentRecord = Color(0xFFE53E3E),
+            textPrimary = Color(0xFFECEFF4),
+            textSecondary = Color(0xFF9EA6B2),
+            cornerRadiusDp = 3.dp,
+            padTileCornerDp = 3.dp,
+            titleFont = HelveticaFontFamily,
+            bodyFont = HelveticaFontFamily,
+            isWp8 = false,
+            isBitwig = false,
+            isGlass = false,
+            editorBg = Color(0xFF24262A),
+            editorAccent = Color(0xFF3587F5),
+            editorSecondaryAccent = Color(0xFF34C770),
+            editorTabInactive = Color(0xFF34383F),
+            editorControlSurface = Color(0xFF424750),
+            editorControlText = Color(0xFFF2F5F8),
+            editorWaveformBg = Color(0xFF1B1D21),
+            editorBorder = Color(0xFF535963)
+        )
+
+        AppThemeStyle.EIGHT_BIT_LITE -> PadForgeVisualTokens(
+            style = style,
+            wp8Accent = wp8Accent,
+            liveTilesEnabled = false,
+            bgPrimary = Color(0xFF101418),
+            bgTopBar = Color(0xFF161C22),
+            bgPanel = Color(0xFF1A222A),
+            bgSurface = Color(0xFF232E38),
+            bgTileEmpty = Color(0xFF1B242D),
+            bgTileLoaded = Color(0xFF2CE68A),
+            borderColor = Color(0xFF394B5C),
+            accentPrimary = Color(0xFF2CE68A),
+            accentSecondary = Color(0xFFFFD447),
+            accentRecord = Color(0xFFFF4D6D),
+            textPrimary = Color(0xFFEBF5FF),
+            textSecondary = Color(0xFF91A7BD),
+            cornerRadiusDp = 0.dp,
+            padTileCornerDp = 0.dp,
+            titleFont = FontFamily.Monospace,
+            bodyFont = FontFamily.Monospace,
+            isWp8 = false,
+            isBitwig = false,
+            isGlass = false,
+            editorBg = Color(0xFF12181E),
+            editorAccent = Color(0xFF2CE68A),
+            editorSecondaryAccent = Color(0xFFFFD447),
+            editorTabInactive = Color(0xFF202A33),
+            editorControlSurface = Color(0xFF2C3A47),
+            editorControlText = Color(0xFFEBF5FF),
+            editorWaveformBg = Color(0xFF0C1014),
+            editorBorder = Color(0xFF3E5568)
         )
     }
 }

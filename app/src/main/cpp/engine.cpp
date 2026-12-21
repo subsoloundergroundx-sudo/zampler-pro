@@ -137,6 +137,14 @@ AudioEngine::AudioEngine() {
         sidechainPool_[i].init();
         sidechainPoolUsed_[i] = false;
     }
+    for (size_t i = 0; i < MAX_CHAN_PROEQ_POOL; ++i) {
+        proEqPool_[i].init();
+        proEqPoolUsed_[i] = false;
+    }
+    for (size_t i = 0; i < MAX_CHAN_OTT_POOL; ++i) {
+        ottPool_[i].init();
+        ottPoolUsed_[i] = false;
+    }
 
     previewVoice_.init();
     clearPattern();
@@ -544,6 +552,51 @@ bool AudioEngine::setPadParam(uint8_t padIndex, uint8_t paramId, float value) no
         case PAD_PARAM_EQ_HIGH_GAIN:
             padEqParams_[padIndex].highGainDb.store(clampFloat(value, -15.0f, 15.0f), std::memory_order_relaxed);
             return true;
+        case PAD_PARAM_EQ_LOW_DYN:
+            padEqParams_[padIndex].lowDynamic.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_LOW_DYN_THRESH:
+            padEqParams_[padIndex].lowDynThresholdDb.store(clampFloat(value, -48.0f, 0.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_LOW_DYN_RANGE:
+            padEqParams_[padIndex].lowDynRangeDb.store(clampFloat(value, -18.0f, 18.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_LOW_MASK:
+            padEqParams_[padIndex].lowMask.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_LOW_MASK_SENS:
+            padEqParams_[padIndex].lowMaskSens.store(clampFloat(value, 0.0f, 1.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_MID_DYN:
+            padEqParams_[padIndex].midDynamic.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_MID_DYN_THRESH:
+            padEqParams_[padIndex].midDynThresholdDb.store(clampFloat(value, -48.0f, 0.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_MID_DYN_RANGE:
+            padEqParams_[padIndex].midDynRangeDb.store(clampFloat(value, -18.0f, 18.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_MID_MASK:
+            padEqParams_[padIndex].midMask.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_MID_MASK_SENS:
+            padEqParams_[padIndex].midMaskSens.store(clampFloat(value, 0.0f, 1.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_HIGH_DYN:
+            padEqParams_[padIndex].highDynamic.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_HIGH_DYN_THRESH:
+            padEqParams_[padIndex].highDynThresholdDb.store(clampFloat(value, -48.0f, 0.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_HIGH_DYN_RANGE:
+            padEqParams_[padIndex].highDynRangeDb.store(clampFloat(value, -18.0f, 18.0f), std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_HIGH_MASK:
+            padEqParams_[padIndex].highMask.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case PAD_PARAM_EQ_HIGH_MASK_SENS:
+            padEqParams_[padIndex].highMaskSens.store(clampFloat(value, 0.0f, 1.0f), std::memory_order_relaxed);
+            return true;
         default:
             break;
     }
@@ -585,6 +638,10 @@ void AudioEngine::drainRetiredPoolQueue() noexcept {
             chorusPoolUsed_[item.poolIndex] = false;
         } else if (type == MixerPluginType::SIDECHAIN && static_cast<size_t>(item.poolIndex) < MAX_CHAN_SIDECHAIN_POOL) {
             sidechainPoolUsed_[item.poolIndex] = false;
+        } else if (type == MixerPluginType::PRO_EQ_4V && static_cast<size_t>(item.poolIndex) < MAX_CHAN_PROEQ_POOL) {
+            proEqPoolUsed_[item.poolIndex] = false;
+        } else if (type == MixerPluginType::OTT && static_cast<size_t>(item.poolIndex) < MAX_CHAN_OTT_POOL) {
+            ottPoolUsed_[item.poolIndex] = false;
         }
     }
 }
@@ -690,14 +747,35 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
                 }
             }
             if (allocatedPoolIdx < 0) return false;
+        } else if (typeEnum == MixerPluginType::PRO_EQ_4V) {
+            for (size_t i = 0; i < MAX_CHAN_PROEQ_POOL; ++i) {
+                if (!proEqPoolUsed_[i]) {
+                    proEqPoolUsed_[i] = true;
+                    proEqPool_[i].init();
+                    allocatedPoolIdx = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+            if (allocatedPoolIdx < 0) return false;
+        } else if (typeEnum == MixerPluginType::OTT) {
+            for (size_t i = 0; i < MAX_CHAN_OTT_POOL; ++i) {
+                if (!ottPoolUsed_[i]) {
+                    ottPoolUsed_[i] = true;
+                    ottPool_[i].init();
+                    allocatedPoolIdx = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+            if (allocatedPoolIdx < 0) return false;
         }
     }
 
     // Set sensible musical defaults for each plugin type
     MixerPluginSlotDsp& s = mixerChannels_[ch].slots[slot];
-    for (int k = 0; k < 6; ++k) {
+    for (size_t k = 0; k < MAX_MIXER_SLOT_PARAMS; ++k) {
         s.params[k].store(0.5f, std::memory_order_relaxed);
     }
+    s.params[MAX_MIXER_SLOT_PARAMS - 1].store(0.0f, std::memory_order_relaxed); // M/S routing: ST default
     switch (typeEnum) {
         case MixerPluginType::FILTER:
             s.params[0].store(0.75f, std::memory_order_relaxed); // Cutoff
@@ -722,6 +800,7 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[1].store(0.70f, std::memory_order_relaxed); // Tone
             s.params[2].store(0.75f, std::memory_order_relaxed); // Out
             s.params[3].store(1.00f, std::memory_order_relaxed); // Wet
+            s.params[4].store(0.00f, std::memory_order_relaxed); // Mode: 0=TAPE, 0.33=TUBE, 0.66=VCA, 1=TURBO
             break;
         case MixerPluginType::BITCRUSHER:
             s.params[0].store(0.35f, std::memory_order_relaxed); // Crush depth
@@ -767,6 +846,57 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[4].store(0.50f, std::memory_order_relaxed); // Mode: 0=DUCK, 0.5=MASK, 1=DUAL
             s.params[5].store(11.0f / 74.0f, std::memory_order_relaxed); // Default Key: PAD 01 (Kick)
             break;
+        case MixerPluginType::FREE_CLIP:
+            s.params[0].store(0.42f, std::memory_order_relaxed); // Input Gain (~+3.1 dB)
+            s.params[1].store(0.85f, std::memory_order_relaxed); // Ceiling (~-2.7 dB)
+            s.params[2].store(0.60f, std::memory_order_relaxed); // Clip Type: 0..5 (default TANH)
+            s.params[3].store(0.25f, std::memory_order_relaxed); // DPC high-freq transient punch
+            s.params[4].store(0.00f, std::memory_order_relaxed); // Erosion sine/noise grit
+            s.params[5].store(1.00f, std::memory_order_relaxed); // Mix (Dry/Wet)
+            break;
+        case MixerPluginType::PRO_EQ_4V:
+            // Band 1: Low Shelf @ ~95Hz (ST)
+            s.params[0].store(0.225f, std::memory_order_relaxed);
+            s.params[1].store(0.50f,  std::memory_order_relaxed);
+            s.params[2].store(0.25f,  std::memory_order_relaxed);
+            s.params[3].store(0.00f,  std::memory_order_relaxed);
+            // Band 2: Lo-Mid Bell @ ~320Hz (ST)
+            s.params[4].store(0.401f, std::memory_order_relaxed);
+            s.params[5].store(0.50f,  std::memory_order_relaxed);
+            s.params[6].store(0.45f,  std::memory_order_relaxed);
+            s.params[7].store(0.00f,  std::memory_order_relaxed);
+            // Band 3: Hi-Mid Bell @ ~2.2kHz (ST)
+            s.params[8].store(0.680f, std::memory_order_relaxed);
+            s.params[9].store(0.50f,  std::memory_order_relaxed);
+            s.params[10].store(0.45f, std::memory_order_relaxed);
+            s.params[11].store(0.00f, std::memory_order_relaxed);
+            // Band 4: High Shelf @ ~8.5kHz (ST)
+            s.params[12].store(0.876f, std::memory_order_relaxed);
+            s.params[13].store(0.50f,  std::memory_order_relaxed);
+            s.params[14].store(0.25f,  std::memory_order_relaxed);
+            s.params[15].store(0.00f,  std::memory_order_relaxed);
+            // Shapes: 0=Bell, 0.33=LShelf, 0.66=HShelf, 1.0=Cut
+            s.params[16].store(0.33f, std::memory_order_relaxed);
+            s.params[17].store(0.00f, std::memory_order_relaxed);
+            s.params[18].store(0.00f, std::memory_order_relaxed);
+            s.params[19].store(0.66f, std::memory_order_relaxed);
+            // Global: Resonance Suppression, Sens, Out Gain (0dB), Monitor (ST)
+            s.params[20].store(0.20f, std::memory_order_relaxed);
+            s.params[21].store(0.55f, std::memory_order_relaxed);
+            s.params[22].store(0.50f, std::memory_order_relaxed);
+            s.params[23].store(0.00f, std::memory_order_relaxed);
+            break;
+        case MixerPluginType::OTT:
+            s.params[0].store(0.75f, std::memory_order_relaxed);  // Depth 75%
+            s.params[1].store(0.50f, std::memory_order_relaxed);  // Time 100%
+            s.params[2].store(0.50f, std::memory_order_relaxed);  // In Gain 0dB
+            s.params[3].store(0.50f, std::memory_order_relaxed);  // Out Gain 0dB
+            s.params[4].store(0.50f, std::memory_order_relaxed);  // Upward 100%
+            s.params[5].store(0.50f, std::memory_order_relaxed);  // Downward 100%
+            for (int k = 6; k < 15; ++k) {
+                s.params[k].store(0.50f, std::memory_order_relaxed); // L/M/H Gain, Thr, Bias
+            }
+            break;
         case MixerPluginType::NONE:
         default:
             break;
@@ -789,6 +919,8 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             else if (typeEnum == MixerPluginType::REVERB) reverbPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::CHORUS) chorusPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::SIDECHAIN) sidechainPoolUsed_[allocatedPoolIdx] = false;
+            else if (typeEnum == MixerPluginType::PRO_EQ_4V) proEqPoolUsed_[allocatedPoolIdx] = false;
+            else if (typeEnum == MixerPluginType::OTT) ottPoolUsed_[allocatedPoolIdx] = false;
         }
         return false;
     }
@@ -812,13 +944,13 @@ bool AudioEngine::getMixerSlotBypass(uint8_t ch, uint8_t slot) const noexcept {
 }
 
 bool AudioEngine::setMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx, float normValue) noexcept {
-    if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS || paramIdx >= 6) return false;
+    if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS || paramIdx >= MAX_MIXER_SLOT_PARAMS) return false;
     mixerChannels_[ch].slots[slot].params[paramIdx].store(clampFloat(normValue, 0.0f, 1.0f), std::memory_order_relaxed);
     return true;
 }
 
 float AudioEngine::getMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx) const noexcept {
-    if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS || paramIdx >= 6) return 0.5f;
+    if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS || paramIdx >= MAX_MIXER_SLOT_PARAMS) return 0.5f;
     return mixerChannels_[ch].slots[slot].params[paramIdx].load(std::memory_order_relaxed);
 }
 
@@ -830,6 +962,20 @@ void AudioEngine::getMixerSlotMeters(uint8_t ch, uint8_t slot, float* outMeters5
     }
     for (int i = 0; i < 5; ++i) {
         outMeters5[i] = mixerChannels_[ch].slots[slot].meterValues[i].load(std::memory_order_relaxed);
+    }
+}
+
+void AudioEngine::getOttMeters(uint8_t ch, uint8_t slot, float* outMeters9) const noexcept {
+    if (!outMeters9) return;
+    for (int i = 0; i < 9; ++i) outMeters9[i] = 0.0f;
+    if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS) return;
+    const MixerPluginSlotDsp& s = mixerChannels_[ch].slots[slot];
+    if (s.activeType != MixerPluginType::OTT || s.poolIndex < 0 || static_cast<size_t>(s.poolIndex) >= MAX_CHAN_OTT_POOL) return;
+    const OttPoolItem& ott = ottPool_[s.poolIndex];
+    for (int b = 0; b < 3; ++b) {
+        outMeters9[b]     = ott.meterPre[b].load(std::memory_order_relaxed);
+        outMeters9[3 + b] = ott.meterPost[b].load(std::memory_order_relaxed);
+        outMeters9[6 + b] = ott.meterDelta[b].load(std::memory_order_relaxed);
     }
 }
 
@@ -1396,241 +1542,6 @@ bool AudioEngine::renderOfflineToFile(
         false, normalize, includeMasterFx, repeatCount
     );
 }
-
-bool AudioEngine::renderOfflineToFileEx(
-    const char* filePath,
-    int32_t mode,
-    int32_t format,
-    int32_t targetSampleRate,
-    int32_t interpolationMode,
-    int32_t oversampleFactor,
-    int32_t tailMode,
-    float tailSeconds,
-    bool ditherEnabled,
-    bool normalize,
-    bool includeMasterFx,
-    int32_t repeatCount) noexcept {
-    if (!filePath) return false;
-
-    const int32_t outSr = (targetSampleRate == 44100 || targetSampleRate == 48000 ||
-                           targetSampleRate == 88200 || targetSampleRate == 96000)
-        ? targetSampleRate
-        : 48000;
-    const int32_t interpQ = std::max(0, std::min(3, interpolationMode));
-    const int32_t osFactor = (oversampleFactor >= 4) ? 4 : ((oversampleFactor == 2) ? 2 : 1);
-    const int32_t safeTailMode = (tailMode == 1 || tailMode == 2) ? tailMode : 0;
-
-    renderCancelRequested_.store(false, std::memory_order_relaxed);
-    renderProgress_.store(0.01f, std::memory_order_relaxed);
-
-    // Pause live Oboe output callback while we snapshot & reuse the DSP buffers cleanly
-    isOfflineRendering_.store(true, std::memory_order_release);
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-
-    // Save mutable playback, sample rate & FX state
-    const int32_t savedSampleRate = sampleRate_;
-    const float savedDecim1L = decimLp1L_, savedDecim1R = decimLp1R_;
-    const float savedDecim2L = decimLp2L_, savedDecim2R = decimLp2R_;
-    bool savedIsPlaying = isPlaying_.load(std::memory_order_relaxed);
-    bool savedWasPlaying = wasPlaying_;
-    bool savedSongMode = timelineSongMode_.load(std::memory_order_relaxed);
-    bool savedLoopEn = timelineLoopEnabled_.load(std::memory_order_relaxed);
-    float savedLoopEnd = timelineLoopEndBeat_.load(std::memory_order_relaxed);
-    double savedBeatPos = timelineBeatPos_;
-    float savedPlayheadBeat = timelinePlayheadBeat_.load(std::memory_order_relaxed);
-    int32_t savedTick = currentTick_;
-    double savedStepFrameCounter = stepFrameCounter_;
-    int32_t savedPlayheadStep = currentPlayheadStep_.load(std::memory_order_relaxed);
-    float savedPlayheadFloat = currentPlayheadFloat_.load(std::memory_order_relaxed);
-    bool savedMetronome = metronomeEnabled_.load(std::memory_order_relaxed);
-    float savedFilterBypass = params_[PARAM_FILTER_BYPASS].load(std::memory_order_relaxed);
-    float savedCrushBypass = params_[PARAM_CRUSH_BYPASS].load(std::memory_order_relaxed);
-    float savedDelayBypass = params_[PARAM_DELAY_BYPASS].load(std::memory_order_relaxed);
-    float savedReverbBypass = params_[PARAM_REVERB_BYPASS].load(std::memory_order_relaxed);
-    float savedCompBypass = params_[PARAM_COMP_BYPASS].load(std::memory_order_relaxed);
-    bool savedPreviewPlaying = previewVoice_.active;
-    previewVoice_.active = false;
-
-    std::vector<Voice> savedVoices(VOICE_POOL_SIZE);
-    for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
-        savedVoices[v] = voices_[v];
-        voices_[v].init();
-    }
-    int32_t savedGateFrames[VOICE_POOL_SIZE];
-    std::memcpy(savedGateFrames, activeGateFrames_, sizeof(savedGateFrames));
-    std::memset(activeGateFrames_, 0, sizeof(activeGateFrames_));
-    clearScheduledTriggers();
-
-    // Save Mixer channel/master slot bypasses if VST FX should be excluded
-    uint8_t savedBusSlotBypass[TOTAL_MIXER_BUSES][NUM_MIXER_SLOTS]{};
-    for (size_t ch = 0; ch < TOTAL_MIXER_BUSES; ++ch) {
-        for (size_t sl = 0; sl < NUM_MIXER_SLOTS; ++sl) {
-            savedBusSlotBypass[ch][sl] = mixerChannels_[ch].slots[sl].bypassed.load(std::memory_order_relaxed);
-            if (!includeMasterFx) {
-                mixerChannels_[ch].slots[sl].bypassed.store(1, std::memory_order_relaxed);
-            }
-        }
-    }
-    if (!includeMasterFx) {
-        params_[PARAM_FILTER_BYPASS].store(1.0f, std::memory_order_relaxed);
-        params_[PARAM_CRUSH_BYPASS].store(1.0f, std::memory_order_relaxed);
-        params_[PARAM_DELAY_BYPASS].store(1.0f, std::memory_order_relaxed);
-        params_[PARAM_REVERB_BYPASS].store(1.0f, std::memory_order_relaxed);
-        params_[PARAM_COMP_BYPASS].store(1.0f, std::memory_order_relaxed);
-    }
-
-    auto restoreState = [&]() {
-        sampleRate_ = savedSampleRate;
-        reverbFx_.init(static_cast<float>(savedSampleRate > 0 ? savedSampleRate : 48000));
-        delayFx_.init();
-        for (size_t i = 0; i < MAX_CHAN_REVERB_POOL; ++i) {
-            if (reverbPoolUsed_[i]) {
-                reverbPool_[i].init(static_cast<float>(savedSampleRate > 0 ? savedSampleRate : 48000));
-            }
-        }
-        decimLp1L_ = savedDecim1L; decimLp1R_ = savedDecim1R;
-        decimLp2L_ = savedDecim2L; decimLp2R_ = savedDecim2R;
-
-        params_[PARAM_FILTER_BYPASS].store(savedFilterBypass, std::memory_order_relaxed);
-        params_[PARAM_CRUSH_BYPASS].store(savedCrushBypass, std::memory_order_relaxed);
-        params_[PARAM_DELAY_BYPASS].store(savedDelayBypass, std::memory_order_relaxed);
-        params_[PARAM_REVERB_BYPASS].store(savedReverbBypass, std::memory_order_relaxed);
-        params_[PARAM_COMP_BYPASS].store(savedCompBypass, std::memory_order_relaxed);
-        for (size_t ch = 0; ch < TOTAL_MIXER_BUSES; ++ch) {
-            for (size_t sl = 0; sl < NUM_MIXER_SLOTS; ++sl) {
-                mixerChannels_[ch].slots[sl].bypassed.store(savedBusSlotBypass[ch][sl], std::memory_order_relaxed);
-            }
-        }
-        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
-            voices_[v] = savedVoices[v];
-        }
-        std::memcpy(activeGateFrames_, savedGateFrames, sizeof(savedGateFrames));
-        clearScheduledTriggers();
-        previewVoice_.active = savedPreviewPlaying;
-        metronomeEnabled_.store(savedMetronome, std::memory_order_relaxed);
-        timelineSongMode_.store(savedSongMode, std::memory_order_relaxed);
-        timelineLoopEnabled_.store(savedLoopEn, std::memory_order_relaxed);
-        timelineLoopEndBeat_.store(savedLoopEnd, std::memory_order_relaxed);
-        timelineBeatPos_ = savedBeatPos;
-        timelinePlayheadBeat_.store(savedPlayheadBeat, std::memory_order_relaxed);
-        currentTick_ = savedTick;
-        stepFrameCounter_ = savedStepFrameCounter;
-        currentPlayheadStep_.store(savedPlayheadStep, std::memory_order_relaxed);
-        currentPlayheadFloat_.store(savedPlayheadFloat, std::memory_order_relaxed);
-        wasPlaying_ = savedWasPlaying;
-        isPlaying_.store(savedIsPlaying, std::memory_order_release);
-        isOfflineRendering_.store(false, std::memory_order_release);
-    };
-
-    const float bpm = clampFloat(bpm_.load(std::memory_order_relaxed), 40.0f, 300.0f);
-    const int32_t reps = std::max(1, std::min(16, repeatCount));
-    const float safeTailSec = (safeTailMode == 1) ? 0.0f : clampFloat(tailSeconds, 0.0f, 8.0f);
-    const int32_t tailFrames = static_cast<int32_t>(std::llround(safeTailSec * static_cast<float>(outSr)));
-
-    int32_t patLenSteps = patternLength_.load(std::memory_order_relaxed);
-    if (patLenSteps <= 0 || patLenSteps > static_cast<int32_t>(MAX_STEPS)) patLenSteps = 16;
-
-    double singlePassBeats = 0.0;
-    double contentBeats = 0.0;
-    if (mode == 0) {
-        const TimelineArrangementSnapshot& arr = arrangementBuffers_[activeArrangementBuf_.load(std::memory_order_acquire)];
-        singlePassBeats = computeArrangementEndBeat(arr, bpm);
-        if (singlePassBeats < 0.25) {
-            singlePassBeats = static_cast<double>(patLenSteps) * 0.25;
-        }
-        contentBeats = singlePassBeats * static_cast<double>(reps);
-    } else {
-        singlePassBeats = static_cast<double>(patLenSteps) * 0.25;
-        contentBeats = singlePassBeats * static_cast<double>(reps);
-    }
-
-    int32_t contentFrames = static_cast<int32_t>(std::llround((contentBeats * 60.0 / static_cast<double>(bpm)) * static_cast<double>(outSr)));
-    contentFrames = std::max(outSr / 10, std::min(outSr * 600, contentFrames));
-    int32_t renderTotalFrames = contentFrames + tailFrames;
-
-    // Warm up sinc lookup table outside real-time callback if selected
-    if (interpQ >= RESAMPLE_SINC64) {
-        (void)SincKernelBank::instance();
-    }
-
-    std::vector<float> rendered(static_cast<size_t>(renderTotalFrames) * 2, 0.0f);
-
-    // Prepare isolated offline DSP run at target outSr
-    sampleRate_ = outSr;
-    reverbFx_.init(static_cast<float>(outSr * osFactor));
-    delayFx_.init();
-    filterFx_.reset();
-    crushFx_.reset();
-    compFx_.reset();
-    for (size_t i = 0; i < MAX_CHAN_REVERB_POOL; ++i) {
-        if (reverbPoolUsed_[i]) {
-            reverbPool_[i].init(static_cast<float>(outSr * osFactor));
-        }
-    }
-    for (size_t i = 0; i < MAX_CHAN_DELAY_POOL; ++i) {
-        if (delayPoolUsed_[i]) delayPool_[i].init();
-    }
-    decimLp1L_ = decimLp1R_ = decimLp2L_ = decimLp2R_ = 0.0f;
-
-    metronomeEnabled_.store(false, std::memory_order_relaxed);
-    if (mode == 0 && reps > 1) {
-        timelineLoopEnabled_.store(true, std::memory_order_relaxed);
-        timelineLoopEndBeat_.store(static_cast<float>(singlePassBeats), std::memory_order_relaxed);
-    } else {
-        timelineLoopEnabled_.store(false, std::memory_order_relaxed);
-    }
-    timelineSongMode_.store(mode == 0, std::memory_order_relaxed);
-    wasPlaying_ = false;
-    timelineBeatPos_ = 0.0;
-    timelinePlayheadBeat_.store(0.0f, std::memory_order_relaxed);
-    isPlaying_.store(true, std::memory_order_relaxed);
-
-    const int32_t maxOutSlice = std::max(1, MAX_AUDIO_CHUNK_FRAMES / osFactor);
-    int32_t renderedSoFar = 0;
-    bool switchedToTail = false;
-    while (renderedSoFar < renderTotalFrames) {
-        if (renderCancelRequested_.load(std::memory_order_relaxed)) {
-            restoreState();
-            return false;
-        }
-        if (!switchedToTail && renderedSoFar >= contentFrames) {
-            switchedToTail = true;
-            isPlaying_.store(false, std::memory_order_relaxed);
-            wasPlaying_ = false;
-            clearScheduledTriggers();
-        }
-        int32_t stepTarget = (!switchedToTail)
-            ? std::min(maxOutSlice, contentFrames - renderedSoFar)
-            : std::min(maxOutSlice, renderTotalFrames - renderedSoFar);
-        renderOutputChunk(
-            rendered.data() + (static_cast<size_t>(renderedSoFar) * 2),
-            stepTarget,
-            osFactor,
-            interpQ
-        );
-        renderedSoFar += stepTarget;
-        renderProgress_.store(
-            0.80f * (static_cast<float>(renderedSoFar) / static_cast<float>(std::max(1, renderTotalFrames))),
-            std::memory_order_relaxed
-        );
-    }
-
-    restoreState();
-
-    // Tail Mode 2 (Wrap Remainder): fold tail decay back onto start of track for seamless looping
-    int32_t outputFrames = renderTotalFrames;
-    if (safeTailMode == 2 && contentFrames > 0) {
-        for (int32_t i = 0; i < tailFrames; ++i) {
-            int32_t dest = i % contentFrames;
-            rendered[dest * 2]     += rendered[(contentFrames + i) * 2];
-            rendered[dest * 2 + 1] += rendered[(contentFrames + i) * 2 + 1];
-        }
-        outputFrames = contentFrames;
-        rendered.resize(static_cast<size_t>(outputFrames) * 2);
-    } else if (safeTailMode == 1) {
-        outputFrames = contentFrames;
-        rendered.resize(static_cast<size_t>(outputFrames) * 2);
-    }
 
 bool AudioEngine::writeInterleavedPcmToFile(
     const char* filePath,
@@ -2601,8 +2512,265 @@ float AudioEngine::getPadEqParam(uint8_t padIndex, uint8_t eqParamId) const noex
         case PAD_PARAM_EQ_MID_Q:     return padEqParams_[padIndex].midQ.load(std::memory_order_relaxed);
         case PAD_PARAM_EQ_HIGH_FREQ: return padEqParams_[padIndex].highFreq.load(std::memory_order_relaxed);
         case PAD_PARAM_EQ_HIGH_GAIN: return padEqParams_[padIndex].highGainDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_LOW_DYN: return padEqParams_[padIndex].lowDynamic.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case PAD_PARAM_EQ_LOW_DYN_THRESH: return padEqParams_[padIndex].lowDynThresholdDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_LOW_DYN_RANGE: return padEqParams_[padIndex].lowDynRangeDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_LOW_MASK: return padEqParams_[padIndex].lowMask.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case PAD_PARAM_EQ_LOW_MASK_SENS: return padEqParams_[padIndex].lowMaskSens.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_MID_DYN: return padEqParams_[padIndex].midDynamic.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case PAD_PARAM_EQ_MID_DYN_THRESH: return padEqParams_[padIndex].midDynThresholdDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_MID_DYN_RANGE: return padEqParams_[padIndex].midDynRangeDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_MID_MASK: return padEqParams_[padIndex].midMask.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case PAD_PARAM_EQ_MID_MASK_SENS: return padEqParams_[padIndex].midMaskSens.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_HIGH_DYN: return padEqParams_[padIndex].highDynamic.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case PAD_PARAM_EQ_HIGH_DYN_THRESH: return padEqParams_[padIndex].highDynThresholdDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_HIGH_DYN_RANGE: return padEqParams_[padIndex].highDynRangeDb.load(std::memory_order_relaxed);
+        case PAD_PARAM_EQ_HIGH_MASK: return padEqParams_[padIndex].highMask.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case PAD_PARAM_EQ_HIGH_MASK_SENS: return padEqParams_[padIndex].highMaskSens.load(std::memory_order_relaxed);
         default: return 0.0f;
     }
+}
+
+void AudioEngine::setEqMonitorPad(int32_t padIndex) noexcept {
+    if (padIndex < 0 || padIndex >= static_cast<int32_t>(NUM_PADS)) {
+        eqMonitorPad_.store(-1, std::memory_order_relaxed);
+        return;
+    }
+    int32_t prev = eqMonitorPad_.exchange(padIndex, std::memory_order_relaxed);
+    if (prev != padIndex) {
+        std::memset(eqPreRing_, 0, sizeof(eqPreRing_));
+        std::memset(eqPostRing_, 0, sizeof(eqPostRing_));
+        eqRingWriteIdx_.store(0, std::memory_order_release);
+    }
+}
+
+static void runRadix2Fft1024(float* re, float* im) noexcept {
+    constexpr int N = 1024;
+    // Bit-reversal permutation
+    int j = 0;
+    for (int i = 1; i < N; ++i) {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    // Iterative Cooley-Tukey butterflies
+    for (int len = 2; len <= N; len <<= 1) {
+        float ang = -2.0f * kPi / static_cast<float>(len);
+        float wlenRe = std::cos(ang);
+        float wlenIm = std::sin(ang);
+        int half = len >> 1;
+        for (int i = 0; i < N; i += len) {
+            float wRe = 1.0f;
+            float wIm = 0.0f;
+            for (int k = 0; k < half; ++k) {
+                float uRe = re[i + k];
+                float uIm = im[i + k];
+                float vRe = re[i + k + half] * wRe - im[i + k + half] * wIm;
+                float vIm = re[i + k + half] * wIm + im[i + k + half] * wRe;
+                re[i + k] = uRe + vRe;
+                im[i + k] = uIm + vIm;
+                re[i + k + half] = uRe - vRe;
+                im[i + k + half] = uIm - vIm;
+                float nextWRe = wRe * wlenRe - wIm * wlenIm;
+                wIm = wRe * wlenIm + wIm * wlenRe;
+                wRe = nextWRe;
+            }
+        }
+    }
+}
+
+bool AudioEngine::readLiveEqTelemetry(float* out134) const noexcept {
+    if (!out134) return false;
+    const int32_t monPad = eqMonitorPad_.load(std::memory_order_relaxed);
+    if (monPad < 0 || monPad >= static_cast<int32_t>(NUM_PADS)) return false;
+
+    const uint32_t w = eqRingWriteIdx_.load(std::memory_order_acquire);
+    const float sr = static_cast<float>(sampleRate_ > 0 ? sampleRate_ : 48000);
+
+    float preRe[EQ_RING_SIZE], preIm[EQ_RING_SIZE];
+    float postRe[EQ_RING_SIZE], postIm[EQ_RING_SIZE];
+    constexpr float invNMinus1 = 1.0f / static_cast<float>(EQ_RING_SIZE - 1);
+
+    for (uint32_t i = 0; i < EQ_RING_SIZE; ++i) {
+        const uint32_t idx = (w + i) & EQ_RING_MASK;
+        const float win = 0.5f * (1.0f - std::cos(2.0f * kPi * static_cast<float>(i) * invNMinus1));
+        preRe[i] = eqPreRing_[idx] * win;
+        preIm[i] = 0.0f;
+        postRe[i] = eqPostRing_[idx] * win;
+        postIm[i] = 0.0f;
+    }
+
+    runRadix2Fft1024(preRe, preIm);
+    runRadix2Fft1024(postRe, postIm);
+
+    const float minLog = std::log(30.0f);
+    const float maxLog = std::log(18000.0f);
+    const float nyquistInv = static_cast<float>(EQ_RING_SIZE) / sr;
+    constexpr float normScale = 2.0f / static_cast<float>(EQ_RING_SIZE);
+    constexpr int BINS = 64;
+    constexpr int MAX_FFT_BIN = static_cast<int>(EQ_RING_SIZE / 2) - 1;
+
+    for (int k = 0; k < BINS; ++k) {
+        const float t0 = static_cast<float>(k) / static_cast<float>(BINS);
+        const float t1 = static_cast<float>(k + 1) / static_cast<float>(BINS);
+        const float f0 = std::exp(minLog + t0 * (maxLog - minLog));
+        const float f1 = std::exp(minLog + t1 * (maxLog - minLog));
+        const float bf0 = f0 * nyquistInv;
+        const float bf1 = f1 * nyquistInv;
+
+        float preMag = 0.0f;
+        float postMag = 0.0f;
+        const int iStart = std::max(1, std::min(MAX_FFT_BIN, static_cast<int>(bf0)));
+        const int iEnd = std::max(iStart, std::min(MAX_FFT_BIN, static_cast<int>(std::ceil(bf1))));
+
+        if (iEnd <= iStart) {
+            const float fBin = clampFloat(0.5f * (bf0 + bf1), 1.0f, static_cast<float>(MAX_FFT_BIN));
+            const int b0 = static_cast<int>(fBin);
+            const int b1 = std::min(MAX_FFT_BIN, b0 + 1);
+            const float fr = fBin - static_cast<float>(b0);
+            const float mPre0 = std::sqrt(preRe[b0] * preRe[b0] + preIm[b0] * preIm[b0]);
+            const float mPre1 = std::sqrt(preRe[b1] * preRe[b1] + preIm[b1] * preIm[b1]);
+            const float mPost0 = std::sqrt(postRe[b0] * postRe[b0] + postIm[b0] * postIm[b0]);
+            const float mPost1 = std::sqrt(postRe[b1] * postRe[b1] + postIm[b1] * postIm[b1]);
+            preMag = (mPre0 + (mPre1 - mPre0) * fr) * normScale;
+            postMag = (mPost0 + (mPost1 - mPost0) * fr) * normScale;
+        } else {
+            for (int b = iStart; b <= iEnd; ++b) {
+                const float mp = std::sqrt(preRe[b] * preRe[b] + preIm[b] * preIm[b]);
+                const float mo = std::sqrt(postRe[b] * postRe[b] + postIm[b] * postIm[b]);
+                if (mp > preMag) preMag = mp;
+                if (mo > postMag) postMag = mo;
+            }
+            preMag *= normScale;
+            postMag *= normScale;
+        }
+
+        // Convert to perceptual dB display scale (-60dB .. 0dB) with gentle tilt (+3dB/oct like Pro-Q)
+        const float tiltDb = (t0 - 0.35f) * 9.0f;
+        const float preDb = 20.0f * std::log10(std::max(1e-5f, preMag)) + tiltDb;
+        const float postDb = 20.0f * std::log10(std::max(1e-5f, postMag)) + tiltDb;
+        out134[k] = clampFloat((preDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+        out134[64 + k] = clampFloat((postDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+    }
+
+    // Live per-band Dynamic EQ delta (dB) and Mask EQ suppression (dB)
+    for (int b = 0; b < 3; ++b) {
+        out134[128 + b] = padEqParams_[monPad].liveDynGainDb[b].load(std::memory_order_relaxed);
+        out134[131 + b] = padEqParams_[monPad].liveMaskCutDb[b].load(std::memory_order_relaxed);
+    }
+    return true;
+}
+
+void AudioEngine::setMixerEqMonitorSlot(int32_t ch, int32_t slot) noexcept {
+    if (ch < 0 || ch >= static_cast<int32_t>(TOTAL_MIXER_BUSES) || slot < 0 || slot >= static_cast<int32_t>(NUM_MIXER_SLOTS)) {
+        proEqMonitorCh_.store(-1, std::memory_order_relaxed);
+        proEqMonitorSlot_.store(-1, std::memory_order_relaxed);
+        return;
+    }
+    const int32_t prevC = proEqMonitorCh_.exchange(ch, std::memory_order_relaxed);
+    const int32_t prevS = proEqMonitorSlot_.exchange(slot, std::memory_order_relaxed);
+    if (prevC != ch || prevS != slot) {
+        std::memset(proEqPreRing_, 0, sizeof(proEqPreRing_));
+        std::memset(proEqPostRing_, 0, sizeof(proEqPostRing_));
+        proEqRingWriteIdx_.store(0, std::memory_order_release);
+    }
+}
+
+bool AudioEngine::readMixerEqTelemetry(float* out138) const noexcept {
+    if (!out138) return false;
+    const int32_t monC = proEqMonitorCh_.load(std::memory_order_relaxed);
+    const int32_t monS = proEqMonitorSlot_.load(std::memory_order_relaxed);
+    if (monC < 0 || monC >= static_cast<int32_t>(TOTAL_MIXER_BUSES) || monS < 0 || monS >= static_cast<int32_t>(NUM_MIXER_SLOTS)) {
+        return false;
+    }
+
+    const uint32_t w = proEqRingWriteIdx_.load(std::memory_order_acquire);
+    const float sr = static_cast<float>(sampleRate_ > 0 ? sampleRate_ : 48000);
+
+    float preRe[EQ_RING_SIZE], preIm[EQ_RING_SIZE];
+    float postRe[EQ_RING_SIZE], postIm[EQ_RING_SIZE];
+    constexpr float invNMinus1 = 1.0f / static_cast<float>(EQ_RING_SIZE - 1);
+
+    for (uint32_t i = 0; i < EQ_RING_SIZE; ++i) {
+        const uint32_t idx = (w + i) & EQ_RING_MASK;
+        const float win = 0.5f * (1.0f - std::cos(2.0f * kPi * static_cast<float>(i) * invNMinus1));
+        preRe[i] = proEqPreRing_[idx] * win;
+        preIm[i] = 0.0f;
+        postRe[i] = proEqPostRing_[idx] * win;
+        postIm[i] = 0.0f;
+    }
+
+    runRadix2Fft1024(preRe, preIm);
+    runRadix2Fft1024(postRe, postIm);
+
+    const float minLog = std::log(20.0f);
+    const float maxLog = std::log(20000.0f);
+    const float nyquistInv = static_cast<float>(EQ_RING_SIZE) / sr;
+    constexpr float normScale = 2.0f / static_cast<float>(EQ_RING_SIZE);
+    constexpr int BINS = 64;
+    constexpr int MAX_FFT_BIN = static_cast<int>(EQ_RING_SIZE / 2) - 1;
+
+    for (int k = 0; k < BINS; ++k) {
+        const float t0 = static_cast<float>(k) / static_cast<float>(BINS);
+        const float t1 = static_cast<float>(k + 1) / static_cast<float>(BINS);
+        const float f0 = std::exp(minLog + t0 * (maxLog - minLog));
+        const float f1 = std::exp(minLog + t1 * (maxLog - minLog));
+        const float bf0 = f0 * nyquistInv;
+        const float bf1 = f1 * nyquistInv;
+
+        float preMag = 0.0f;
+        float postMag = 0.0f;
+        const int iStart = std::max(1, std::min(MAX_FFT_BIN, static_cast<int>(bf0)));
+        const int iEnd = std::max(iStart, std::min(MAX_FFT_BIN, static_cast<int>(std::ceil(bf1))));
+
+        if (iEnd <= iStart) {
+            const float fBin = clampFloat(0.5f * (bf0 + bf1), 1.0f, static_cast<float>(MAX_FFT_BIN));
+            const int b0 = static_cast<int>(fBin);
+            const int b1 = std::min(MAX_FFT_BIN, b0 + 1);
+            const float fr = fBin - static_cast<float>(b0);
+            const float mPre0 = std::sqrt(preRe[b0] * preRe[b0] + preIm[b0] * preIm[b0]);
+            const float mPre1 = std::sqrt(preRe[b1] * preRe[b1] + preIm[b1] * preIm[b1]);
+            const float mPost0 = std::sqrt(postRe[b0] * postRe[b0] + postIm[b0] * postIm[b0]);
+            const float mPost1 = std::sqrt(postRe[b1] * postRe[b1] + postIm[b1] * postIm[b1]);
+            preMag = (mPre0 + (mPre1 - mPre0) * fr) * normScale;
+            postMag = (mPost0 + (mPost1 - mPost0) * fr) * normScale;
+        } else {
+            for (int b = iStart; b <= iEnd; ++b) {
+                const float mp = std::sqrt(preRe[b] * preRe[b] + preIm[b] * preIm[b]);
+                const float mo = std::sqrt(postRe[b] * postRe[b] + postIm[b] * postIm[b]);
+                if (mp > preMag) preMag = mp;
+                if (mo > postMag) postMag = mo;
+            }
+            preMag *= normScale;
+            postMag *= normScale;
+        }
+
+        const float tiltDb = (t0 - 0.35f) * 10.5f; // +3dB/oct Pro-Q tilt
+        const float preDb = 20.0f * std::log10(std::max(1e-5f, preMag)) + tiltDb;
+        const float postDb = 20.0f * std::log10(std::max(1e-5f, postMag)) + tiltDb;
+        out138[k] = clampFloat((preDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+        out138[64 + k] = clampFloat((postDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+    }
+
+    const MixerPluginSlotDsp& slot = mixerChannels_[monC].slots[monS];
+    const int16_t pidx = slot.poolIndex;
+    if (slot.activeType == MixerPluginType::PRO_EQ_4V && pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_PROEQ_POOL) {
+        const ProEq4vPoolItem& eq = proEqPool_[pidx];
+        for (int r = 0; r < ProEq4vPoolItem::RES_BANDS; ++r) {
+            out138[128 + r] = eq.liveResCutDb[r].load(std::memory_order_relaxed);
+        }
+        out138[134] = eq.liveMidRms.load(std::memory_order_relaxed);
+        out138[135] = eq.liveSideRms.load(std::memory_order_relaxed);
+        out138[136] = eq.liveTotalSupDb.load(std::memory_order_relaxed);
+        out138[137] = (out138[134] + out138[135] > 1e-4f) ? (out138[135] / (out138[134] + out138[135])) : 0.0f;
+    } else {
+        for (int k = 128; k < 138; ++k) out138[k] = 0.0f;
+    }
+    return true;
 }
 
 bool AudioEngine::isPadLoaded(uint8_t padIndex) const noexcept {
@@ -2772,6 +2940,27 @@ void AudioEngine::performPadSwap(uint8_t padA, uint8_t padB) noexcept {
     swapAtomF(padEqParams_[padA].midQ, padEqParams_[padB].midQ);
     swapAtomF(padEqParams_[padA].highFreq, padEqParams_[padB].highFreq);
     swapAtomF(padEqParams_[padA].highGainDb, padEqParams_[padB].highGainDb);
+    auto swapAtomU8 = [](std::atomic<uint8_t>& a, std::atomic<uint8_t>& b) noexcept {
+        uint8_t va = a.load(std::memory_order_relaxed);
+        uint8_t vb = b.load(std::memory_order_relaxed);
+        a.store(vb, std::memory_order_relaxed);
+        b.store(va, std::memory_order_relaxed);
+    };
+    swapAtomU8(padEqParams_[padA].lowDynamic, padEqParams_[padB].lowDynamic);
+    swapAtomF(padEqParams_[padA].lowDynThresholdDb, padEqParams_[padB].lowDynThresholdDb);
+    swapAtomF(padEqParams_[padA].lowDynRangeDb, padEqParams_[padB].lowDynRangeDb);
+    swapAtomU8(padEqParams_[padA].lowMask, padEqParams_[padB].lowMask);
+    swapAtomF(padEqParams_[padA].lowMaskSens, padEqParams_[padB].lowMaskSens);
+    swapAtomU8(padEqParams_[padA].midDynamic, padEqParams_[padB].midDynamic);
+    swapAtomF(padEqParams_[padA].midDynThresholdDb, padEqParams_[padB].midDynThresholdDb);
+    swapAtomF(padEqParams_[padA].midDynRangeDb, padEqParams_[padB].midDynRangeDb);
+    swapAtomU8(padEqParams_[padA].midMask, padEqParams_[padB].midMask);
+    swapAtomF(padEqParams_[padA].midMaskSens, padEqParams_[padB].midMaskSens);
+    swapAtomU8(padEqParams_[padA].highDynamic, padEqParams_[padB].highDynamic);
+    swapAtomF(padEqParams_[padA].highDynThresholdDb, padEqParams_[padB].highDynThresholdDb);
+    swapAtomF(padEqParams_[padA].highDynRangeDb, padEqParams_[padB].highDynRangeDb);
+    swapAtomU8(padEqParams_[padA].highMask, padEqParams_[padB].highMask);
+    swapAtomF(padEqParams_[padA].highMaskSens, padEqParams_[padB].highMaskSens);
 }
 
 bool AudioEngine::swapPads(uint8_t padA, uint8_t padB) noexcept {
@@ -3568,6 +3757,30 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     void *audioData,
     int32_t numFrames) noexcept {
 
+    // Enable hardware FTZ/DAZ (Flush-To-Zero / Denormals-Are-Zero) to eliminate subnormal CPU spikes
+#if defined(__aarch64__)
+    {
+        uint64_t fpcr;
+        asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+        fpcr |= (1ULL << 24); // FZ bit
+        asm volatile("msr fpcr, %0" : : "r"(fpcr));
+    }
+#elif defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(_mm_getcsr() | 0x8040); // FTZ | DAZ
+#endif
+
+    // Enable hardware FTZ/DAZ (Flush-To-Zero / Denormals-Are-Zero) to eliminate subnormal CPU spikes
+#if defined(__aarch64__)
+    {
+        uint64_t fpcr;
+        asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+        fpcr |= (1ULL << 24); // FZ bit
+        asm volatile("msr fpcr, %0" : : "r"(fpcr));
+    }
+#elif defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(_mm_getcsr() | 0x8040); // FTZ | DAZ
+#endif
+
     const auto startTime = std::chrono::steady_clock::now();
     float* outBuffer = static_cast<float*>(audioData);
 
@@ -3991,9 +4204,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     return oboe::DataCallbackResult::Continue;
 }
 
-void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, float* buf, int32_t frames, float sr, float alpha, const bool* padActive) noexcept {
+void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSlotDsp& slot, float* buf, int32_t frames, float sr, float alpha, const bool* padActive) noexcept {
     if (slot.activeType == MixerPluginType::NONE || slot.bypassed.load(std::memory_order_relaxed) != 0) {
-        if (slot.activeType == MixerPluginType::SIDECHAIN) {
+        if (slot.activeType == MixerPluginType::SIDECHAIN || slot.activeType == MixerPluginType::PRO_EQ_4V) {
             for (int m = 0; m < 5; ++m) {
                 slot.meterValues[m].store(0.0f, std::memory_order_relaxed);
             }
@@ -4007,6 +4220,32 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
     const float p3 = slot.params[3].load(std::memory_order_relaxed);
     const float p4 = slot.params[4].load(std::memory_order_relaxed);
     const float p5 = slot.params[5].load(std::memory_order_relaxed);
+    const float msParam = slot.params[MAX_MIXER_SLOT_PARAMS - 1].load(std::memory_order_relaxed);
+    // Independent Stereo (0) / Mid-only (1) / Side-only (2) routing for standard insert plugins
+    const bool supportsSlotMs = (slot.activeType != MixerPluginType::SIDECHAIN &&
+                                 slot.activeType != MixerPluginType::PRO_EQ_4V &&
+                                 slot.activeType != MixerPluginType::OTT &&
+                                 slot.activeType != MixerPluginType::FREE_CLIP);
+    const int msMode = !supportsSlotMs ? 0 : (msParam < 0.25f ? 0 : (msParam < 0.75f ? 1 : 2));
+    float msOtherBuf[MAX_AUDIO_CHUNK_FRAMES];
+    if (msMode != 0 && frames <= static_cast<int32_t>(MAX_AUDIO_CHUNK_FRAMES)) {
+        constexpr float kInvSqrt2 = 0.70710678f;
+        for (int32_t i = 0; i < frames; ++i) {
+            float l = buf[i * 2];
+            float r = buf[i * 2 + 1];
+            float m = (l + r) * kInvSqrt2;
+            float s = (l - r) * kInvSqrt2;
+            if (msMode == 1) {
+                msOtherBuf[i] = s;
+                buf[i * 2] = m;
+                buf[i * 2 + 1] = m;
+            } else {
+                msOtherBuf[i] = m;
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+        }
+    }
 
     switch (slot.activeType) {
         case MixerPluginType::FILTER: {
@@ -4039,16 +4278,45 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
             float drive = 1.0f + p0 * 9.0f;
             float toneCoeff = 0.08f + clampFloat(p1, 0.0f, 1.0f) * 0.90f;
             float outGain = 0.25f + p2 * 1.0f;
+            int satMode = static_cast<int>(std::round(clampFloat(p4, 0.0f, 1.0f) * 3.0f)); // 0=TAPE, 1=TUBE, 2=VCA, 3=TURBO
+            float inPk = 0.0f, outPk = 0.0f;
+            auto shapeSample = [satMode](float x) -> float {
+                switch (satMode) {
+                    case 1: { // TUBE: asymmetric warm even-harmonic curve
+                        float bias = x + 0.14f * x * x;
+                        return std::tanh(bias * 0.95f) * 1.02f;
+                    }
+                    case 2: { // VCA: punchy soft-knee console/glue compression curve
+                        float ax = std::abs(x);
+                        float shaped = ax / (1.0f + 0.35f * ax * ax);
+                        return (x < 0.0f ? -shaped : shaped) * 1.15f;
+                    }
+                    case 3: { // TURBO: aggressive high-crest drive with diode foldback bite
+                        float t = std::tanh(x * 1.65f);
+                        float clip = clampFloat(t + 0.18f * std::sin(x * 2.2f), -1.0f, 1.0f);
+                        return clip;
+                    }
+                    default: // TAPE: classic smooth tanh saturation
+                        return std::tanh(x);
+                }
+            };
             for (int32_t i = 0; i < frames; ++i) {
                 float dryL = buf[i * 2];
                 float dryR = buf[i * 2 + 1];
-                float satL = std::tanh(dryL * drive);
-                float satR = std::tanh(dryR * drive);
+                inPk = std::max(inPk, std::max(std::abs(dryL), std::abs(dryR)));
+                float satL = shapeSample(dryL * drive);
+                float satR = shapeSample(dryR * drive);
                 slot.toneLpL = sanitizeFloat(slot.toneLpL + (satL - slot.toneLpL) * toneCoeff);
                 slot.toneLpR = sanitizeFloat(slot.toneLpR + (satR - slot.toneLpR) * toneCoeff);
-                buf[i * 2]     = dryL * (1.0f - p3) + slot.toneLpL * outGain * p3;
-                buf[i * 2 + 1] = dryR * (1.0f - p3) + slot.toneLpR * outGain * p3;
+                float oL = dryL * (1.0f - p3) + slot.toneLpL * outGain * p3;
+                float oR = dryR * (1.0f - p3) + slot.toneLpR * outGain * p3;
+                outPk = std::max(outPk, std::max(std::abs(oL), std::abs(oR)));
+                buf[i * 2] = oL;
+                buf[i * 2 + 1] = oR;
             }
+            slot.meterValues[0].store(inPk, std::memory_order_relaxed);
+            slot.meterValues[1].store(outPk, std::memory_order_relaxed);
+            slot.meterValues[2].store(static_cast<float>(satMode) / 3.0f, std::memory_order_relaxed);
             break;
         }
         case MixerPluginType::BITCRUSHER: {
@@ -4074,13 +4342,19 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
             int16_t pidx = slot.poolIndex;
             if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_REVERB_POOL) {
                 float boostWidth = 0.5f + p2 * 1.5f;
+                float inPk = 0.0f, outPk = 0.0f;
                 for (int32_t i = 0; i < frames; ++i) {
                     float l = buf[i * 2];
                     float r = buf[i * 2 + 1];
+                    inPk = std::max(inPk, std::max(std::abs(l), std::abs(r)));
                     reverbPool_[pidx].processSample(l, r, p0, p1, clampFloat(p3 * boostWidth, 0.0f, 1.0f), 0.0f, alpha);
+                    outPk = std::max(outPk, std::max(std::abs(l), std::abs(r)));
                     buf[i * 2]     = l;
                     buf[i * 2 + 1] = r;
                 }
+                slot.meterValues[0].store(inPk, std::memory_order_relaxed);
+                slot.meterValues[1].store(outPk, std::memory_order_relaxed);
+                slot.meterValues[2].store(clampFloat(std::abs(outPk - inPk * (1.0f - p3)), 0.0f, 1.0f), std::memory_order_relaxed);
             }
             break;
         }
@@ -4088,6 +4362,12 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
             int16_t pidx = slot.poolIndex;
             if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_CHORUS_POOL) {
                 chorusPool_[pidx].processBlock(buf, frames, p0, p1, p2, p3, sr, alpha);
+                float outPk = 0.0f;
+                for (int32_t i = 0; i < frames; ++i) {
+                    outPk = std::max(outPk, std::max(std::abs(buf[i * 2]), std::abs(buf[i * 2 + 1])));
+                }
+                slot.meterValues[0].store(chorusPool_[pidx].lfoPhase, std::memory_order_relaxed);
+                slot.meterValues[1].store(outPk, std::memory_order_relaxed);
             }
             break;
         }
@@ -4095,6 +4375,7 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
             float rateHz = 0.2f + p0 * 9.8f;
             float depth  = clampFloat(p1, 0.0f, 1.0f);
             float tremMix = clampFloat(p2, 0.0f, 1.0f);
+            float lastGL = 1.0f, lastGR = 1.0f, outPk = 0.0f;
             for (int32_t i = 0; i < frames; ++i) {
                 slot.lfoPhase += rateHz / sr;
                 if (slot.lfoPhase >= 1.0f) slot.lfoPhase -= 1.0f;
@@ -4104,11 +4385,19 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
                 float tremG = 1.0f - depth * mod;
                 float gL = panL * (1.0f - tremMix) + tremG * tremMix;
                 float gR = panR * (1.0f - tremMix) + tremG * tremMix;
+                lastGL = gL; lastGR = gR;
                 float dryL = buf[i * 2];
                 float dryR = buf[i * 2 + 1];
-                buf[i * 2]     = dryL * (1.0f - p3) + (dryL * gL) * p3;
-                buf[i * 2 + 1] = dryR * (1.0f - p3) + (dryR * gR) * p3;
+                float oL = dryL * (1.0f - p3) + (dryL * gL) * p3;
+                float oR = dryR * (1.0f - p3) + (dryR * gR) * p3;
+                outPk = std::max(outPk, std::max(std::abs(oL), std::abs(oR)));
+                buf[i * 2]     = oL;
+                buf[i * 2 + 1] = oR;
             }
+            slot.meterValues[0].store(slot.lfoPhase, std::memory_order_relaxed);
+            slot.meterValues[1].store(lastGL, std::memory_order_relaxed);
+            slot.meterValues[2].store(lastGR, std::memory_order_relaxed);
+            slot.meterValues[3].store(outPk, std::memory_order_relaxed);
             break;
         }
         case MixerPluginType::LIMITER: {
@@ -4116,23 +4405,32 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
             float inGain  = std::pow(10.0f, (p1 * 12.0f) * 0.05f);
             float relSec  = 0.02f + p2 * 0.28f;
             float relCoeff = 1.0f - std::exp(-1.0f / (relSec * sr));
+            float inPk = 0.0f, outPk = 0.0f, maxGr = 0.0f;
             for (int32_t i = 0; i < frames; ++i) {
                 float dryL = buf[i * 2];
                 float dryR = buf[i * 2 + 1];
                 float xL = dryL * inGain;
                 float xR = dryR * inGain;
                 float peak = std::max(std::abs(xL), std::abs(xR));
+                inPk = std::max(inPk, peak);
                 float targetEnv = (peak > ceiling && peak > 1e-6f) ? (ceiling / peak) : 1.0f;
                 if (targetEnv < slot.limiterEnv) {
                     slot.limiterEnv = targetEnv; // zero-latency brickwall attack
                 } else {
                     slot.limiterEnv += (targetEnv - slot.limiterEnv) * relCoeff;
                 }
+                maxGr = std::max(maxGr, 1.0f - slot.limiterEnv);
                 float limL = xL * slot.limiterEnv;
                 float limR = xR * slot.limiterEnv;
-                buf[i * 2]     = dryL * (1.0f - p3) + limL * p3;
-                buf[i * 2 + 1] = dryR * (1.0f - p3) + limR * p3;
+                float oL = dryL * (1.0f - p3) + limL * p3;
+                float oR = dryR * (1.0f - p3) + limR * p3;
+                outPk = std::max(outPk, std::max(std::abs(oL), std::abs(oR)));
+                buf[i * 2]     = oL;
+                buf[i * 2 + 1] = oR;
             }
+            slot.meterValues[0].store(inPk, std::memory_order_relaxed);
+            slot.meterValues[1].store(outPk, std::memory_order_relaxed);
+            slot.meterValues[2].store(clampFloat(maxGr, 0.0f, 1.0f), std::memory_order_relaxed);
             break;
         }
         case MixerPluginType::SIDECHAIN: {
@@ -4165,9 +4463,175 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, MixerPluginSlotDsp& slot, floa
             }
             break;
         }
+        case MixerPluginType::FREE_CLIP: {
+            const float inGainDb = -12.0f + p0 * 36.0f;
+            const float inGain = std::pow(10.0f, inGainDb * 0.05f);
+            const float ceilDb = -18.0f + p1 * 18.0f;
+            const float ceilLin = std::max(0.05f, std::pow(10.0f, ceilDb * 0.05f));
+            const float invCeil = 1.0f / ceilLin;
+            const int clipType = static_cast<int>(clampFloat(std::round(p2 * 5.0f), 0.0f, 5.0f));
+            const float dpcAmt = clampFloat(p3, 0.0f, 1.0f);
+            const float erosionAmt = clampFloat(p4, 0.0f, 1.0f);
+            const float mix = clampFloat(p5, 0.0f, 1.0f);
+
+            const float hpAlpha = 1.0f - std::exp(-2.0f * kPi * 2800.0f / sr);
+            const float fastCoeff = 1.0f - std::exp(-1.0f / (0.0012f * sr));
+            const float slowCoeff = 1.0f - std::exp(-1.0f / (0.028f * sr));
+            const float erosionFreq = 1600.0f + erosionAmt * 5900.0f;
+            const float erosionInc = 2.0f * kPi * erosionFreq / sr;
+            const float erosionDrive = erosionAmt * erosionAmt * 0.45f;
+
+            float blkInPeak = 0.0f;
+            float blkOutPeak = 0.0f;
+            float blkGrPeak = 0.0f;
+            float blkDpcPeak = 0.0f;
+            float blkEroPeak = 0.0f;
+
+            auto shapeFn = [clipType](float u) noexcept -> float {
+                switch (clipType) {
+                    case 0: // HARD
+                        return clampFloat(u, -1.0f, 1.0f);
+                    case 1: { // QUINTIC (5th-order polynomial)
+                        const float v = clampFloat(u * 0.8f, -1.0f, 1.0f);
+                        return (v - (v * v * v * v * v) * 0.2f) * 1.25f;
+                    }
+                    case 2: { // CUBIC (3rd-order polynomial)
+                        const float v = clampFloat(u / 1.5f, -1.0f, 1.0f);
+                        return 1.5f * v - 0.5f * v * v * v;
+                    }
+                    case 3: // TANH (analog soft clip)
+                        return std::tanh(u * 1.4f);
+                    case 4: // ARCTAN (tube saturation)
+                        return std::atan(u * 1.8f) * (2.0f / kPi);
+                    case 5: // SIN (smooth sinusoidal curve)
+                    default:
+                        return std::sin(clampFloat(u, -1.0f, 1.0f) * (kPi * 0.5f));
+                }
+            };
+
+            for (int32_t i = 0; i < frames; ++i) {
+                const float dryL = buf[i * 2];
+                const float dryR = buf[i * 2 + 1];
+                float xL = dryL * inGain;
+                float xR = dryR * inGain;
+
+                // DPC: high-frequency transient punch (differential envelope on 2.8kHz HP split)
+                slot.dpcHpStateL += (xL - slot.dpcHpStateL) * hpAlpha;
+                slot.dpcHpStateR += (xR - slot.dpcHpStateR) * hpAlpha;
+                const float hiL = xL - slot.dpcHpStateL;
+                const float hiR = xR - slot.dpcHpStateR;
+                const float hiMag = std::max(std::abs(hiL), std::abs(hiR));
+                slot.dpcFastEnv += (hiMag - slot.dpcFastEnv) * (hiMag > slot.dpcFastEnv ? 0.65f : fastCoeff);
+                slot.dpcSlowEnv += (hiMag - slot.dpcSlowEnv) * slowCoeff;
+                const float transient = clampFloat((slot.dpcFastEnv - slot.dpcSlowEnv) * 7.5f, 0.0f, 1.0f);
+                if (dpcAmt > 0.001f) {
+                    const float boost = transient * dpcAmt * 2.8f;
+                    xL += hiL * boost;
+                    xR += hiR * boost;
+                    if (transient * dpcAmt > blkDpcPeak) blkDpcPeak = transient * dpcAmt;
+                }
+
+                // Erosion: Ableton-style sine + xorshift noise high-freq grit scaled by signal level
+                if (erosionAmt > 0.001f) {
+                    slot.erosionPhase += erosionInc;
+                    if (slot.erosionPhase >= 2.0f * kPi) slot.erosionPhase -= 2.0f * kPi;
+                    uint32_t r = slot.erosionRng;
+                    r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                    slot.erosionRng = r;
+                    const float noise = (static_cast<float>(r & 0xFFFFu) / 32768.0f) - 1.0f;
+                    const float mod = std::sin(slot.erosionPhase) * 0.65f + noise * 0.35f;
+                    const float eL = mod * std::abs(xL) * erosionDrive;
+                    const float eR = mod * std::abs(xR) * erosionDrive;
+                    xL += eL;
+                    xR += eR;
+                    const float eMag = std::max(std::abs(eL), std::abs(eR));
+                    if (eMag > blkEroPeak) blkEroPeak = eMag;
+                }
+
+                const float prePeak = std::max(std::abs(xL), std::abs(xR));
+                if (prePeak > blkInPeak) blkInPeak = prePeak;
+
+                const float outL = sanitizeFloat(shapeFn(xL * invCeil) * ceilLin);
+                const float outR = sanitizeFloat(shapeFn(xR * invCeil) * ceilLin);
+                const float postPeak = std::max(std::abs(outL), std::abs(outR));
+                if (postPeak > blkOutPeak) blkOutPeak = postPeak;
+                if (prePeak > postPeak && prePeak > 1e-4f) {
+                    const float gr = clampFloat((prePeak - postPeak) / prePeak, 0.0f, 1.0f);
+                    if (gr > blkGrPeak) blkGrPeak = gr;
+                }
+
+                buf[i * 2]     = dryL * (1.0f - mix) + outL * mix;
+                buf[i * 2 + 1] = dryR * (1.0f - mix) + outR * mix;
+            }
+
+            // Smooth meter ballistics for 30-60fps popup visualizer
+            slot.freeClipInMeter      = (blkInPeak > slot.freeClipInMeter)   ? blkInPeak   : slot.freeClipInMeter * 0.84f;
+            slot.freeClipOutMeter     = (blkOutPeak > slot.freeClipOutMeter) ? blkOutPeak  : slot.freeClipOutMeter * 0.84f;
+            slot.freeClipGrMeter      = (blkGrPeak > slot.freeClipGrMeter)   ? blkGrPeak   : slot.freeClipGrMeter * 0.82f;
+            slot.freeClipDpcMeter     = (blkDpcPeak > slot.freeClipDpcMeter) ? blkDpcPeak  : slot.freeClipDpcMeter * 0.80f;
+            slot.freeClipErosionMeter = (blkEroPeak > slot.freeClipErosionMeter) ? blkEroPeak : slot.freeClipErosionMeter * 0.80f;
+
+            slot.meterValues[0].store(clampFloat(slot.freeClipInMeter, 0.0f, 1.5f), std::memory_order_relaxed);
+            slot.meterValues[1].store(clampFloat(slot.freeClipOutMeter, 0.0f, 1.5f), std::memory_order_relaxed);
+            slot.meterValues[2].store(clampFloat(slot.freeClipGrMeter, 0.0f, 1.0f), std::memory_order_relaxed);
+            slot.meterValues[3].store(clampFloat(slot.freeClipDpcMeter, 0.0f, 1.0f), std::memory_order_relaxed);
+            slot.meterValues[4].store(clampFloat(slot.freeClipErosionMeter * 2.5f, 0.0f, 1.0f), std::memory_order_relaxed);
+            break;
+        }
+        case MixerPluginType::PRO_EQ_4V: {
+            const int16_t pidx = slot.poolIndex;
+            if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_PROEQ_POOL) {
+                const bool isMon = (static_cast<int32_t>(chIdx) == proEqMonitorCh_.load(std::memory_order_relaxed) &&
+                                    static_cast<int32_t>(slotIdx) == proEqMonitorSlot_.load(std::memory_order_relaxed));
+                uint32_t wStart = 0;
+                if (isMon) {
+                    wStart = proEqRingWriteIdx_.load(std::memory_order_relaxed);
+                    for (int32_t i = 0; i < frames; ++i) {
+                        proEqPreRing_[(wStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (buf[i * 2] + buf[i * 2 + 1]);
+                    }
+                }
+                proEqPool_[pidx].processBlock(buf, frames, slot.params, sr);
+                if (isMon) {
+                    for (int32_t i = 0; i < frames; ++i) {
+                        proEqPostRing_[(wStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (buf[i * 2] + buf[i * 2 + 1]);
+                    }
+                    proEqRingWriteIdx_.store((wStart + static_cast<uint32_t>(frames)) & EQ_RING_MASK, std::memory_order_release);
+                }
+                slot.meterValues[0].store(proEqPool_[pidx].liveMidRms.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[1].store(proEqPool_[pidx].liveSideRms.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[2].store(clampFloat(proEqPool_[pidx].liveTotalSupDb.load(std::memory_order_relaxed) / 12.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+                slot.meterValues[3].store(clampFloat(-proEqPool_[pidx].liveResCutDb[1].load(std::memory_order_relaxed) / 12.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+                slot.meterValues[4].store(clampFloat(-proEqPool_[pidx].liveResCutDb[4].load(std::memory_order_relaxed) / 12.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+            }
+            break;
+        }
+        case MixerPluginType::OTT: {
+            const int16_t pidx = slot.poolIndex;
+            if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_OTT_POOL) {
+                ottPool_[pidx].processBlock(buf, frames, slot.params, sr);
+                const OttPoolItem& o = ottPool_[pidx];
+                slot.meterValues[0].store(o.meterPost[0].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[1].store(o.meterPost[1].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[2].store(o.meterPost[2].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[3].store(clampFloat(std::max(0.0f, o.meterDelta[1].load(std::memory_order_relaxed)), 0.0f, 1.0f), std::memory_order_relaxed);
+                slot.meterValues[4].store(clampFloat(std::max(0.0f, -o.meterDelta[1].load(std::memory_order_relaxed)), 0.0f, 1.0f), std::memory_order_relaxed);
+            }
+            break;
+        }
         case MixerPluginType::NONE:
         default:
             break;
+    }
+    if (msMode != 0 && frames <= static_cast<int32_t>(MAX_AUDIO_CHUNK_FRAMES)) {
+        constexpr float kInvSqrt2 = 0.70710678f;
+        for (int32_t i = 0; i < frames; ++i) {
+            float proc = 0.5f * (buf[i * 2] + buf[i * 2 + 1]);
+            float other = msOtherBuf[i];
+            float m = (msMode == 1) ? proc : other;
+            float s = (msMode == 1) ? other : proc;
+            buf[i * 2]     = sanitizeFloat((m + s) * kInvSqrt2);
+            buf[i * 2 + 1] = sanitizeFloat((m - s) * kInvSqrt2);
+        }
     }
 }
 
@@ -4499,11 +4963,23 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         }
     }
 
-    // 2. Apply Per-Pad 3-Band EQ & Route each Pad to MAIN (-1) or Mixer Channel (0..9)
+    // 2. Apply Per-Pad 3-Band EQ (with Dynamic & Mask EQ) & Route each Pad to MAIN (-1) or Mixer Channel (0..9)
+    const int32_t monPadIdx = eqMonitorPad_.load(std::memory_order_relaxed);
+    bool capturedMonitorThisChunk = false;
+
     for (size_t p = 0; p < NUM_PADS; ++p) {
         if (!padActive[p]) continue;
 
         float* pBuf = padMixBuffers_[p];
+        const bool isMonitored = (static_cast<int32_t>(p) == monPadIdx);
+        uint32_t monWriteStart = 0;
+        if (isMonitored) {
+            monWriteStart = eqRingWriteIdx_.load(std::memory_order_relaxed);
+            for (int32_t i = 0; i < chunkFrames; ++i) {
+                eqPreRing_[(monWriteStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (pBuf[i * 2] + pBuf[i * 2 + 1]);
+            }
+        }
+
         bool eqEn = (padEqParams_[p].enabled.load(std::memory_order_relaxed) != 0);
         padEqDsps_[p].processBlock(
             pBuf,
@@ -4516,8 +4992,17 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             padEqParams_[p].highFreq.load(std::memory_order_relaxed),
             padEqParams_[p].highGainDb.load(std::memory_order_relaxed),
             eqEn,
-            sr
+            sr,
+            &padEqParams_[p]
         );
+
+        if (isMonitored) {
+            for (int32_t i = 0; i < chunkFrames; ++i) {
+                eqPostRing_[(monWriteStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (pBuf[i * 2] + pBuf[i * 2 + 1]);
+            }
+            eqRingWriteIdx_.store((monWriteStart + static_cast<uint32_t>(chunkFrames)) & EQ_RING_MASK, std::memory_order_release);
+            capturedMonitorThisChunk = true;
+        }
 
         int8_t destCh = padConfigs_[p].mixerChannel;
         if (destCh >= 0 && destCh < static_cast<int8_t>(NUM_MIXER_CHANNELS)) {
@@ -4533,6 +5018,23 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             for (int32_t i = 0; i < chunkFrames * 2; ++i) {
                 chunkOut[i] += pBuf[i];
             }
+        }
+    }
+
+    // Feed silence to monitored EQ ring when the inspected pad is idle so live FFT decays naturally
+    if (!capturedMonitorThisChunk && monPadIdx >= 0 && monPadIdx < static_cast<int32_t>(NUM_PADS)) {
+        const uint32_t monWriteStart = eqRingWriteIdx_.load(std::memory_order_relaxed);
+        for (int32_t i = 0; i < chunkFrames; ++i) {
+            const uint32_t idx = (monWriteStart + static_cast<uint32_t>(i)) & EQ_RING_MASK;
+            eqPreRing_[idx] = 0.0f;
+            eqPostRing_[idx] = 0.0f;
+        }
+        eqRingWriteIdx_.store((monWriteStart + static_cast<uint32_t>(chunkFrames)) & EQ_RING_MASK, std::memory_order_release);
+        for (int b = 0; b < 3; ++b) {
+            const float d = padEqParams_[monPadIdx].liveDynGainDb[b].load(std::memory_order_relaxed) * 0.85f;
+            const float m = padEqParams_[monPadIdx].liveMaskCutDb[b].load(std::memory_order_relaxed) * 0.85f;
+            padEqParams_[monPadIdx].liveDynGainDb[b].store(std::abs(d) < 0.02f ? 0.0f : d, std::memory_order_relaxed);
+            padEqParams_[monPadIdx].liveMaskCutDb[b].store(std::abs(m) < 0.02f ? 0.0f : m, std::memory_order_relaxed);
         }
     }
 
@@ -4567,7 +5069,7 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
 
         float* cBuf = channelMixBuffers_[c];
         for (size_t sl = 0; sl < NUM_MIXER_SLOTS; ++sl) {
-            processMixerSlot(static_cast<uint8_t>(c), ch.slots[sl], cBuf, chunkFrames, sr, alpha, padActive);
+            processMixerSlot(static_cast<uint8_t>(c), static_cast<uint8_t>(sl), ch.slots[sl], cBuf, chunkFrames, sr, alpha, padActive);
         }
 
         bool isMuted = (ch.mute.load(std::memory_order_relaxed) != 0) ||
@@ -4604,7 +5106,7 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
     // 5. MAIN Master Bus 10-Slot Mastering Chain + Gain + Metering (LUFS & Stereo Phase Correlation)
     MixerChannelDsp& masterBus = mixerChannels_[MASTER_BUS_CHANNEL];
     for (size_t sl = 0; sl < NUM_MIXER_SLOTS; ++sl) {
-        processMixerSlot(static_cast<uint8_t>(MASTER_BUS_CHANNEL), masterBus.slots[sl], chunkOut, chunkFrames, sr, alpha, padActive);
+        processMixerSlot(static_cast<uint8_t>(MASTER_BUS_CHANNEL), static_cast<uint8_t>(sl), masterBus.slots[sl], chunkOut, chunkFrames, sr, alpha, padActive);
     }
 
     const float targetGain = params_[PARAM_MASTER_GAIN].load(std::memory_order_relaxed);

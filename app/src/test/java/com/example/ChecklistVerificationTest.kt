@@ -193,13 +193,12 @@ class ChecklistVerificationTest {
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
 
-        composeTestRule.onNodeWithTag("project_menu_btn")
+        composeTestRule.onNodeWithTag("top_bar_play_btn")
+            .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("panic_btn")
-            .assertWidthIsAtLeast(48.dp)
-            .assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("stream_toggle_btn")
+        composeTestRule.onNodeWithTag("settings_btn")
+            .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
 
@@ -586,14 +585,21 @@ class ChecklistVerificationTest {
         }
         composeTestRule.waitForIdle()
 
-        // Floating white Koala Context Bubble + FL Studio SHIFT Inspector must appear
-        composeTestRule.onNodeWithTag("pr_note_context_bubble").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("pr_ctx_legato").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("pr_ctx_reverse").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("pr_ctx_200").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("pr_ctx_50").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("pr_ctx_repeat").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        // White Koala context bubble is removed; single tap must NOT auto-spawn floating menu
+        composeTestRule.onNodeWithTag("pr_note_context_bubble").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("pr_floating_sel_menu").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("pr_btn_sel_menu").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pr_floating_sel_menu").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pr_sel_copy").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("pr_ctx_legato").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("pr_ctx_reverse").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("pr_ctx_200").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("pr_ctx_50").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("pr_ctx_repeat").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
 
+        composeTestRule.onNodeWithTag("pr_tool_vel").assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("pr_shift_velocity_strip").assertIsDisplayed()
         composeTestRule.onNodeWithTag("pr_shift_knob").assertIsDisplayed()
         composeTestRule.onNodeWithTag("pr_shift_70_btn")
@@ -841,10 +847,14 @@ class ChecklistVerificationTest {
         composeTestRule.onNodeWithTag("pr_grp_snap_fit").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         composeTestRule.onNodeWithTag("pr_grp_clear_sel").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
 
-        // Collective +70% modifies selected notes cleanly ("2 NOTAS • SHIFT +70%")
+        // Open VEL strip then apply collective +70% ("2 NOTAS • SHIFT +70%")
+        composeTestRule.onNodeWithTag("pr_tool_vel").assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("pr_shift_70_btn").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("2 NOTAS • SHIFT +70%", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pr_tool_vel").performClick()
+        composeTestRule.waitForIdle()
 
         // Group clear & SEL ALL restores Group Bar
         composeTestRule.onNodeWithTag("pr_grp_clear_sel").performClick()
@@ -877,8 +887,8 @@ class ChecklistVerificationTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("pr_melodic_bar").assertIsDisplayed()
         composeTestRule.onNodeWithTag("pr_btn_scale").assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithText("PENTATONIC MINOR", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("pr_piano_key_0").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithText("PENT MIN", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pr_piano_key_0").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     }
 
     @Test
@@ -1317,5 +1327,82 @@ class ChecklistVerificationTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("pad_midi_kbd_bar").assertDoesNotExist()
         composeTestRule.onNodeWithTag("pad_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun masterRecorder_buttonOpensConfigDialog_startsAndExports() {
+        composeTestRule.setContent {
+            PadSamplerTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    PadSamplerApp(
+                        activity = null,
+                        overrideRouteInfo = AudioRouteInfo(AudioRouteType.WIRED, "Wired Studio"),
+                        autoStartEngine = false
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tab_sequencer").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("seq_btn_master_rec").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("master_rec_config_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("master_rec_cfg_bus").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("master_rec_cfg_pads").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("master_rec_cfg_midi").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("master_rec_cfg_auto").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("master_rec_cfg_quantize").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+
+        composeTestRule.onNodeWithTag("master_rec_start_btn").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("master_rec_config_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithText("EXPORT").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("seq_btn_master_rec").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("M-REC").assertIsDisplayed()
+    }
+
+    @Test
+    fun patternLongPress_showsRawWithFxAndConsolidatePopup() {
+        composeTestRule.setContent {
+            PadSamplerTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    PadSamplerApp(
+                        activity = null,
+                        overrideRouteInfo = AudioRouteInfo(AudioRouteType.WIRED, "Wired Studio"),
+                        autoStartEngine = false
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tab_sequencer").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("seq_pattern_block_0").performTouchInput {
+            down(center)
+            advanceEventTime(600L)
+            up()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("seq_ctx_render_raw").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("seq_ctx_render_fx").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("seq_ctx_consolidate_pad").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("pat_consolidate_popup").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pat_consolidate_raw").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("pat_consolidate_fx").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("pat_consolidate_popup").assertDoesNotExist()
     }
 }

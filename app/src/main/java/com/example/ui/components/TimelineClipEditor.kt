@@ -123,6 +123,12 @@ fun effectiveAudioClipBeats(track: TimelineTrackConfig, projectBpm: Float): Floa
     return if (track.lengthBeats > 0.1f) track.lengthBeats else computeClipNaturalBeats(track, projectBpm)
 }
 
+fun computeStretchedSourceBpm(track: TimelineTrackConfig, targetBeats: Float): Float {
+    val span = (track.trimEndNorm - track.trimStartNorm).coerceIn(0.05f, 1f)
+    val baseDurSec = track.durationSec.coerceAtLeast(0.25f) * span
+    return (targetBeats.coerceAtLeast(0.25f) * 60f / baseDurSec).coerceIn(30f, 360f)
+}
+
 @Composable
 fun TimelineMiniAudioEditor(
     track: TimelineTrackConfig,
@@ -274,6 +280,77 @@ fun TimelineMiniAudioEditor(
                 }
                 drawLine(v.editorSecondaryAccent, Offset(startX, 0f), Offset(startX, size.height), strokeWidth = 2.5f)
                 drawLine(v.editorSecondaryAccent, Offset(endX, 0f), Offset(endX, size.height), strokeWidth = 2.5f)
+            }
+        }
+
+        // FL Studio Native Sample Stretch to Grid / Bar + Auto BPM Sync
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val detected = track.detectedBpm.takeIf { it > 10f } ?: projectBpm
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 68.dp, minHeight = 40.dp)
+                    .clip(RoundedCornerShape(v.cornerRadiusDp))
+                    .background(v.editorAccent)
+                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(v.cornerRadiusDp))
+                    .clickable {
+                        NativeEngine.setTimelineTrackParam(track.trackIndex, NativeEngine.TIMELINE_PARAM_STRETCH, 1f)
+                        NativeEngine.setTimelineTrackParam(track.trackIndex, NativeEngine.TIMELINE_PARAM_SOURCE_BPM, detected)
+                        onUpdateTrack(track.copy(sourceBpm = detected, stretchEnabled = true, lengthBeats = 0f))
+                    }
+                    .padding(horizontal = 8.dp)
+                    .testTag("tl_editor_auto_bpm_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "AUTO %.0f BPM".format(detected),
+                    fontFamily = HelveticaFontFamily,
+                    color = v.editorControlText,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+            }
+
+            val stretchPresets = listOf(
+                Triple("2G", 2f, "tl_editor_stretch_2g"),
+                Triple("3G", 3f, "tl_editor_stretch_3g"),
+                Triple("1B", 4f, "tl_editor_stretch_1b"),
+                Triple("2B", 8f, "tl_editor_stretch_2b"),
+                Triple("4B", 16f, "tl_editor_stretch_4b")
+            )
+            stretchPresets.forEach { (label, beats, tag) ->
+                val isMatch = track.stretchEnabled && abs(effBeats - beats) < 0.08f
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 44.dp, minHeight = 40.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(if (isMatch) v.editorSecondaryAccent else v.editorTabInactive)
+                        .border(1.dp, if (isMatch) Color.White else v.editorBorder, RoundedCornerShape(v.cornerRadiusDp))
+                        .clickable {
+                            val newSrcBpm = computeStretchedSourceBpm(track, beats)
+                            NativeEngine.setTimelineTrackParam(track.trackIndex, NativeEngine.TIMELINE_PARAM_STRETCH, 1f)
+                            NativeEngine.setTimelineTrackParam(track.trackIndex, NativeEngine.TIMELINE_PARAM_SOURCE_BPM, newSrcBpm)
+                            onUpdateTrack(track.copy(stretchEnabled = true, sourceBpm = newSrcBpm, lengthBeats = beats))
+                        }
+                        .padding(horizontal = 8.dp)
+                        .testTag(tag),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = HelveticaFontFamily,
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -906,26 +983,33 @@ fun LaneRenameDialog(
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf(lane.name) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Rename Track ${lane.laneIndex + 1}", fontFamily = HelveticaFontFamily, fontSize = 14.sp, fontWeight = FontWeight.Bold) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.take(18) },
-                singleLine = true,
-                label = { Text("Track Name", fontFamily = HelveticaFontFamily) }
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(name.ifBlank { "Track ${lane.laneIndex + 1}" }) }) {
-                Text("SAVE", fontFamily = HelveticaFontFamily)
+    AnchoredMiniPopup(
+        title = "RENAME T${lane.laneIndex + 1}",
+        accentColor = Color(0xFF00E5FF),
+        testTag = "lane_rename_popup",
+        minWidthDp = 210,
+        maxWidthDp = 248,
+        onDismiss = onDismiss
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(18) },
+            singleLine = true,
+            label = { Text("Track Name", fontFamily = HelveticaFontFamily, fontSize = 10.sp) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text("CANCEL", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = Color(0xFF9CA3AF))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("CANCEL", fontFamily = HelveticaFontFamily) }
+            TextButton(onClick = { onConfirm(name.ifBlank { "Track ${lane.laneIndex + 1}" }) }) {
+                Text("SAVE", fontFamily = HelveticaFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+            }
         }
-    )
+    }
 }
 
 @Composable
@@ -936,24 +1020,31 @@ fun ClipRenameDialog(
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, fontFamily = HelveticaFontFamily, fontSize = 14.sp, fontWeight = FontWeight.Bold) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.take(20) },
-                singleLine = true,
-                label = { Text("Clip Name / Nick", fontFamily = HelveticaFontFamily) }
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(name.trim()) }) {
-                Text("SAVE", fontFamily = HelveticaFontFamily)
+    AnchoredMiniPopup(
+        title = title,
+        accentColor = Color(0xFF00E5FF),
+        testTag = "clip_rename_popup",
+        minWidthDp = 210,
+        maxWidthDp = 248,
+        onDismiss = onDismiss
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(20) },
+            singleLine = true,
+            label = { Text("Clip Name / Nick", fontFamily = HelveticaFontFamily, fontSize = 10.sp) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text("CANCEL", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = Color(0xFF9CA3AF))
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("CANCEL", fontFamily = HelveticaFontFamily) }
+            TextButton(onClick = { onConfirm(name.trim()) }) {
+                Text("SAVE", fontFamily = HelveticaFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+            }
         }
-    )
+    }
 }

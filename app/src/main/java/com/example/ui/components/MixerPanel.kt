@@ -320,127 +320,96 @@ fun DpcDialog(
     onSetFilter: (Int, Float, Float) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = RetroPanelBg,
+    AnchoredMiniPopup(
+        title = "${bus.symbol} ${bus.name} • DPC",
+        accentColor = PastelMint,
+        testTag = "dpc_mini_popup",
+        minWidthDp = 232,
+        maxWidthDp = 264,
+        onDismiss = onDismiss
+    ) {
+        // Real-time Waveshaper Curve Visualizer
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, PastelMint, RoundedCornerShape(8.dp))
+                .height(74.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(RetroDarkBg)
+                .border(1.dp, RetroBorder, RoundedCornerShape(4.dp))
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "${bus.symbol} ${bus.name} • DPC CLIPPER",
-                            fontFamily = HelveticaFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = PastelMint
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(20.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = RetroTextSecondary)
-                    }
+            Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
+                val w = size.width
+                val h = size.height
+                val midY = h / 2f
+                val midX = w / 2f
+
+                // Axis
+                drawLine(RetroBorder, Offset(0f, midY), Offset(w, midY))
+                drawLine(RetroBorder, Offset(midX, 0f), Offset(midX, h))
+
+                // Transfer function curve: y = tanh(x * drive)
+                val curvePath = Path()
+                val points = 50
+                for (i in 0..points) {
+                    val normX = (i.toFloat() / points) * 2f - 1f // -1 to +1
+                    val drive = 1.0f + (bus.dpcInputGainDb + 6f).coerceAtLeast(0f) * 0.3f
+                    val saturated = kotlin.math.tanh(normX * drive)
+                    val px = (normX + 1f) * 0.5f * w
+                    val py = midY - saturated * (midY - 4f)
+                    if (i == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Real-time Waveshaper Curve Visualizer
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(90.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(RetroDarkBg)
-                        .border(1.dp, RetroBorder, RoundedCornerShape(4.dp))
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
-                        val w = size.width
-                        val h = size.height
-                        val midY = h / 2f
-                        val midX = w / 2f
-
-                        // Axis
-                        drawLine(RetroBorder, Offset(0f, midY), Offset(w, midY))
-                        drawLine(RetroBorder, Offset(midX, 0f), Offset(midX, h))
-
-                        // Transfer function curve: y = tanh(x * drive)
-                        val curvePath = Path()
-                        val points = 50
-                        for (i in 0..points) {
-                            val normX = (i.toFloat() / points) * 2f - 1f // -1 to +1
-                            val drive = 1.0f + (bus.dpcInputGainDb + 6f).coerceAtLeast(0f) * 0.3f
-                            val saturated = kotlin.math.tanh(normX * drive)
-                            val px = (normX + 1f) * 0.5f * w
-                            val py = midY - saturated * (midY - 4f)
-                            if (i == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
-                        }
-                        drawPath(curvePath, color = PastelMint, style = Stroke(width = 2.dp.toPx()))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // DPC Enable / HQ Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("ACTIVE DSP", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = RetroTextPrimary)
-                    Switch(
-                        checked = bus.dpcEnabled,
-                        onCheckedChange = {
-                            onSetDpc(bus.dpcInputGainDb, bus.dpcThresholdDb, bus.dpcOutputGainDb, it)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = PastelMint,
-                            checkedTrackColor = PastelMint.copy(alpha = 0.3f)
-                        ),
-                        modifier = Modifier.testTag("dpc_toggle_switch")
-                    )
-                }
-
-                // Input Gain Slider (dB)
-                Text("INPUT GAIN: ${bus.dpcInputGainDb.toInt()} dB", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = RetroTextSecondary)
-                Slider(
-                    value = bus.dpcInputGainDb,
-                    onValueChange = { onSetDpc(it, bus.dpcThresholdDb, bus.dpcOutputGainDb, bus.dpcEnabled) },
-                    valueRange = -12f..12f,
-                    colors = SliderDefaults.colors(thumbColor = PastelPink, activeTrackColor = PastelPink),
-                    modifier = Modifier.height(28.dp).testTag("dpc_input_gain")
-                )
-
-                // Threshold Slider (dB)
-                Text("THRESHOLD: ${bus.dpcThresholdDb.toInt()} dB", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = RetroTextSecondary)
-                Slider(
-                    value = bus.dpcThresholdDb,
-                    onValueChange = { onSetDpc(bus.dpcInputGainDb, it, bus.dpcOutputGainDb, bus.dpcEnabled) },
-                    valueRange = -18f..0f,
-                    colors = SliderDefaults.colors(thumbColor = PastelYellow, activeTrackColor = PastelYellow),
-                    modifier = Modifier.height(28.dp).testTag("dpc_threshold")
-                )
-
-                // Output Ceiling Slider (dB)
-                Text("OUTPUT GAIN: ${bus.dpcOutputGainDb.toInt()} dB", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = RetroTextSecondary)
-                Slider(
-                    value = bus.dpcOutputGainDb,
-                    onValueChange = { onSetDpc(bus.dpcInputGainDb, bus.dpcThresholdDb, it, bus.dpcEnabled) },
-                    valueRange = -12f..6f,
-                    colors = SliderDefaults.colors(thumbColor = PastelBlue, activeTrackColor = PastelBlue),
-                    modifier = Modifier.height(28.dp).testTag("dpc_output_gain")
-                )
+                drawPath(curvePath, color = PastelMint, style = Stroke(width = 2.dp.toPx()))
             }
         }
+
+        // DPC Enable / HQ Toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("ACTIVE DSP", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = RetroTextPrimary)
+            Switch(
+                checked = bus.dpcEnabled,
+                onCheckedChange = {
+                    onSetDpc(bus.dpcInputGainDb, bus.dpcThresholdDb, bus.dpcOutputGainDb, it)
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PastelMint,
+                    checkedTrackColor = PastelMint.copy(alpha = 0.3f)
+                ),
+                modifier = Modifier.testTag("dpc_toggle_switch")
+            )
+        }
+
+        // Input Gain Slider (dB)
+        Text("INPUT: ${bus.dpcInputGainDb.toInt()} dB", fontFamily = HelveticaFontFamily, fontSize = 9.sp, color = RetroTextSecondary)
+        Slider(
+            value = bus.dpcInputGainDb,
+            onValueChange = { onSetDpc(it, bus.dpcThresholdDb, bus.dpcOutputGainDb, bus.dpcEnabled) },
+            valueRange = -12f..12f,
+            colors = SliderDefaults.colors(thumbColor = PastelPink, activeTrackColor = PastelPink),
+            modifier = Modifier.height(24.dp).testTag("dpc_input_gain")
+        )
+
+        // Threshold Slider (dB)
+        Text("THRESH: ${bus.dpcThresholdDb.toInt()} dB", fontFamily = HelveticaFontFamily, fontSize = 9.sp, color = RetroTextSecondary)
+        Slider(
+            value = bus.dpcThresholdDb,
+            onValueChange = { onSetDpc(bus.dpcInputGainDb, it, bus.dpcOutputGainDb, bus.dpcEnabled) },
+            valueRange = -18f..0f,
+            colors = SliderDefaults.colors(thumbColor = PastelYellow, activeTrackColor = PastelYellow),
+            modifier = Modifier.height(24.dp).testTag("dpc_threshold")
+        )
+
+        // Output Ceiling Slider (dB)
+        Text("OUTPUT: ${bus.dpcOutputGainDb.toInt()} dB", fontFamily = HelveticaFontFamily, fontSize = 9.sp, color = RetroTextSecondary)
+        Slider(
+            value = bus.dpcOutputGainDb,
+            onValueChange = { onSetDpc(bus.dpcInputGainDb, bus.dpcThresholdDb, it, bus.dpcEnabled) },
+            valueRange = -12f..6f,
+            colors = SliderDefaults.colors(thumbColor = PastelBlue, activeTrackColor = PastelBlue),
+            modifier = Modifier.height(24.dp).testTag("dpc_output_gain")
+        )
     }
 }

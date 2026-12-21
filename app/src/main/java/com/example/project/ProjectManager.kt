@@ -320,6 +320,7 @@ object ProjectManager {
                     put("pitchSemitones", track.pitchSemitones.toDouble())
                     put("pan", track.pan.toDouble())
                     put("solo", track.solo)
+                    put("sampleId", track.sampleId)
                     put("waveformPeaks", peaksArr)
                 })
             }
@@ -662,7 +663,7 @@ object ProjectManager {
                             NativeEngine.setMixerSlotPlugin(chIdx, sIdx, pType)
                             NativeEngine.setMixerSlotBypass(chIdx, sIdx, bypassed)
                             if (pArr != null) {
-                                for (k in 0 until minOf(6, pArr.length())) {
+                                for (k in 0 until minOf(24, pArr.length())) {
                                     val pv = pArr.optDouble(k, 0.5).toFloat()
                                     pList.add(pv)
                                     NativeEngine.setMixerSlotParam(chIdx, sIdx, k, pv)
@@ -764,6 +765,7 @@ object ProjectManager {
                             pitchSemitones = pitchSemitones,
                             pan = pan,
                             solo = solo,
+                            sampleId = tObj.optString("sampleId", ""),
                             waveformPeaks = peaksList
                         )
                     )

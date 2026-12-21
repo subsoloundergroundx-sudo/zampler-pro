@@ -138,7 +138,7 @@ fun TopNavigationBar(
                     IconButton(
                         onClick = onOpenMixer,
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .testTag("open_mixer_button")
                     ) {
                         Icon(
@@ -151,7 +151,7 @@ fun TopNavigationBar(
                     IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .testTag("settings_button")
                     ) {
                         Icon(

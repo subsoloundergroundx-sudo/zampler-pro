@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,7 +32,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +89,10 @@ fun MediaBrowserView(
     onImportMidi: (BrowserEntry) -> Unit,
     onImportKitZip: (BrowserEntry) -> Unit,
     onLoadPatchJson: (BrowserEntry) -> Unit = {},
+    onStartAudioDrag: ((BrowserEntry, Offset) -> Unit)? = null,
+    onMoveAudioDrag: ((Offset) -> Unit)? = null,
+    onEndAudioDrag: (() -> Unit)? = null,
+    onCancelAudioDrag: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
@@ -335,7 +346,13 @@ fun MediaBrowserView(
                             onLoadToTimeline = { onLoadToTimeline(entry) },
                             onImportMidi = { onImportMidi(entry) },
                             onImportKit = { onImportKitZip(entry) },
-                            onLoadPatch = { onLoadPatchJson(entry) }
+                            onLoadPatch = { onLoadPatchJson(entry) },
+                            onStartAudioDrag = if (entry.fileType == BrowserFileType.AUDIO && onStartAudioDrag != null) {
+                                { rootOff -> onStartAudioDrag(entry, rootOff) }
+                            } else null,
+                            onMoveAudioDrag = onMoveAudioDrag,
+                            onEndAudioDrag = onEndAudioDrag,
+                            onCancelAudioDrag = onCancelAudioDrag
                         )
                     }
                 }
@@ -448,9 +465,15 @@ private fun BrowserFileRow(
     onLoadToTimeline: () -> Unit,
     onImportMidi: () -> Unit,
     onImportKit: () -> Unit,
-    onLoadPatch: () -> Unit
+    onLoadPatch: () -> Unit,
+    onStartAudioDrag: ((Offset) -> Unit)? = null,
+    onMoveAudioDrag: ((Offset) -> Unit)? = null,
+    onEndAudioDrag: (() -> Unit)? = null,
+    onCancelAudioDrag: (() -> Unit)? = null
 ) {
     val v = LocalPadForgeVisuals.current
+    val haptic = LocalHapticFeedback.current
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val badgeColor = when (entry.fileType) {
         BrowserFileType.FOLDER -> v.accentPrimary
         BrowserFileType.AUDIO -> Color(0xFF00A300)
@@ -467,6 +490,27 @@ private fun BrowserFileRow(
         else -> Icons.Filled.AudioFile
     }
 
+    val dragModifier = if (onStartAudioDrag != null) {
+        Modifier
+            .onGloballyPositioned { rowCoords = it }
+            .pointerInput(entry.name, entry.uri, entry.localFile?.absolutePath) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localPos ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val rootPos = rowCoords?.localToRoot(localPos) ?: localPos
+                        onStartAudioDrag(rootPos)
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val rootPos = rowCoords?.localToRoot(change.position) ?: change.position
+                        onMoveAudioDrag?.invoke(rootPos)
+                    },
+                    onDragEnd = { onEndAudioDrag?.invoke() },
+                    onDragCancel = { onCancelAudioDrag?.invoke() }
+                )
+            }
+    } else Modifier
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -478,6 +522,7 @@ private fun BrowserFileRow(
                 if (isCurrentlyPreviewed) v.accentPrimary else v.borderColor,
                 RoundedCornerShape(v.cornerRadiusDp)
             )
+            .then(dragModifier)
             .clickable { onRowClick() }
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag("browser_row_$index"),

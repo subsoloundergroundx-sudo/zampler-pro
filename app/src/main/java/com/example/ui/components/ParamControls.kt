@@ -77,6 +77,7 @@ fun ParamSlider(
     var localValue by remember(initial) { mutableFloatStateOf(initial.coerceIn(valueRange.start, valueRange.endInclusive)) }
     val autoCreator = LocalAutomationCreator.current
     val autoRecorder = LocalAutomationRecorder.current
+    val liveAuto = LocalLiveAutomationValues.current
     var showContextMenu by remember { mutableStateOf(false) }
 
     val resolvedSpec = automationSpec ?: if (paramId >= 0) {
@@ -89,6 +90,7 @@ fun ParamSlider(
             currentValue = localValue
         )
     } else null
+    val displayValue = resolvedSpec?.let { liveAuto[it.key()] }?.coerceIn(valueRange.start, valueRange.endInclusive) ?: localValue
 
     Box(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -127,7 +129,7 @@ fun ParamSlider(
                     letterSpacing = 0.5.sp
                 )
                 Text(
-                    text = displayFormatter(localValue),
+                    text = displayFormatter(displayValue),
                     fontFamily = HelveticaFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.sp,
@@ -136,7 +138,7 @@ fun ParamSlider(
             }
 
             Slider(
-                value = localValue,
+                value = displayValue,
                 onValueChange = { newVal ->
                     localValue = newVal
                     if (paramId >= 0) {
@@ -230,6 +232,7 @@ fun ParamKnob(
     val density = LocalDensity.current
     val autoCreator = LocalAutomationCreator.current
     val autoRecorder = LocalAutomationRecorder.current
+    val liveAuto = LocalLiveAutomationValues.current
     var showContextMenu by remember { mutableStateOf(false) }
 
     val resolvedSpec = automationSpec ?: if (paramId >= 0) {
@@ -243,8 +246,9 @@ fun ParamKnob(
         )
     } else null
 
+    val displayValue = resolvedSpec?.let { liveAuto[it.key()] }?.coerceIn(valueRange.start, valueRange.endInclusive) ?: localValue
     val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val normalized = ((localValue - valueRange.start) / rangeSpan).coerceIn(0.0f, 1.0f)
+    val normalized = ((displayValue - valueRange.start) / rangeSpan).coerceIn(0.0f, 1.0f)
 
     Box(modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
         Column(
@@ -404,7 +408,7 @@ fun ParamKnob(
             Spacer(modifier = Modifier.height(2.dp))
 
             Text(
-                text = displayFormatter(localValue),
+                text = displayFormatter(displayValue),
                 fontFamily = HelveticaFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,

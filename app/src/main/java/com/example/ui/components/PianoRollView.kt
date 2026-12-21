@@ -8,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,9 +97,15 @@ import com.example.ui.theme.RetroRecordRed
 import com.example.ui.theme.RetroTextDisabled
 import com.example.ui.theme.RetroTextPrimary
 import com.example.ui.theme.RetroTextSecondary
+import com.example.ui.theme.AppThemeStyle
+import com.example.ui.theme.LocalPadForgeVisuals
+import androidx.compose.ui.draw.clipToBounds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -107,6 +115,59 @@ private val PianoRollTrackEven = Color(0xFF2F2B2D)
 private val PianoRollTrackOdd = Color(0xFF292628)
 private val PianoRollNoteFill = Color(0xFFAD2E58)
 private val PianoRollNoteBright = Color(0xFFD63B6C)
+
+data class GhostNoteDrawSpec(
+    val row: Int,
+    val startStep: Float,
+    val durationSteps: Float,
+    val isPrimaryRef: Boolean
+)
+
+/**
+ * Resolves persistent FL Studio-style ghost notes for the Piano Roll / Sequencer canvas.
+ * - Always keeps notes from other non-empty patterns (especially [lockedRefPatternIndex])
+ *   locked in the background even as new notes are added or edited in [currentPatternIndex].
+ * - In melodic mode, also includes notes from other pads in the same pattern so chord/melody
+ *   guides stay visible like FL Studio ghost channels.
+ */
+fun resolveGhostNoteSpecs(
+    patternBank: List<PatternSlotConfig>,
+    currentPatternIndex: Int,
+    lockedRefPatternIndex: Int?,
+    isMelodicMode: Boolean,
+    activeEditPad: Int,
+    pitchToRowMap: Map<Int, Int>,
+    rowCount: Int
+): List<GhostNoteDrawSpec> {
+    if (patternBank.isEmpty() || rowCount <= 0) return emptyList()
+    val out = ArrayList<GhostNoteDrawSpec>(32)
+    patternBank.forEachIndexed { slotIdx, slot ->
+        if (slot.notes.isEmpty()) return@forEachIndexed
+        val isSamePattern = slotIdx == currentPatternIndex
+        val isPrimary = !isSamePattern && (lockedRefPatternIndex == slotIdx)
+        slot.notes.forEach { gn ->
+            if (isSamePattern) {
+                if (!isMelodicMode || gn.padIndex == activeEditPad) return@forEach
+            }
+            val row = if (isMelodicMode) {
+                pitchToRowMap[gn.pitchOffset] ?: return@forEach
+            } else {
+                gn.padIndex
+            }
+            if (row in 0 until rowCount) {
+                out.add(
+                    GhostNoteDrawSpec(
+                        row = row,
+                        startStep = (gn.tick * 0.5f + gn.shift).coerceAtLeast(0f),
+                        durationSteps = (gn.durationTicks * 0.5f).coerceAtLeast(0.4f),
+                        isPrimaryRef = isPrimary || isSamePattern
+                    )
+                )
+            }
+        }
+    }
+    return out
+}
 
 @Composable
 fun PianoRollDialog(
@@ -123,7 +184,10 @@ fun PianoRollDialog(
     onCommitNotes: (List<SequenceNote>) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    patternBank: List<PatternSlotConfig> = emptyList(),
+    onSelectPattern: ((Int) -> Unit)? = null,
+    onDuplicatePattern: ((srcIdx: Int, dstIdx: Int) -> Unit)? = null
 ) {
     BackHandler { onClose() }
 
@@ -137,7 +201,48 @@ fun PianoRollDialog(
     var showLengthMenu by remember { mutableStateOf(false) }
     var isPencilMode by remember { mutableStateOf(true) }
     var showVelocityLane by remember { mutableStateOf(false) }
+    var showSelectionMenu by remember { mutableStateOf(false) }
+    var trackShiftPopupPad by remember { mutableStateOf<Int?>(null) }
+    var trackShiftPopupPitch by remember { mutableStateOf<Int?>(null) }
+    var draggingPatChipIdx by remember { mutableStateOf<Int?>(null) }
+    var hoveredPatChipIdx by remember { mutableStateOf<Int?>(null) }
+    var patDragAccumX by remember { mutableFloatStateOf(0f) }
+    val haptic = LocalHapticFeedback.current
     var showExtraContextActions by remember { mutableStateOf(false) }
+    val visuals = LocalPadForgeVisuals.current
+    val isLogicTheme = visuals.style == AppThemeStyle.LOGIC_PRO
+    val prSurfaceBg = if (isLogicTheme) Color(0xFF24262A) else PianoRollSurfaceDark
+    val prTrackEven = if (isLogicTheme) Color(0xFF2B2E33) else PianoRollTrackEven
+    val prTrackOdd = if (isLogicTheme) Color(0xFF25282D) else PianoRollTrackOdd
+    val prNoteBase = if (isLogicTheme) Color(0xFF2EC46E) else PianoRollNoteFill
+    val prNoteSelected = if (isLogicTheme) Color(0xFF56E38D) else PianoRollNoteBright
+    val prAccent = if (isLogicTheme) Color(0xFF3587F5) else KoalaCyan
+    val prGhostFill = if (isLogicTheme) Color(0xFF9FB4CC) else Color(0xFFBAC4CC)
+
+    var showGhostNotes by remember { mutableStateOf(true) }
+    var ghostRefPatternIndex by remember {
+        mutableStateOf<Int?>(
+            patternBank.indexOfFirst { it.index != patternSlot.index && it.notes.isNotEmpty() }.takeIf { it >= 0 }
+        )
+    }
+    // Selected note key(s): NoteKey(padIndex, tick, pitchOffset) + Clipboard + Arpeggiator
+    var selectedNoteKeys by remember { mutableStateOf<Set<NoteKey>>(emptySet()) }
+    var lastObservedPatternIndex by remember { mutableIntStateOf(patternSlot.index) }
+    LaunchedEffect(patternSlot.index) {
+        if (patternSlot.index != lastObservedPatternIndex) {
+            val prevIdx = lastObservedPatternIndex
+            val prevHasNotes = patternBank.getOrNull(prevIdx)?.notes?.isNotEmpty() == true
+            if (prevHasNotes) {
+                ghostRefPatternIndex = prevIdx
+            } else if (ghostRefPatternIndex == patternSlot.index) {
+                ghostRefPatternIndex = patternBank.indexOfFirst { it.index != patternSlot.index && it.notes.isNotEmpty() }.takeIf { it >= 0 }
+            }
+            // Reset selection & floating menu when opening/switching a pattern
+            selectedNoteKeys = emptySet()
+            showSelectionMenu = false
+            lastObservedPatternIndex = patternSlot.index
+        }
+    }
     var zoomX by remember { mutableFloatStateOf(1.0f) }
     var zoomY by remember { mutableFloatStateOf(1.0f) }
     var gridViewportPx by remember { mutableStateOf(IntSize.Zero) }
@@ -150,8 +255,6 @@ fun PianoRollDialog(
     var showRootMenu by remember { mutableStateOf(false) }
     var showPadSelectMenu by remember { mutableStateOf(false) }
 
-    // Selected note key(s): NoteKey(padIndex, tick, pitchOffset) + Clipboard + Arpeggiator
-    var selectedNoteKeys by remember { mutableStateOf<Set<NoteKey>>(emptySet()) }
     var activeEditPad by remember { mutableIntStateOf(0) }
     var clipboardNotes by remember { mutableStateOf<List<SequenceNote>>(emptyList()) }
     var showArpPanel by remember { mutableStateOf(false) }
@@ -167,10 +270,41 @@ fun PianoRollDialog(
     var dragPreviewDeltaSteps by remember { mutableFloatStateOf(0f) }
     var dragPreviewDeltaRows by remember { mutableIntStateOf(0) }
 
+    // Live Right-Edge Note Resize (Stretch) state
+    var resizeTargetKey by remember { mutableStateOf<NoteKey?>(null) }
+    var resizePreviewDeltaTicks by remember { mutableIntStateOf(0) }
+
     val notes = patternSlot.notes
-    val lengthSteps = patternSlot.lengthSteps.coerceIn(8, PatternBankUtils.MAX_STEPS)
+    val lengthSteps = patternSlot.lengthSteps.coerceIn(4, PatternBankUtils.MAX_STEPS)
     val scaleRows = remember(selectedScale, rootSemitone) {
         PatternBankUtils.buildScaleRows(selectedScale, rootSemitone)
+    }
+    val pitchToRowMap = remember(scaleRows) {
+        val map = HashMap<Int, Int>(scaleRows.size * 2)
+        scaleRows.forEachIndexed { idx, row -> map[row.pitchOffset] = idx }
+        map
+    }
+    val rowCountForGhost = if (isMelodicMode) scaleRows.size.coerceAtLeast(1) else PatternBankUtils.NUM_PADS
+    val ghostSpecs = remember(
+        showGhostNotes,
+        patternBank,
+        patternSlot.index,
+        ghostRefPatternIndex,
+        isMelodicMode,
+        activeEditPad,
+        pitchToRowMap,
+        rowCountForGhost
+    ) {
+        if (!showGhostNotes) emptyList()
+        else resolveGhostNoteSpecs(
+            patternBank = patternBank,
+            currentPatternIndex = patternSlot.index,
+            lockedRefPatternIndex = ghostRefPatternIndex,
+            isMelodicMode = isMelodicMode,
+            activeEditPad = activeEditPad,
+            pitchToRowMap = pitchToRowMap,
+            rowCount = rowCountForGhost
+        )
     }
 
     val visibleNotes = remember(notes, isMelodicMode, activeEditPad) {
@@ -233,7 +367,7 @@ fun PianoRollDialog(
     val rowCount = if (isMelodicMode) scaleRows.size.coerceAtLeast(1) else PatternBankUtils.NUM_PADS
 
     Surface(
-        color = PianoRollSurfaceDark,
+        color = prSurfaceBg,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
@@ -246,7 +380,115 @@ fun PianoRollDialog(
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // 1. KOALA PIANO ROLL TOP BAR: [▶] [●] [1 BAR ▼] [🎹] [SEL ALL] [✕]
+            // 0. MIDI Pattern Switcher Bar (Tap to switch, Long-press + drag to duplicate onto another slot)
+            if (patternBank.isNotEmpty() && onSelectPattern != null) {
+                val patChipCount = patternBank.size.coerceAtMost(16)
+                val chipStepPx = with(density) { 56.dp.toPx() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("pr_pattern_bar"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    patternBank.take(patChipCount).forEachIndexed { slotIdx, slot ->
+                        val isCurrent = slotIdx == patternSlot.index
+                        val isGhostRef = showGhostNotes && ghostRefPatternIndex == slotIdx && !isCurrent
+                        val hasNotes = slot.notes.isNotEmpty()
+                        val isDraggingThis = draggingPatChipIdx == slotIdx
+                        val isDropHover = draggingPatChipIdx != null && hoveredPatChipIdx == slotIdx && !isDraggingThis
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 52.dp, minHeight = 36.dp)
+                                .graphicsLayer {
+                                    alpha = if (isDraggingThis) 0.55f else 1f
+                                    scaleX = if (isDropHover) 1.08f else 1f
+                                    scaleY = if (isDropHover) 1.08f else 1f
+                                }
+                                .clip(RoundedCornerShape(if (isLogicTheme) 3.dp else 5.dp))
+                                .background(
+                                    when {
+                                        isDropHover -> PastelYellow
+                                        isCurrent -> prAccent
+                                        isGhostRef -> prGhostFill.copy(alpha = 0.24f)
+                                        hasNotes -> if (isLogicTheme) Color(0xFF333942) else Color(0xFF332D36)
+                                        else -> if (isLogicTheme) Color(0xFF2B2E33) else Color(0xFF1A181C)
+                                    }
+                                )
+                                .border(
+                                    if (isDropHover || isCurrent) 1.5.dp else 1.dp,
+                                    when {
+                                        isDropHover -> Color.White
+                                        isCurrent -> Color.White
+                                        isGhostRef -> Color.White.copy(alpha = 0.65f)
+                                        hasNotes -> prAccent.copy(alpha = 0.55f)
+                                        else -> Color.White.copy(alpha = 0.16f)
+                                    },
+                                    RoundedCornerShape(if (isLogicTheme) 3.dp else 5.dp)
+                                )
+                                .pointerInput(slotIdx, patChipCount, onDuplicatePattern) {
+                                    val slopPx = viewConfiguration.touchSlop
+                                    val lpMs = viewConfiguration.longPressTimeoutMillis
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        var dragging = false
+                                        var accumX = 0f
+                                        var lastX = down.position.x
+                                        while (true) {
+                                            val evt = awaitPointerEvent()
+                                            val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!ch.pressed) {
+                                                if (dragging) {
+                                                    val dst = hoveredPatChipIdx
+                                                    if (dst != null && dst != slotIdx) {
+                                                        onDuplicatePattern?.invoke(slotIdx, dst)
+                                                    }
+                                                    draggingPatChipIdx = null
+                                                    hoveredPatChipIdx = null
+                                                    patDragAccumX = 0f
+                                                } else if (abs(ch.position.x - down.position.x) < slopPx * 1.5f) {
+                                                    onSelectPattern(slotIdx)
+                                                }
+                                                break
+                                            }
+                                            val elapsed = ch.uptimeMillis - down.uptimeMillis
+                                            accumX += (ch.position.x - lastX)
+                                            lastX = ch.position.x
+                                            if (!dragging && onDuplicatePattern != null && elapsed >= lpMs) {
+                                                dragging = true
+                                                draggingPatChipIdx = slotIdx
+                                                hoveredPatChipIdx = slotIdx
+                                                patDragAccumX = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                            if (dragging) {
+                                                ch.consume()
+                                                patDragAccumX = accumX
+                                                val deltaSlots = (accumX / chipStepPx).roundToInt()
+                                                hoveredPatChipIdx = (slotIdx + deltaSlots).coerceIn(0, patChipCount - 1)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("pr_pat_chip_$slotIdx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "PAT ${slotIdx + 1}",
+                                fontFamily = HelveticaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = if (isCurrent || isDropHover) Color.Black else if (hasNotes || isGhostRef) Color.White else RetroTextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. KOALA PIANO ROLL TOP BAR: [▶] [●] [1 BAR ▼] [🎹] [GHOST] [SEL ALL] | [✕]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -257,8 +499,10 @@ fun PianoRollDialog(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .clipToBounds()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Play + Rec paired pill
@@ -345,13 +589,7 @@ fun PianoRollDialog(
                             onDismissRequest = { showLengthMenu = false },
                             modifier = Modifier.background(KoalaPanelWine)
                         ) {
-                            listOf(
-                                8 to "1/2 BAR",
-                                16 to "1 BAR",
-                                32 to "2 BARS",
-                                64 to "4 BARS",
-                                128 to "8 BARS"
-                            ).forEach { (len, label) ->
+                            PatternBankUtils.PATTERN_LENGTH_OPTIONS.forEach { (len, label) ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -394,6 +632,32 @@ fun PianoRollDialog(
                         MiniKeyboardGlyph(modifier = Modifier.size(width = 40.dp, height = 22.dp))
                     }
 
+                    // Ghost Notes toggle (shows notes from other MIDI patterns faintly behind active pattern)
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 56.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (showGhostNotes) Color.White.copy(alpha = 0.16f) else Color(0xFF151416))
+                            .border(
+                                1.dp,
+                                if (showGhostNotes) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { showGhostNotes = !showGhostNotes }
+                            .padding(horizontal = 8.dp)
+                            .testTag("pr_btn_ghost_notes"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (showGhostNotes && ghostRefPatternIndex != null) "GHOST P${ghostRefPatternIndex!! + 1}" else "GHOST",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.sp,
+                            color = if (showGhostNotes) Color.White else RetroTextSecondary,
+                            maxLines = 1
+                        )
+                    }
+
                     // [2] SEL ALL: selects all notes in pattern
                     Box(
                         modifier = Modifier
@@ -402,7 +666,9 @@ fun PianoRollDialog(
                             .background(Color(0xFF151416))
                             .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
                             .clickable {
-                                selectedNoteKeys = notes.map { it.noteKey() }.toSet()
+                                val allKeys = notes.map { it.noteKey() }.toSet()
+                                selectedNoteKeys = allKeys
+                                showSelectionMenu = allKeys.size > 1
                             }
                             .padding(horizontal = 8.dp)
                             .testTag("pr_btn_sel_all"),
@@ -416,6 +682,30 @@ fun PianoRollDialog(
                             color = KoalaCyan,
                             maxLines = 1
                         )
+                    }
+
+                    // Explicit floating menu toggle (never auto-pops on single tap!)
+                    if (selectedNoteKeys.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 54.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (showSelectionMenu) KoalaCyan else Color(0xFF151416))
+                                .border(1.dp, KoalaCyan, RoundedCornerShape(6.dp))
+                                .clickable { showSelectionMenu = !showSelectionMenu }
+                                .padding(horizontal = 8.dp)
+                                .testTag("pr_btn_sel_menu"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "EDIT",
+                                fontFamily = HelveticaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = if (showSelectionMenu) Color.Black else KoalaCyan,
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     // ARP trigger button in top bar
@@ -503,11 +793,20 @@ fun PianoRollDialog(
                     }
                 }
 
+                // Crisp vertical divider so scrolling buttons never visually collide with [X]
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
                 // Close [X] button (>= 48dp)
                 Box(
                     modifier = Modifier
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(if (isLogicTheme) 3.dp else 6.dp))
+                        .background(if (isLogicTheme) Color(0xFF33363C) else Color.Transparent)
                         .clickable { onClose() }
                         .testTag("pr_btn_close"),
                     contentAlignment = Alignment.Center
@@ -651,27 +950,70 @@ fun PianoRollDialog(
                                 )
                             }
                         }
-                        DropdownMenu(
-                            expanded = showScaleMenu,
-                            onDismissRequest = { showScaleMenu = false },
-                            modifier = Modifier.background(KoalaPanelWine)
-                        ) {
-                            MusicalScale.values().forEach { scale ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = scale.label,
-                                            fontFamily = HelveticaFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            color = if (scale == selectedScale) KoalaCyan else RetroTextPrimary
-                                        )
-                                    },
-                                    onClick = {
-                                        selectedScale = scale
-                                        showScaleMenu = false
+                        if (showScaleMenu) {
+                            AnchoredMiniPopup(
+                                title = "WORLD SCALES (${MusicalScale.entries.size})",
+                                subtitle = "Tap scale to lock Piano Roll rows",
+                                accentColor = PastelYellow,
+                                testTag = "pr_scale_grid_popup",
+                                minWidthDp = 268,
+                                maxWidthDp = 328,
+                                onDismiss = { showScaleMenu = false }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(260.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    MusicalScale.entries.chunked(3).forEach { rowScales ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            rowScales.forEach { scale ->
+                                                val sel = scale == selectedScale
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(if (sel) KoalaCyan else RetroDarkBg)
+                                                        .border(1.dp, if (sel) Color.White else RetroBorder, RoundedCornerShape(5.dp))
+                                                        .clickable {
+                                                            selectedScale = scale
+                                                            showScaleMenu = false
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                        .testTag("pr_scale_opt_${scale.name.lowercase()}"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                        Text(
+                                                            text = scale.label,
+                                                            fontFamily = HelveticaFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 8.5.sp,
+                                                            color = if (sel) Color.Black else RetroTextPrimary,
+                                                            maxLines = 1
+                                                        )
+                                                        Text(
+                                                            text = scale.region,
+                                                            fontFamily = HelveticaFontFamily,
+                                                            fontSize = 6.5.sp,
+                                                            color = if (sel) Color.Black.copy(alpha = 0.7f) else PastelYellow.copy(alpha = 0.75f),
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            repeat(3 - rowScales.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
                                     }
-                                )
+                                }
                             }
                         }
                     }
@@ -963,86 +1305,146 @@ fun PianoRollDialog(
                         ) {
                             if (isMelodicMode) {
                                 scaleRows.forEach { row ->
-                                    Box(
-                                        modifier = Modifier
-                                            .width(leftLabelWidthDp)
-                                            .height(trackHeightDp)
-                                            .background(
-                                                when {
-                                                    row.isRoot -> KoalaCyan.copy(alpha = 0.25f)
-                                                    row.isBlackKey -> Color(0xFF121012)
-                                                    else -> Color(0xFFEBE6E9)
+                                        val keyShiftPct = PatternBankUtils.trackShiftPercent(notes, activeEditPad, row.pitchOffset)
+                                        Box(
+                                            modifier = Modifier
+                                                .width(leftLabelWidthDp)
+                                                .height(trackHeightDp)
+                                                .background(
+                                                    when {
+                                                        row.isRoot -> KoalaCyan.copy(alpha = 0.25f)
+                                                        row.isBlackKey -> Color(0xFF121012)
+                                                        else -> Color(0xFFEBE6E9)
+                                                    }
+                                                )
+                                                .border(0.5.dp, Color.Black.copy(alpha = 0.45f))
+                                                .pointerInput(activeEditPad, row.pitchOffset) {
+                                                    detectTapGestures(
+                                                        onTap = {
+                                                            if (pads[activeEditPad]?.isLoaded == true) {
+                                                                NativeEngine.triggerPad(
+                                                                    activeEditPad,
+                                                                    NativeEngine.getFixedVelocity(),
+                                                                    row.pitchOffset.toFloat()
+                                                                )
+                                                            }
+                                                        },
+                                                        onDoubleTap = {
+                                                            trackShiftPopupPad = activeEditPad
+                                                            trackShiftPopupPitch = row.pitchOffset
+                                                        }
+                                                    )
                                                 }
-                                            )
-                                            .border(0.5.dp, Color.Black.copy(alpha = 0.45f))
-                                            .clickable {
-                                                if (pads[activeEditPad]?.isLoaded == true) {
-                                                    NativeEngine.triggerPad(
-                                                        activeEditPad,
-                                                        NativeEngine.getFixedVelocity(),
-                                                        row.pitchOffset.toFloat()
+                                                .testTag("pr_piano_key_${row.pitchOffset}"),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.End,
+                                                modifier = Modifier.padding(end = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = row.noteName,
+                                                    fontFamily = HelveticaFontFamily,
+                                                    fontWeight = if (row.isRoot) FontWeight.Bold else FontWeight.Medium,
+                                                    fontSize = 10.sp,
+                                                    color = when {
+                                                        row.isRoot -> KoalaCyan
+                                                        row.isBlackKey -> Color.White
+                                                        else -> Color(0xFF1B191B)
+                                                    }
+                                                )
+                                                if (keyShiftPct != 0) {
+                                                    Text(
+                                                        text = if (keyShiftPct > 0) "+$keyShiftPct%" else "$keyShiftPct%",
+                                                        fontFamily = HelveticaFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 6.5.sp,
+                                                        color = PastelYellow
                                                     )
                                                 }
                                             }
-                                            .testTag("pr_piano_key_${row.pitchOffset}"),
-                                        contentAlignment = Alignment.CenterEnd
-                                    ) {
-                                        Text(
-                                            text = row.noteName,
-                                            fontFamily = HelveticaFontFamily,
-                                            fontWeight = if (row.isRoot) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 10.sp,
-                                            color = when {
-                                                row.isRoot -> KoalaCyan
-                                                row.isBlackKey -> Color.White
-                                                else -> Color(0xFF1B191B)
-                                            },
-                                            modifier = Modifier.padding(end = 6.dp)
-                                        )
+                                        }
                                     }
-                                }
-                            } else {
-                                for (padIdx in 0 until PatternBankUtils.NUM_PADS) {
-                                    val padModel = pads[padIdx] ?: PadUiModel(padIdx)
-                                    val isActiveTrack = padIdx == activeEditPad
-                                    val hasNotes = notes.any { it.padIndex == padIdx }
-                                    val bankColor = padBankColor(padIdx / 16)
-                                    Box(
-                                        modifier = Modifier
-                                            .width(leftLabelWidthDp)
-                                            .height(trackHeightDp)
-                                            .background(
-                                                when {
-                                                    isActiveTrack -> Color.White.copy(alpha = 0.12f)
-                                                    padIdx % 2 == 0 -> PianoRollTrackEven
-                                                    else -> PianoRollTrackOdd
+                                } else {
+                                    for (padIdx in 0 until PatternBankUtils.NUM_PADS) {
+                                        val padModel = pads[padIdx] ?: PadUiModel(padIdx)
+                                        val isActiveTrack = padIdx == activeEditPad
+                                        val hasNotes = notes.any { it.padIndex == padIdx }
+                                        val bank = padIdx / 16
+                                        val localNum = (padIdx % 16) + 1
+                                        val bankColor = padBankColor(bank)
+                                        val trkShiftPct = PatternBankUtils.trackShiftPercent(notes, padIdx)
+                                        Box(
+                                            modifier = Modifier
+                                                .width(leftLabelWidthDp)
+                                                .height(trackHeightDp)
+                                                .background(
+                                                    when {
+                                                        isActiveTrack -> Color.White.copy(alpha = 0.14f)
+                                                        padIdx % 2 == 0 -> PianoRollTrackEven
+                                                        else -> PianoRollTrackOdd
+                                                    }
+                                                )
+                                                .border(0.5.dp, Color.White.copy(alpha = 0.10f))
+                                                .pointerInput(padIdx) {
+                                                    detectTapGestures(
+                                                        onTap = {
+                                                            activeEditPad = padIdx
+                                                            if (padModel.isLoaded) {
+                                                                NativeEngine.triggerPad(padIdx, NativeEngine.getFixedVelocity(), 0f)
+                                                            }
+                                                        },
+                                                        onDoubleTap = {
+                                                            activeEditPad = padIdx
+                                                            trackShiftPopupPad = padIdx
+                                                            trackShiftPopupPitch = null
+                                                        }
+                                                    )
                                                 }
-                                            )
-                                            .border(0.5.dp, Color.White.copy(alpha = 0.10f))
-                                            .clickable {
-                                                activeEditPad = padIdx
-                                                if (padModel.isLoaded) {
-                                                    NativeEngine.triggerPad(padIdx, NativeEngine.getFixedVelocity(), 0f)
+                                                .testTag("pr_track_label_$padIdx"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    PlayStationGlyph(
+                                                        bank = bank,
+                                                        tint = when {
+                                                            padModel.isLoaded -> bankColor
+                                                            hasNotes -> PastelPink
+                                                            else -> Color.White.copy(alpha = 0.45f)
+                                                        },
+                                                        glyphSize = 8.dp,
+                                                        strokeWidthDp = 1.4.dp
+                                                    )
+                                                    Text(
+                                                        text = "%02d".format(localNum),
+                                                        fontFamily = HelveticaFontFamily,
+                                                        fontWeight = if (padModel.isLoaded || isActiveTrack) FontWeight.Bold else FontWeight.Normal,
+                                                        fontSize = 10.sp,
+                                                        color = when {
+                                                            padModel.isLoaded -> bankColor
+                                                            hasNotes -> PastelPink
+                                                            else -> Color.White.copy(alpha = 0.55f)
+                                                        }
+                                                    )
+                                                }
+                                                if (trkShiftPct != 0) {
+                                                    Text(
+                                                        text = if (trkShiftPct > 0) "+$trkShiftPct%" else "$trkShiftPct%",
+                                                        fontFamily = HelveticaFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 6.5.sp,
+                                                        color = PastelYellow
+                                                    )
                                                 }
                                             }
-                                            .testTag("pr_track_label_$padIdx"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = padSymbolLabel(padIdx),
-                                            fontFamily = HelveticaFontFamily,
-                                            fontWeight = if (padModel.isLoaded || isActiveTrack) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 10.sp,
-                                            color = when {
-                                                padModel.isLoaded -> bankColor
-                                                hasNotes -> PastelPink
-                                                else -> Color.White.copy(alpha = 0.45f)
-                                            }
-                                        )
+                                        }
                                     }
                                 }
                             }
-                        }
 
                         // Horizontally Scrolled Interactive Note Canvas
                         Box(
@@ -1053,19 +1455,23 @@ fun PianoRollDialog(
                             val gridHeightDp = trackHeightDp * rowCount
                             val stepWidthPx = with(density) { stepWidthDp.toPx() }
                             val trackHeightPx = with(density) { trackHeightDp.toPx() }
+                            val latestStepWidthPx by rememberUpdatedState(stepWidthPx)
+                            val latestTrackHeightPx by rememberUpdatedState(trackHeightPx)
 
                             Canvas(
                                 modifier = Modifier
                                     .width(totalGridWidthDp)
                                     .height(gridHeightDp)
                                     .testTag("pr_grid_canvas")
-                                    .pointerInput(stepWidthPx, trackHeightPx) {
+                                    .pointerInput(Unit) {
                                         val touchSlop = viewConfiguration.touchSlop
                                         val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
 
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val startPos = down.position
+                                            val swPx = latestStepWidthPx
+                                            val thPx = latestTrackHeightPx
                                             val curNotes = currentNotes
                                             val curVisible = currentVisibleNotes
                                             val curSelected = currentSelectedKeys
@@ -1077,7 +1483,7 @@ fun PianoRollDialog(
                                             val curLen = currentLengthSteps
                                             val curPads = currentPads
 
-                                            val hitRow = (startPos.y / trackHeightPx).toInt()
+                                            val hitRow = (startPos.y / thPx).toInt()
                                                 .coerceIn(
                                                     0,
                                                     (if (curMelodic) curRows.size - 1 else PatternBankUtils.NUM_PADS - 1).coerceAtLeast(0)
@@ -1086,53 +1492,121 @@ fun PianoRollDialog(
                                                 activeEditPad = hitRow
                                             }
 
-                                            val hitNote = curVisible.firstOrNull { n ->
-                                                val noteRow = if (curMelodic) {
-                                                    curRows.indexOfFirst { it.pitchOffset == n.pitchOffset }
-                                                } else {
-                                                    n.padIndex
-                                                }
-                                                if (noteRow != hitRow) return@firstOrNull false
-                                                val noteLeft = (n.tick * 0.5f + n.shift) * stepWidthPx
-                                                val noteW = (n.durationTicks * 0.5f * stepWidthPx).coerceAtLeast(stepWidthPx * 0.65f)
-                                                startPos.x >= (noteLeft - stepWidthPx * 0.25f) &&
-                                                    startPos.x <= (noteLeft + noteW + stepWidthPx * 0.25f)
-                                            }
+                                            val hitNote = PatternBankUtils.hitTestNoteExact(
+                                                visibleNotes = curVisible,
+                                                posX = startPos.x,
+                                                posY = startPos.y,
+                                                isMelodicMode = curMelodic,
+                                                scaleRows = curRows,
+                                                stepWidthPx = swPx,
+                                                trackHeightPx = thPx
+                                            )
 
                                             if (hitNote != null) {
-                                                // Tapped on an existing note: either Drag-Move it or Tap it
+                                                // Tapped on an existing note: Pinch-Zoom, Right-Edge Resize, Drag-Move, Long-Press Menu, or Tap
                                                 val hitKey = hitNote.noteKey()
+                                                val hitNoteLeft = (hitNote.tick * 0.5f + hitNote.shift) * swPx
+                                                val hitNoteW = (hitNote.durationTicks * 0.5f * swPx).coerceAtLeast(swPx * 0.45f)
+                                                val resizeZonePx = minOf(18.dp.toPx(), hitNoteW * 0.44f)
+                                                val startsInResizeEdge = startPos.x >= (hitNoteLeft + hitNoteW - resizeZonePx) &&
+                                                    startPos.x <= (hitNoteLeft + hitNoteW + swPx * 0.35f)
+
                                                 val movingSet = if (hitKey in curSelected && curSelected.size > 1) {
                                                     curSelected
                                                 } else {
                                                     setOf(hitKey)
                                                 }
                                                 var isDraggingNote = false
+                                                var isResizingNote = false
+                                                var isPinching = false
                                                 var lastPos = startPos
 
                                                 while (true) {
                                                     val evt = awaitPointerEvent()
+                                                    if (evt.changes.count { it.pressed } >= 2) {
+                                                        isPinching = true
+                                                        isDraggingNote = false
+                                                        isResizingNote = false
+                                                        dragMovingKeys = emptySet()
+                                                        dragPreviewDeltaSteps = 0f
+                                                        dragPreviewDeltaRows = 0
+                                                        resizeTargetKey = null
+                                                        resizePreviewDeltaTicks = 0
+                                                        val zoom = evt.calculateZoom()
+                                                        if (zoom != 1f && zoom.isFinite()) {
+                                                            zoomX = (zoomX * zoom).coerceIn(0.45f, 3.0f)
+                                                            zoomY = (zoomY * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
+                                                        }
+                                                        evt.changes.forEach { if (it.pressed) it.consume() }
+                                                        continue
+                                                    }
+                                                    if (isPinching) {
+                                                        if (evt.changes.none { it.pressed }) break
+                                                        evt.changes.forEach { it.consume() }
+                                                        continue
+                                                    }
                                                     val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
                                                     if (!ch.pressed) {
                                                         lastPos = ch.position
                                                         break
                                                     }
                                                     lastPos = ch.position
+                                                    val elapsed = ch.uptimeMillis - down.uptimeMillis
                                                     val dist = (ch.position - startPos).getDistance()
-                                                    if (!isDraggingNote && dist > touchSlop) {
-                                                        isDraggingNote = true
-                                                        dragMovingKeys = movingSet
+                                                    if (!isDraggingNote && !isResizingNote && dist > touchSlop) {
+                                                        if (startsInResizeEdge) {
+                                                            isResizingNote = true
+                                                            resizeTargetKey = hitKey
+                                                        } else {
+                                                            isDraggingNote = true
+                                                            dragMovingKeys = movingSet
+                                                        }
+                                                    } else if (!isDraggingNote && !isResizingNote && elapsed >= longPressTimeoutMs && dist <= touchSlop) {
+                                                        selectedNoteKeys = movingSet
+                                                        showSelectionMenu = true
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     }
-                                                    if (isDraggingNote) {
+                                                    if (isResizingNote) {
                                                         ch.consume()
-                                                        dragPreviewDeltaSteps = (ch.position.x - startPos.x) / stepWidthPx
-                                                        dragPreviewDeltaRows = ((ch.position.y - startPos.y) / trackHeightPx).roundToInt()
+                                                        val deltaSteps = (ch.position.x - startPos.x) / swPx
+                                                        val nextDur = computeResizedNoteDurationTicks(
+                                                            startTick = hitNote.tick,
+                                                            initialDurationTicks = hitNote.durationTicks,
+                                                            rawDeltaSteps = deltaSteps,
+                                                            snapGrid = curSnap,
+                                                            lengthSteps = curLen,
+                                                            zoomX = currentZoomX
+                                                        )
+                                                        resizePreviewDeltaTicks = nextDur - hitNote.durationTicks
+                                                    } else if (isDraggingNote) {
+                                                        ch.consume()
+                                                        dragPreviewDeltaSteps = (ch.position.x - startPos.x) / swPx
+                                                        dragPreviewDeltaRows = ((ch.position.y - startPos.y) / thPx).roundToInt()
                                                     }
                                                 }
 
-                                                if (isDraggingNote) {
-                                                    val finalDeltaSteps = (lastPos.x - startPos.x) / stepWidthPx
-                                                    val finalDeltaRows = ((lastPos.y - startPos.y) / trackHeightPx).roundToInt()
+                                                if (isPinching) {
+                                                    // Done zooming
+                                                } else if (isResizingNote) {
+                                                    val finalDeltaSteps = (lastPos.x - startPos.x) / swPx
+                                                    val finalDur = computeResizedNoteDurationTicks(
+                                                        startTick = hitNote.tick,
+                                                        initialDurationTicks = hitNote.durationTicks,
+                                                        rawDeltaSteps = finalDeltaSteps,
+                                                        snapGrid = curSnap,
+                                                        lengthSteps = curLen,
+                                                        zoomX = currentZoomX
+                                                    )
+                                                    val updatedNotes = curNotes.map { n ->
+                                                        if (n.noteKey() == hitKey) n.copy(durationTicks = finalDur) else n
+                                                    }
+                                                    onCommitNotes(updatedNotes)
+                                                    selectedNoteKeys = setOf(hitKey)
+                                                    resizeTargetKey = null
+                                                    resizePreviewDeltaTicks = 0
+                                                } else if (isDraggingNote) {
+                                                    val finalDeltaSteps = (lastPos.x - startPos.x) / swPx
+                                                    val finalDeltaRows = ((lastPos.y - startPos.y) / thPx).roundToInt()
                                                     val (movedNotes, newKeys) = PatternBankUtils.applyMoveNotes(
                                                         allNotes = curNotes,
                                                         movingKeys = movingSet,
@@ -1160,9 +1634,10 @@ fun PianoRollDialog(
                                                 } else {
                                                     // Note Tap (no drag)
                                                     if (curPencil) {
-                                                        if (hitKey in curSelected && curSelected.size == 1) {
+                                                        if (hitKey in curSelected && curSelected.size == 1 && !showSelectionMenu) {
                                                             onCommitNotes(curNotes.filterNot { it.noteKey() == hitKey })
                                                             selectedNoteKeys = curSelected - hitKey
+                                                            showSelectionMenu = false
                                                         } else {
                                                             selectedNoteKeys = setOf(hitKey)
                                                             if (curPads[hitNote.padIndex]?.isLoaded == true) {
@@ -1174,17 +1649,39 @@ fun PianoRollDialog(
                                                             }
                                                         }
                                                     } else {
-                                                        selectedNoteKeys = if (hitKey in curSelected) curSelected - hitKey else curSelected + hitKey
+                                                        val nextSel = if (hitKey in curSelected) curSelected - hitKey else curSelected + hitKey
+                                                        selectedNoteKeys = nextSel
+                                                        if (nextSel.size > 1) showSelectionMenu = true
+                                                        else if (nextSel.isEmpty()) showSelectionMenu = false
                                                     }
                                                 }
                                             } else {
-                                                // Pressed empty space: either Hold+Drag Marquee [1] or Quick Tap Place/Clear
+                                                // Pressed empty space: Two-finger Pinch-Zoom, Hold+Drag Marquee, or Quick Tap Place/Clear
                                                 var isMarquee = false
+                                                var isPinching = false
                                                 var cancelledByScroll = false
                                                 var lastPos = startPos
 
                                                 while (true) {
                                                     val evt = awaitPointerEvent()
+                                                    if (evt.changes.count { it.pressed } >= 2) {
+                                                        isPinching = true
+                                                        isMarquee = false
+                                                        marqueeStart = null
+                                                        marqueeEnd = null
+                                                        val zoom = evt.calculateZoom()
+                                                        if (zoom != 1f && zoom.isFinite()) {
+                                                            zoomX = (zoomX * zoom).coerceIn(0.45f, 3.0f)
+                                                            zoomY = (zoomY * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
+                                                        }
+                                                        evt.changes.forEach { if (it.pressed) it.consume() }
+                                                        continue
+                                                    }
+                                                    if (isPinching) {
+                                                        if (evt.changes.none { it.pressed }) break
+                                                        evt.changes.forEach { it.consume() }
+                                                        continue
+                                                    }
                                                     val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
                                                     if (!ch.pressed) {
                                                         lastPos = ch.position
@@ -1213,10 +1710,12 @@ fun PianoRollDialog(
                                                     }
                                                 }
 
-                                                if (isMarquee) {
+                                                if (isPinching) {
+                                                    // Done zooming
+                                                } else if (isMarquee) {
                                                     val mStart = marqueeStart ?: startPos
                                                     val mEnd = marqueeEnd ?: lastPos
-                                                    selectedNoteKeys = PatternBankUtils.findNotesIntersectingRect(
+                                                    val rectSel = PatternBankUtils.findNotesIntersectingRect(
                                                         notes = curNotes,
                                                         isMelodicMode = curMelodic,
                                                         activeEditPad = curPad,
@@ -1225,16 +1724,18 @@ fun PianoRollDialog(
                                                         startY = mStart.y,
                                                         endX = mEnd.x,
                                                         endY = mEnd.y,
-                                                        stepWidthPx = stepWidthPx,
-                                                        trackHeightPx = trackHeightPx
+                                                        stepWidthPx = swPx,
+                                                        trackHeightPx = thPx
                                                     )
+                                                    selectedNoteKeys = rectSel
+                                                    showSelectionMenu = rectSel.size > 1
                                                     marqueeStart = null
                                                     marqueeEnd = null
                                                 } else if (!cancelledByScroll) {
                                                     val totalDist = (lastPos - startPos).getDistance()
                                                     if (totalDist <= touchSlop * 1.5f) {
                                                         if (curPencil) {
-                                                            val rawStep = (startPos.x / stepWidthPx).coerceIn(0f, curLen.toFloat() - 0.1f)
+                                                            val rawStep = (startPos.x / swPx).coerceIn(0f, curLen.toFloat() - 0.1f)
                                                             val targetStep = PatternBankUtils.quantizeStep(
                                                                 posSteps = rawStep,
                                                                 mode = curSnap,
@@ -1257,11 +1758,13 @@ fun PianoRollDialog(
                                                             val merged = PatternBankUtils.mergeDeduplicated(curNotes, listOf(newNote))
                                                             onCommitNotes(merged)
                                                             selectedNoteKeys = setOf(newNote.noteKey())
+                                                            showSelectionMenu = false
                                                             if (curPads[targetPad]?.isLoaded == true) {
                                                                 NativeEngine.triggerPad(targetPad, newNote.velocity, targetPitch.toFloat())
                                                             }
                                                         } else {
                                                             selectedNoteKeys = emptySet()
+                                                            showSelectionMenu = false
                                                         }
                                                     }
                                                 }
@@ -1277,11 +1780,11 @@ fun PianoRollDialog(
                                         when {
                                             sRow?.isRoot == true -> KoalaCyan.copy(alpha = 0.10f)
                                             sRow?.isBlackKey == true -> PianoRollTrackOdd
-                                            else -> PianoRollTrackEven
+                                            else -> prTrackEven
                                         }
                                     } else {
                                         if (r == activeEditPad) Color.White.copy(alpha = 0.06f)
-                                        else if (r % 2 == 0) PianoRollTrackEven else PianoRollTrackOdd
+                                        else if (r % 2 == 0) prTrackEven else prTrackOdd
                                     }
                                     drawRect(
                                         color = rowColor,
@@ -1295,6 +1798,19 @@ fun PianoRollDialog(
                                         strokeWidth = 0.75.dp.toPx()
                                     )
                                 }
+
+                                val lineStrokePx = 0.75.dp.toPx()
+                                val barStrokePx = 1.5.dp.toPx()
+                                val ghostPadY = 3.dp.toPx()
+                                val ghostCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                val ghostStroke = Stroke(width = 0.9.dp.toPx())
+                                val notePadY = 2.dp.toPx()
+                                val noteCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                val selCorner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                                val selStroke = Stroke(width = 1.5.dp.toPx())
+                                val topBevelH = 2.5.dp.toPx()
+                                val minGhostH = (trackHeightPx - ghostPadY * 2f).coerceAtLeast(4f)
+                                val noteH = (trackHeightPx - notePadY * 2f).coerceAtLeast(4f)
 
                                 // 2. Vertical bar / beat / snap grid lines
                                 val effInc = snapGrid.effectiveStepIncrement(zoomX).coerceAtLeast(0.25f)
@@ -1322,19 +1838,41 @@ fun PianoRollDialog(
                                         ),
                                         start = Offset(x, 0f),
                                         end = Offset(x, size.height),
-                                        strokeWidth = if (isBar) 1.5.dp.toPx() else 0.75.dp.toPx()
+                                        strokeWidth = if (isBar) barStrokePx else lineStrokePx
                                     )
                                 }
 
-                                // 3. Draw Note Rectangles (with FL shift + live drag preview!)
-                                visibleNotes.forEach { n ->
+                                // 2.5 Persistent FL Studio Ghost Notes (precomputed O(1) list — ZERO allocations on draw!)
+                                for (gi in ghostSpecs.indices) {
+                                    val g = ghostSpecs[gi]
+                                    val gx = g.startStep * stepWidthPx
+                                    val gw = (g.durationSteps * stepWidthPx).coerceAtLeast(stepWidthPx * 0.4f)
+                                    val gy = g.row * trackHeightPx + ghostPadY
+                                    drawRoundRect(
+                                        color = prGhostFill.copy(alpha = if (g.isPrimaryRef) 0.26f else 0.15f),
+                                        topLeft = Offset(gx, gy),
+                                        size = Size(gw, minGhostH),
+                                        cornerRadius = ghostCorner
+                                    )
+                                    drawRoundRect(
+                                        color = Color(0xFFE0E8F0).copy(alpha = if (g.isPrimaryRef) 0.50f else 0.28f),
+                                        topLeft = Offset(gx, gy),
+                                        size = Size(gw, minGhostH),
+                                        cornerRadius = ghostCorner,
+                                        style = ghostStroke
+                                    )
+                                }
+
+                                // 3. Draw Note Rectangles (O(1) pitch lookup + live drag/resize preview!)
+                                for (ni in visibleNotes.indices) {
+                                    val n = visibleNotes[ni]
                                     val key = n.noteKey()
                                     val isSelected = key in selectedNoteKeys
                                     val isDraggingThis = key in dragMovingKeys
+                                    val isResizingThis = key == resizeTargetKey
 
                                     val baseRow = if (isMelodicMode) {
-                                        scaleRows.indexOfFirst { it.pitchOffset == n.pitchOffset }
-                                            .takeIf { it >= 0 } ?: return@forEach
+                                        pitchToRowMap[n.pitchOffset] ?: continue
                                     } else {
                                         n.padIndex
                                     }
@@ -1344,28 +1882,31 @@ fun PianoRollDialog(
                                         (baseRow + dragPreviewDeltaRows).coerceIn(0, (rowCount - 1).coerceAtLeast(0))
                                     } else baseRow
 
+                                    val displayDurationTicks = if (isResizingThis) {
+                                        (n.durationTicks + resizePreviewDeltaTicks).coerceAtLeast(1)
+                                    } else n.durationTicks
+
                                     val baseStepX = (n.tick * 0.5f) * stepWidthPx
                                     val shiftedX = (displayStep * stepWidthPx).coerceAtLeast(0f)
-                                    val noteW = (n.durationTicks * 0.5f * stepWidthPx).coerceAtLeast(stepWidthPx * 0.45f)
-                                    val noteY = displayRow * trackHeightPx + 2.dp.toPx()
-                                    val noteH = trackHeightPx - 4.dp.toPx()
+                                    val noteW = (displayDurationTicks * 0.5f * stepWidthPx).coerceAtLeast(stepWidthPx * 0.45f)
+                                    val noteY = displayRow * trackHeightPx + notePadY
 
                                     if (!isDraggingThis && abs(n.shift) >= 0.02f) {
                                         drawLine(
                                             color = PastelYellow.copy(alpha = 0.55f),
                                             start = Offset(baseStepX, noteY),
                                             end = Offset(baseStepX, noteY + noteH),
-                                            strokeWidth = 1.5.dp.toPx()
+                                            strokeWidth = barStrokePx
                                         )
                                     }
 
                                     val brightness = PatternBankUtils.velocityToBrightness(n.velocity)
                                     val rawNoteColor = when {
-                                        isDraggingThis -> KoalaCyan
-                                        isSelected -> PianoRollNoteBright
-                                        else -> PianoRollNoteFill
+                                        isDraggingThis || isResizingThis -> prAccent
+                                        isSelected -> prNoteSelected
+                                        else -> prNoteBase
                                     }
-                                    val velShadedColor = if (isDraggingThis) rawNoteColor else rawNoteColor.copy(
+                                    val velShadedColor = if (isDraggingThis || isResizingThis) rawNoteColor else rawNoteColor.copy(
                                         red = (rawNoteColor.red * brightness).coerceIn(0f, 1f),
                                         green = (rawNoteColor.green * brightness).coerceIn(0f, 1f),
                                         blue = (rawNoteColor.blue * brightness).coerceIn(0f, 1f)
@@ -1375,22 +1916,30 @@ fun PianoRollDialog(
                                         color = velShadedColor,
                                         topLeft = Offset(shiftedX, noteY),
                                         size = Size(noteW, noteH),
-                                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                        cornerRadius = noteCorner
                                     )
 
                                     drawRect(
                                         color = Color.White.copy(alpha = 0.28f * brightness),
                                         topLeft = Offset(shiftedX, noteY),
-                                        size = Size(noteW, 2.5.dp.toPx())
+                                        size = Size(noteW, topBevelH)
                                     )
 
-                                    if (isSelected || isDraggingThis) {
+                                    // Right-edge resize tail handle (FL Studio / Koala style)
+                                    val handleW = 3.5.dp.toPx().coerceAtMost(noteW * 0.35f)
+                                    drawRect(
+                                        color = if (isSelected || isResizingThis) Color.White else Color.White.copy(alpha = 0.52f),
+                                        topLeft = Offset(shiftedX + noteW - handleW - 1.dp.toPx(), noteY + ghostPadY),
+                                        size = Size(handleW, (noteH - ghostPadY * 2f).coerceAtLeast(4f))
+                                    )
+
+                                    if (isSelected || isDraggingThis || isResizingThis) {
                                         drawRoundRect(
                                             color = Color.White.copy(alpha = 0.92f),
-                                            topLeft = Offset(shiftedX - 2.dp.toPx(), noteY - 2.dp.toPx()),
-                                            size = Size(noteW + 4.dp.toPx(), noteH + 4.dp.toPx()),
-                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                            style = Stroke(width = 1.5.dp.toPx())
+                                            topLeft = Offset(shiftedX - notePadY, noteY - notePadY),
+                                            size = Size(noteW + notePadY * 2f, noteH + notePadY * 2f),
+                                            cornerRadius = selCorner,
+                                            style = selStroke
                                         )
                                     }
                                 }
@@ -1399,7 +1948,7 @@ fun PianoRollDialog(
                                 if (isPlaying) {
                                     val phX = playheadStepFloat * stepWidthPx
                                     drawLine(
-                                        color = KoalaCyan,
+                                        color = if (isLogicTheme) Color.White else prAccent,
                                         start = Offset(phX, 0f),
                                         end = Offset(phX, size.height),
                                         strokeWidth = 2.dp.toPx()
@@ -1431,48 +1980,8 @@ fun PianoRollDialog(
                     }
                 }
 
-                // 3c. KOALA FLOATING WHITE CONTEXT BUBBLE: [< | LEGATO | REVERSE | 200% | 50% | REPEAT]
-                if (primarySelectedNote != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 34.dp, start = 12.dp, end = 12.dp)
-                            .testTag("pr_note_context_bubble")
-                    ) {
-                        KoalaNoteContextBubble(
-                            showExtra = showExtraContextActions,
-                            onToggleExtra = { showExtraContextActions = !showExtraContextActions },
-                            onLegato = {
-                                onCommitNotes(PatternBankUtils.applyLegato(notes, selectedNoteKeys, lengthSteps))
-                            },
-                            onReverse = {
-                                onCommitNotes(PatternBankUtils.applyReverse(notes, selectedNoteKeys, lengthSteps))
-                            },
-                            on200 = {
-                                onCommitNotes(PatternBankUtils.applyScale200(notes, selectedNoteKeys, lengthSteps))
-                            },
-                            on50 = {
-                                onCommitNotes(PatternBankUtils.applyScale50(notes, selectedNoteKeys, lengthSteps))
-                            },
-                            onRepeat = {
-                                val (updated, newSel) = PatternBankUtils.applyRepeat(notes, selectedNoteKeys, lengthSteps)
-                                onCommitNotes(updated)
-                                selectedNoteKeys = newSel
-                            },
-                            onDelete = {
-                                onCommitNotes(notes.filterNot { it.noteKey() in selectedNoteKeys })
-                                selectedNoteKeys = emptySet()
-                            },
-                            onShiftPlus70 = {
-                                val updated = PatternBankUtils.applyBatchShift(notes, batchTargets, 0.70f)
-                                onCommitNotes(updated)
-                            }
-                        )
-                    }
-                }
-
-                // 3d. DYNAMICALLY ANCHORED DARK GLASS SELECTION MENU (Auto-flip at screen bounds)
-                if (selectedNotes.isNotEmpty() && !showArpPanel && gridViewportPx.width > 0 && gridViewportPx.height > 0) {
+                // 3c. SINGLE MINIMALIST MATTE SELECTION BAR (shown only on active multi-selection, long-press, or explicit EDIT trigger)
+                if (showSelectionMenu && selectedNotes.isNotEmpty() && !showArpPanel && gridViewportPx.width > 0 && gridViewportPx.height > 0) {
                     val stepPx = with(density) { stepWidthDp.toPx() }
                     val trackPx = with(density) { trackHeightDp.toPx() }
                     val labelPx = with(density) { leftLabelWidthDp.toPx() }
@@ -1497,8 +2006,8 @@ fun PianoRollDialog(
                         if (y0 < minY) minY = y0
                         if (y1 > maxY) maxY = y1
                     }
-                    val menuWidthPx = with(density) { 296.dp.toPx().coerceAtMost(gridViewportPx.width.toFloat() - 16f) }
-                    val menuHeightPx = with(density) { 52.dp.toPx() }
+                    val menuWidthPx = with(density) { 340.dp.toPx().coerceAtMost(gridViewportPx.width.toFloat() - 16f) }
+                    val menuHeightPx = with(density) { 56.dp.toPx() }
                     val anchor = PatternBankUtils.computeAnchorWithAutoFlip(
                         selectionMinX = minX,
                         selectionMinY = minY,
@@ -1512,7 +2021,6 @@ fun PianoRollDialog(
                     )
 
                     GlassPopupSurface(
-                        accentColor = KoalaCyan,
                         modifier = Modifier
                             .offset { IntOffset(anchor.xPx.roundToInt(), anchor.yPx.roundToInt()) }
                             .width(with(density) { menuWidthPx.toDp() })
@@ -1522,33 +2030,53 @@ fun PianoRollDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                .padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FloatingGlassBtn("COPY", "pr_sel_copy", KoalaCyan) {
+                            FloatingGlassBtn("COPY", "pr_sel_copy", Color(0xFFE5E7EB)) {
                                 clipboardNotes = selectedNotes
                             }
-                            FloatingGlassBtn("CUT", "pr_sel_cut", PastelYellow) {
+                            FloatingGlassBtn("CUT", "pr_sel_cut", Color(0xFFE5E7EB)) {
                                 clipboardNotes = selectedNotes
                                 onCommitNotes(notes.filterNot { it.noteKey() in selectedNoteKeys })
                                 selectedNoteKeys = emptySet()
                             }
-                            FloatingGlassBtn("DUPLICATE", "pr_sel_dup", PastelPink) {
+                            FloatingGlassBtn("DUP", "pr_sel_dup", Color(0xFFE5E7EB)) {
                                 val (updated, newSel) = PatternBankUtils.applyRepeat(notes, selectedNoteKeys, lengthSteps)
                                 onCommitNotes(updated)
                                 selectedNoteKeys = newSel
                             }
-                            FloatingGlassBtn("ARP", "pr_sel_arp", Color(0xFFFFB300)) {
+                            FloatingGlassBtn("ARP", "pr_sel_arp", PastelYellow) {
                                 arpConfig = arpConfig.copy(scope = ArpScope.SELECTED)
                                 showArpPanel = true
                             }
-                            FloatingGlassBtn("QUANTIZE", "pr_sel_quantize", KoalaCyan) {
+                            FloatingGlassBtn("QUANT", "pr_sel_quantize", KoalaCyan) {
                                 val (updated, newSel) = PatternBankUtils.quantizeNotes(notes, selectedNoteKeys, snapGrid, lengthSteps, zoomX)
                                 onCommitNotes(updated)
                                 selectedNoteKeys = newSel
                             }
-                            FloatingGlassBtn("DELETE", "pr_sel_delete", KoalaCoral) {
+                            FloatingGlassBtn("LEGATO", "pr_ctx_legato", Color(0xFFE5E7EB)) {
+                                onCommitNotes(PatternBankUtils.applyLegato(notes, selectedNoteKeys, lengthSteps))
+                            }
+                            FloatingGlassBtn("REV", "pr_ctx_reverse", Color(0xFFE5E7EB)) {
+                                onCommitNotes(PatternBankUtils.applyReverse(notes, selectedNoteKeys, lengthSteps))
+                            }
+                            FloatingGlassBtn("200%", "pr_ctx_200", Color(0xFFE5E7EB)) {
+                                onCommitNotes(PatternBankUtils.applyScale200(notes, selectedNoteKeys, lengthSteps))
+                            }
+                            FloatingGlassBtn("50%", "pr_ctx_50", Color(0xFFE5E7EB)) {
+                                onCommitNotes(PatternBankUtils.applyScale50(notes, selectedNoteKeys, lengthSteps))
+                            }
+                            FloatingGlassBtn("REPEAT", "pr_ctx_repeat", Color(0xFFE5E7EB)) {
+                                val (updated, newSel) = PatternBankUtils.applyRepeat(notes, selectedNoteKeys, lengthSteps)
+                                onCommitNotes(updated)
+                                selectedNoteKeys = newSel
+                            }
+                            FloatingGlassBtn("+70%", "pr_ctx_shift70", PastelYellow) {
+                                onCommitNotes(PatternBankUtils.applyBatchShift(notes, batchTargets, 0.70f))
+                            }
+                            FloatingGlassBtn("DEL", "pr_sel_delete", KoalaCoral) {
                                 onCommitNotes(notes.filterNot { it.noteKey() in selectedNoteKeys })
                                 selectedNoteKeys = emptySet()
                             }
@@ -1739,8 +2267,8 @@ fun PianoRollDialog(
                 }
             }
 
-            // 4. [3] COLLECTIVE / SINGLE FL STUDIO SHIFT + VELOCITY + LEN INSPECTOR STRIP
-            if (primarySelectedNote != null || showVelocityLane) {
+            // 4. [3] COLLECTIVE / SINGLE FL STUDIO SHIFT + VELOCITY + LEN INSPECTOR STRIP (only when VEL lane toggled)
+            if (showVelocityLane) {
                 Surface(
                     color = KoalaPanelWine,
                     shape = RoundedCornerShape(8.dp),
@@ -2161,34 +2689,114 @@ fun PianoRollDialog(
             }
         }
     }
-}
 
-@Composable
-private fun FloatingGlassBtn(
-    label: String,
-    tag: String,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 8.dp)
-            .testTag(tag),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontFamily = HelveticaFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 9.sp,
-            color = accent,
-            maxLines = 1
-        )
+    // Per-Track / Per-Pad compact Shift Mini Pop-up (-100%..+100%)
+    trackShiftPopupPad?.let { shiftPadIdx ->
+        val pitchFilter = trackShiftPopupPitch
+        val curPct = PatternBankUtils.trackShiftPercent(notes, shiftPadIdx, pitchFilter)
+        var sliderVal by remember(shiftPadIdx, pitchFilter, curPct) { mutableFloatStateOf(curPct / 100f) }
+        val targetCount = notes.count { it.padIndex == shiftPadIdx && (pitchFilter == null || it.pitchOffset == pitchFilter) }
+        val titleText = if (pitchFilter != null) {
+            "SHIFT ${padSymbolLabel(shiftPadIdx)} P${if (pitchFilter >= 0) "+$pitchFilter" else "$pitchFilter"}"
+        } else {
+            "SHIFT %02d • %s".format(shiftPadIdx + 1, pads[shiftPadIdx]?.name ?: "PAD")
+        }
+        AnchoredMiniPopup(
+            title = titleText,
+            accentColor = PastelYellow,
+            testTag = "pr_track_shift_popup",
+            minWidthDp = 240,
+            maxWidthDp = 290,
+            onDismiss = {
+                trackShiftPopupPad = null
+                trackShiftPopupPitch = null
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val pctDisplay = (sliderVal * 100f).roundToInt()
+                    Text(
+                        text = if (pctDisplay > 0) "+${pctDisplay}%" else "${pctDisplay}%",
+                        fontFamily = HelveticaFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 14.sp,
+                        color = PastelYellow
+                    )
+                    Text(
+                        text = "$targetCount notas",
+                        fontFamily = HelveticaFontFamily,
+                        fontSize = 9.sp,
+                        color = RetroTextSecondary
+                    )
+                }
+                Slider(
+                    value = sliderVal,
+                    onValueChange = { sliderVal = it },
+                    onValueChangeFinished = {
+                        val updated = PatternBankUtils.applyTrackShift(
+                            allNotes = notes,
+                            padIndex = shiftPadIdx,
+                            shiftNorm = sliderVal,
+                            lengthSteps = lengthSteps,
+                            pitchOffsetFilter = pitchFilter
+                        )
+                        onCommitNotes(updated)
+                    },
+                    valueRange = -1.0f..1.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = PastelYellow,
+                        activeTrackColor = PastelYellow,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier.testTag("pr_track_shift_slider")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(-0.50f, -0.25f, 0.0f, 0.25f, 0.50f, 0.70f, 1.0f).forEach { preset ->
+                        val pPct = (preset * 100f).roundToInt()
+                        val label = if (pPct > 0) "+${pPct}%" else "${pPct}%"
+                        val isActive = abs(sliderVal - preset) < 0.03f
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isActive) PastelYellow else RetroDarkBg)
+                                .border(1.dp, if (isActive) PastelYellow else RetroBorder, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    sliderVal = preset
+                                    val updated = PatternBankUtils.applyTrackShift(
+                                        allNotes = notes,
+                                        padIndex = shiftPadIdx,
+                                        shiftNorm = preset,
+                                        lengthSteps = lengthSteps,
+                                        pitchOffsetFilter = pitchFilter
+                                    )
+                                    onCommitNotes(updated)
+                                }
+                                .padding(horizontal = 6.dp)
+                                .testTag("pr_track_shift_preset_$pPct"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = HelveticaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = if (isActive) Color.Black else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2202,9 +2810,8 @@ private fun FloatingGlassBtn(
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xFF232329))
             .clickable { onClick() }
             .padding(horizontal = 8.dp)
             .testTag(tag),
@@ -2213,7 +2820,7 @@ private fun FloatingGlassBtn(
         Text(
             text = label,
             fontFamily = HelveticaFontFamily,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 9.sp,
             color = accent,
             maxLines = 1
@@ -2370,4 +2977,24 @@ fun MiniKeyboardGlyph(modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+internal fun computeResizedNoteDurationTicks(
+    startTick: Int,
+    initialDurationTicks: Int,
+    rawDeltaSteps: Float,
+    snapGrid: SnapGrid,
+    lengthSteps: Int,
+    zoomX: Float = 1f
+): Int {
+    val maxDuration = (lengthSteps * 2 - startTick).coerceAtLeast(1)
+    val rawDeltaTicks = rawDeltaSteps * 2f
+    val snapTicks = snapGrid.effectiveStepIncrement(zoomX) * 2f
+    val targetTicks = if (snapGrid.isFree || snapTicks <= 0.01f) {
+        (initialDurationTicks + rawDeltaTicks).roundToInt()
+    } else {
+        val snappedDelta = (rawDeltaTicks / snapTicks).roundToInt() * snapTicks
+        (initialDurationTicks + snappedDelta).roundToInt()
+    }
+    return targetTicks.coerceIn(1, maxDuration)
 }

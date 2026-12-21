@@ -28,22 +28,29 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -103,13 +110,16 @@ fun PadInlineEditor(
     onRequestFullWaveEdit: (Int) -> Unit,
     onRequestImportAudio: (Int) -> Unit,
     onDeletePad: (Int) -> Unit,
+    onTogglePianoMode: (Int) -> Unit = {},
+    onClonePad: (Int) -> Unit = {},
+    onRemoveAudio: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
     val autoCreator = LocalAutomationCreator.current
-    // 0 = SAMPLE (Waveform + Stretch), 1 = MIX (3-Band EQ + Bus Router)
+    // 0 = SAMPLE (Waveform + Stretch), 1 = MIX (3-Band EQ + Bus Router), 2 = PAD (Settings/Actions)
     var inlineTab by remember { mutableIntStateOf(0) }
-    val boxHeight = if (isCompactHeight) 126.dp else 170.dp
+    val boxHeight = if (isCompactHeight) 160.dp else 184.dp
     val corner = v.cornerRadiusDp.coerceAtLeast(4.dp)
 
     Column(
@@ -133,8 +143,8 @@ fun PadInlineEditor(
                     .fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (inlineTab == 0) {
-                    InlineSampleEditorPane(
+                when (inlineTab) {
+                    0 -> InlineSampleEditorPane(
                         pad = pad,
                         bpm = bpm,
                         isEngineRunning = isEngineRunning,
@@ -146,10 +156,23 @@ fun PadInlineEditor(
                             .fillMaxWidth()
                             .weight(1f)
                     )
-                } else {
-                    InlineMixEqPane(
+                    1 -> InlineMixEqPane(
                         pad = pad,
                         onUpdatePad = onUpdatePad,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                    else -> InlinePadSettingsPane(
+                        pad = pad,
+                        onTogglePianoMode = { onTogglePianoMode(pad.index) },
+                        onOpenWaveEditor = {
+                            if (pad.isLoaded) onRequestFullWaveEdit(pad.index)
+                            else onRequestImportAudio(pad.index)
+                        },
+                        onClonePad = { onClonePad(pad.index) },
+                        onRemoveAudio = { onRemoveAudio(pad.index) },
+                        onDeletePad = { onDeletePad(pad.index) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -157,7 +180,7 @@ fun PadInlineEditor(
                 }
             }
 
-            // Right-edge Vertical Tabs (48dp wide touch target)
+            // Right-edge Vertical Tabs (48dp wide touch targets, 3 tabs >= 48dp tall each)
             Column(
                 modifier = Modifier
                     .width(51.dp)
@@ -179,6 +202,15 @@ fun PadInlineEditor(
                     selected = inlineTab == 1,
                     testTag = "inline_tab_mix",
                     onClick = { inlineTab = 1 },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+                VerticalEditorTab(
+                    label = "PAD",
+                    selected = inlineTab == 2,
+                    testTag = "inline_tab_pad",
+                    onClick = { inlineTab = 2 },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -207,6 +239,7 @@ fun PadInlineEditor(
                     NativeEngine.setPadGain(pad.index, valNext)
                     onUpdatePad(pad.copy(gain = valNext))
                 },
+                automationKey = AutomationParamKey(AutomationTargetType.PAD_GAIN, targetId = pad.index),
                 onCreateAutomation = autoCreator?.let { creator ->
                     {
                         creator(
@@ -241,6 +274,7 @@ fun PadInlineEditor(
                     NativeEngine.setPadPitch(pad.index, valNext)
                     onUpdatePad(pad.copy(pitchSemitones = valNext))
                 },
+                automationKey = AutomationParamKey(AutomationTargetType.PAD_PITCH, targetId = pad.index),
                 onCreateAutomation = autoCreator?.let { creator ->
                     {
                         creator(
@@ -279,6 +313,7 @@ fun PadInlineEditor(
                     NativeEngine.setPadPan(pad.index, valNext)
                     onUpdatePad(pad.copy(pan = valNext))
                 },
+                automationKey = AutomationParamKey(AutomationTargetType.PAD_PAN, targetId = pad.index),
                 onCreateAutomation = autoCreator?.let { creator ->
                     {
                         creator(
@@ -364,18 +399,21 @@ private fun SquarePadSlider(
     onDragValue: (Float) -> Unit,
     onCommitValue: (Float) -> Unit,
     onCreateAutomation: (() -> Unit)?,
+    automationKey: AutomationParamKey? = null,
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
+    val liveAuto = LocalLiveAutomationValues.current
     var localValue by remember(keyId, initial) {
         mutableFloatStateOf(initial.coerceIn(valueRange.start, valueRange.endInclusive))
     }
+    val displayValue = automationKey?.let { liveAuto[it] }?.coerceIn(valueRange.start, valueRange.endInclusive) ?: localValue
     val dragHolder = remember(keyId) { floatArrayOf(localValue) }
     SideEffect { dragHolder[0] = localValue }
 
     val density = LocalDensity.current
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val norm = ((localValue - valueRange.start) / span).coerceIn(0f, 1f)
+    val norm = ((displayValue - valueRange.start) / span).coerceIn(0f, 1f)
     val shape = RoundedCornerShape(v.cornerRadiusDp)
 
     Box(
@@ -521,7 +559,7 @@ private fun SquarePadSlider(
                     maxLines = 1
                 )
                 Text(
-                    text = valueText(localValue),
+                    text = valueText(displayValue),
                     fontFamily = HelveticaFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
@@ -573,6 +611,141 @@ private fun VerticalEditorTab(
 }
 
 @Composable
+private fun InlinePadSettingsPane(
+    pad: PadUiModel,
+    onTogglePianoMode: () -> Unit,
+    onOpenWaveEditor: () -> Unit,
+    onClonePad: () -> Unit,
+    onRemoveAudio: () -> Unit,
+    onDeletePad: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val v = LocalPadForgeVisuals.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
+            .background(v.editorWaveformBg)
+            .border(1.dp, v.editorBorder, RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
+            .padding(6.dp)
+            .testTag("inline_pad_settings_pane"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "PAD ${pad.index + 1} • ${if (pad.isLoaded) pad.name else "EMPTY"}",
+                fontFamily = HelveticaFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 9.sp,
+                color = v.textPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = if (pad.isLoaded) "%.2fs".format(pad.durationSec) else "NO AUDIO",
+                fontFamily = HelveticaFontFamily,
+                fontSize = 8.sp,
+                color = v.textSecondary,
+                maxLines = 1
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PadSettingActionChip(
+                label = if (pad.midiKeyboardMode) "PIANO: ON" else "PIANO MODE",
+                accent = if (pad.midiKeyboardMode) Color(0xFF34C770) else v.editorSecondaryAccent,
+                active = pad.midiKeyboardMode,
+                testTag = "inline_pad_piano_toggle",
+                onClick = onTogglePianoMode,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            PadSettingActionChip(
+                label = if (pad.isLoaded) "OPEN WAVE" else "LOAD AUDIO",
+                accent = v.editorAccent,
+                active = false,
+                testTag = "inline_pad_open_editor",
+                onClick = onOpenWaveEditor,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PadSettingActionChip(
+                label = "CLONE",
+                accent = Color(0xFF35C4F5),
+                active = false,
+                testTag = "inline_pad_clone",
+                onClick = onClonePad,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            PadSettingActionChip(
+                label = "CLEAR",
+                accent = Color(0xFFF5B635),
+                active = false,
+                testTag = "inline_pad_remove_audio",
+                onClick = onRemoveAudio,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            PadSettingActionChip(
+                label = "DELETE",
+                accent = Color(0xFFFF4D6D),
+                active = false,
+                testTag = "inline_pad_delete",
+                onClick = onDeletePad,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun PadSettingActionChip(
+    label: String,
+    accent: Color,
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val v = LocalPadForgeVisuals.current
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
+            .background(if (active) accent else v.editorTabInactive)
+            .border(1.dp, accent.copy(alpha = if (active) 1f else 0.7f), RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
+            .clickable { onClick() }
+            .padding(horizontal = 4.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontFamily = HelveticaFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 8.sp,
+            color = if (active) Color.Black else Color.White,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
 private fun InlineSampleEditorPane(
     pad: PadUiModel,
     bpm: Float,
@@ -618,12 +791,11 @@ private fun InlineSampleEditorPane(
 
     LaunchedEffect(pad.index, isEngineRunning, pad.isLoaded) {
         while (isActive) {
-            if (pad.isLoaded && isEngineRunning) {
-                playhead = NativeEngine.getPadPlayhead(pad.index)
-            } else {
-                playhead = -1f
+            val nextPh = if (pad.isLoaded && isEngineRunning) NativeEngine.getPadPlayhead(pad.index) else -1f
+            if (abs(nextPh - playhead) > 0.002f || (nextPh < 0f && playhead >= 0f)) {
+                playhead = nextPh
             }
-            delay(33L)
+            delay(if (nextPh >= 0f) 16L else 48L)
         }
     }
 
@@ -758,10 +930,13 @@ private fun InlineSampleEditorPane(
 
                     drawLine(v.editorSecondaryAccent, Offset(startX, 0f), Offset(startX, h), strokeWidth = 2.5.dp.toPx())
                     drawLine(v.editorSecondaryAccent, Offset(endX, 0f), Offset(endX, h), strokeWidth = 2.5.dp.toPx())
-
-                    if (playhead in 0f..1f) {
-                        val px = playhead * w
-                        drawLine(Color.White, Offset(px, 0f), Offset(px, h), strokeWidth = 2.dp.toPx())
+                }
+                // Isolated sibling Canvas for playhead so 240-bar waveform NEVER redraws per frame!
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val ph = playhead
+                    if (ph in 0f..1f) {
+                        val px = ph * size.width
+                        drawLine(Color.White, Offset(px, 0f), Offset(px, size.height), strokeWidth = 2.dp.toPx())
                     }
                 }
             }
@@ -1034,8 +1209,96 @@ private fun InlineMixEqPane(
     var highFreq by remember(pad.index, pad.eq.highFreq) { mutableFloatStateOf(pad.eq.highFreq) }
     var highGain by remember(pad.index, pad.eq.highGainDb) { mutableFloatStateOf(pad.eq.highGainDb) }
 
+    var lowDynamic by remember(pad.index, pad.eq.lowDynamic) { mutableStateOf(pad.eq.lowDynamic) }
+    var lowDynThresh by remember(pad.index, pad.eq.lowDynThresholdDb) { mutableFloatStateOf(pad.eq.lowDynThresholdDb) }
+    var lowDynRange by remember(pad.index, pad.eq.lowDynRangeDb) { mutableFloatStateOf(pad.eq.lowDynRangeDb) }
+    var lowMask by remember(pad.index, pad.eq.lowMask) { mutableStateOf(pad.eq.lowMask) }
+    var lowMaskSens by remember(pad.index, pad.eq.lowMaskSens) { mutableFloatStateOf(pad.eq.lowMaskSens) }
+
+    var midDynamic by remember(pad.index, pad.eq.midDynamic) { mutableStateOf(pad.eq.midDynamic) }
+    var midDynThresh by remember(pad.index, pad.eq.midDynThresholdDb) { mutableFloatStateOf(pad.eq.midDynThresholdDb) }
+    var midDynRange by remember(pad.index, pad.eq.midDynRangeDb) { mutableFloatStateOf(pad.eq.midDynRangeDb) }
+    var midMask by remember(pad.index, pad.eq.midMask) { mutableStateOf(pad.eq.midMask) }
+    var midMaskSens by remember(pad.index, pad.eq.midMaskSens) { mutableFloatStateOf(pad.eq.midMaskSens) }
+
+    var highDynamic by remember(pad.index, pad.eq.highDynamic) { mutableStateOf(pad.eq.highDynamic) }
+    var highDynThresh by remember(pad.index, pad.eq.highDynThresholdDb) { mutableFloatStateOf(pad.eq.highDynThresholdDb) }
+    var highDynRange by remember(pad.index, pad.eq.highDynRangeDb) { mutableFloatStateOf(pad.eq.highDynRangeDb) }
+    var highMask by remember(pad.index, pad.eq.highMask) { mutableStateOf(pad.eq.highMask) }
+    var highMaskSens by remember(pad.index, pad.eq.highMaskSens) { mutableFloatStateOf(pad.eq.highMaskSens) }
+
     var activeBand by remember { mutableIntStateOf(1) }
+    var popupBandIndex by remember { mutableStateOf<Int?>(null) }
     var showBusDropdown by remember { mutableStateOf(false) }
+
+    // Zero-allocation real-time FFT + Pro-Q 4 dynamic/mask telemetry buffers
+    val telemetryRaw = remember { FloatArray(134) }
+    val smoothPre = remember(pad.index) { FloatArray(64) }
+    val smoothPost = remember(pad.index) { FloatArray(64) }
+    val liveDynDb = remember(pad.index) { FloatArray(3) }
+    val liveMaskDb = remember(pad.index) { FloatArray(3) }
+    var frameTick by remember { mutableLongStateOf(0L) }
+    var popupLiveDyn by remember { mutableFloatStateOf(0f) }
+    var popupLiveMask by remember { mutableFloatStateOf(0f) }
+
+    // Pre-allocated Path objects (reused every frame via .reset() -> zero GC pressure!)
+    val curvePath = remember { Path() }
+    val dynCurvePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val preSpecFill = remember { Path() }
+    val preSpecLine = remember { Path() }
+    val postSpecFill = remember { Path() }
+    val postSpecLine = remember { Path() }
+    val maskCutFill = remember { Path() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) }
+
+    // Register active pad for zero-overhead C++ lock-free Pre/Post FFT monitoring
+    DisposableEffect(pad.index) {
+        NativeEngine.setEqMonitorPad(pad.index)
+        // Push persisted Dynamic/Mask EQ params directly into C++ DSP
+        NativeEngine.setPadEqDynamic(pad.index, 0, pad.eq.lowDynamic, pad.eq.lowDynThresholdDb, pad.eq.lowDynRangeDb)
+        NativeEngine.setPadEqMask(pad.index, 0, pad.eq.lowMask, pad.eq.lowMaskSens)
+        NativeEngine.setPadEqDynamic(pad.index, 1, pad.eq.midDynamic, pad.eq.midDynThresholdDb, pad.eq.midDynRangeDb)
+        NativeEngine.setPadEqMask(pad.index, 1, pad.eq.midMask, pad.eq.midMaskSens)
+        NativeEngine.setPadEqDynamic(pad.index, 2, pad.eq.highDynamic, pad.eq.highDynThresholdDb, pad.eq.highDynRangeDb)
+        NativeEngine.setPadEqMask(pad.index, 2, pad.eq.highMask, pad.eq.highMaskSens)
+        onDispose {
+            NativeEngine.setEqMonitorPad(-1)
+        }
+    }
+
+    // Display-synced 60/120fps telemetry polling (invalidates ONLY Canvas draw phase!)
+    LaunchedEffect(pad.index) {
+        if (!NativeEngine.isAvailable) return@LaunchedEffect
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { nanos ->
+                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) * 1e-9f).coerceIn(0.004f, 0.1f)
+                lastNanos = nanos
+                if (NativeEngine.readLiveEqTelemetry(telemetryRaw)) {
+                    applySpectrumBallistics(smoothPre, telemetryRaw, 0, dt)
+                    applySpectrumBallistics(smoothPost, telemetryRaw, 64, dt)
+                    val meterAlpha = (1f - exp(-dt * 26f)).coerceIn(0.05f, 1f)
+                    for (b in 0..2) {
+                        val targetD = telemetryRaw[128 + b]
+                        val targetM = telemetryRaw[131 + b]
+                        liveDynDb[b] += (targetD - liveDynDb[b]) * meterAlpha
+                        liveMaskDb[b] += (targetM - liveMaskDb[b]) * meterAlpha
+                    }
+                    popupBandIndex?.let { bIdx ->
+                        popupLiveDyn = liveDynDb[bIdx]
+                        popupLiveMask = liveMaskDb[bIdx]
+                    }
+                    frameTick = nanos
+                }
+            }
+        }
+    }
+
+    val sr = 48000f
+    val lowCoeffs = remember(lowFreq, lowGain) { computeLowShelfCoeffs(lowFreq, lowGain, 0.707f, sr) }
+    val midCoeffs = remember(midFreq, midGain, midQ) { computePeakingCoeffs(midFreq, midGain, midQ, sr) }
+    val highCoeffs = remember(highFreq, highGain) { computeHighShelfCoeffs(highFreq, highGain, 0.707f, sr) }
 
     fun pushEqCommit() {
         onUpdatePad(
@@ -1048,7 +1311,22 @@ private fun InlineMixEqPane(
                     midGainDb = midGain,
                     midQ = midQ,
                     highFreq = highFreq,
-                    highGainDb = highGain
+                    highGainDb = highGain,
+                    lowDynamic = lowDynamic,
+                    lowDynThresholdDb = lowDynThresh,
+                    lowDynRangeDb = lowDynRange,
+                    lowMask = lowMask,
+                    lowMaskSens = lowMaskSens,
+                    midDynamic = midDynamic,
+                    midDynThresholdDb = midDynThresh,
+                    midDynRangeDb = midDynRange,
+                    midMask = midMask,
+                    midMaskSens = midMaskSens,
+                    highDynamic = highDynamic,
+                    highDynThresholdDb = highDynThresh,
+                    highDynRangeDb = highDynRange,
+                    highMask = highMask,
+                    highMaskSens = highMaskSens
                 )
             )
         )
@@ -1108,38 +1386,66 @@ private fun InlineMixEqPane(
                             }
                             activeBand = picked
 
+                            val downPos = down.position
+                            val downTime = down.uptimeMillis
+                            var movedFar = false
+                            var openedPopup = false
+
                             while (true) {
                                 val evt = awaitPointerEvent()
                                 val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
                                 if (ch.pressed) {
-                                    ch.consume()
-                                    val newF = xToFreq(ch.position.x, w)
-                                    val newG = yToGain(ch.position.y, h)
-                                    when (picked) {
-                                        0 -> {
-                                            lowFreq = newF.coerceIn(30f, 450f)
-                                            lowGain = newG
-                                            NativeEngine.setPadEqLow(pad.index, lowFreq, lowGain)
-                                        }
-                                        1 -> {
-                                            midFreq = newF.coerceIn(120f, 6500f)
-                                            midGain = newG
-                                            NativeEngine.setPadEqMid(pad.index, midFreq, midGain, midQ)
-                                        }
-                                        else -> {
-                                            highFreq = newF.coerceIn(1500f, 16000f)
-                                            highGain = newG
-                                            NativeEngine.setPadEqHigh(pad.index, highFreq, highGain)
+                                    val dx = ch.position.x - downPos.x
+                                    val dy = ch.position.y - downPos.y
+                                    val distSq = hypotSq(dx, dy)
+                                    if (distSq > 64f) movedFar = true
+
+                                    // Stationary hold on EQ band pin (~500ms) opens Pro-Q Mini Dynamic/Mask popup
+                                    if (!movedFar && !openedPopup && (ch.uptimeMillis - downTime) >= 500L) {
+                                        openedPopup = true
+                                        popupBandIndex = picked
+                                        ch.consume()
+                                        continue
+                                    }
+
+                                    if (movedFar && !openedPopup) {
+                                        ch.consume()
+                                        val newF = xToFreq(ch.position.x, w)
+                                        val newG = yToGain(ch.position.y, h)
+                                        when (picked) {
+                                            0 -> {
+                                                lowFreq = newF.coerceIn(30f, 450f)
+                                                lowGain = newG
+                                                NativeEngine.setPadEqLow(pad.index, lowFreq, lowGain)
+                                            }
+                                            1 -> {
+                                                midFreq = newF.coerceIn(120f, 6500f)
+                                                midGain = newG
+                                                NativeEngine.setPadEqMid(pad.index, midFreq, midGain, midQ)
+                                            }
+                                            else -> {
+                                                highFreq = newF.coerceIn(1500f, 16000f)
+                                                highGain = newG
+                                                NativeEngine.setPadEqHigh(pad.index, highFreq, highGain)
+                                            }
                                         }
                                     }
                                 } else {
-                                    pushEqCommit()
+                                    if (!openedPopup && !movedFar && (ch.uptimeMillis - downTime) >= 480L) {
+                                        popupBandIndex = picked
+                                    } else if (!openedPopup) {
+                                        pushEqCommit()
+                                    }
                                     break
                                 }
                             }
                         }
                     }
             ) {
+                // Reading frameTick ONLY inside DrawScope guarantees 0% Compose tree recomposition at 60/120fps
+                @Suppress("UNUSED_VARIABLE")
+                val tick = frameTick
+
                 val w = size.width
                 val h = size.height
                 val minF = 30f
@@ -1174,16 +1480,73 @@ private fun InlineMixEqPane(
                     )
                 }
 
-                val sr = 48000f
-                val lowCoeffs = computeLowShelfCoeffs(lowFreq, lowGain, 0.707f, sr)
-                val midCoeffs = computePeakingCoeffs(midFreq, midGain, midQ, sr)
-                val highCoeffs = computeHighShelfCoeffs(highFreq, highGain, 0.707f, sr)
+                val bins = smoothPre.size
+                val anyMaskActive = (lowMask || midMask || highMask)
+                val anyDynActive = (lowDynamic || midDynamic || highDynamic)
 
-                val curvePath = Path()
-                val fillPath = Path()
+                // 1. Pre-EQ live ghost FFT spectrum (subtle translucent reference)
+                preSpecFill.reset(); preSpecLine.reset()
+                postSpecFill.reset(); postSpecLine.reset()
+                maskCutFill.reset()
+                preSpecFill.moveTo(0f, h)
+                postSpecFill.moveTo(0f, h)
+                var hasPrePostDelta = false
+                for (i in 0 until bins) {
+                    val px = (i.toFloat() / (bins - 1).coerceAtLeast(1)) * w
+                    val preY = h - (smoothPre[i] * h * 0.90f)
+                    val postY = h - (smoothPost[i] * h * 0.90f)
+                    if (i == 0) {
+                        preSpecLine.moveTo(px, preY)
+                        postSpecLine.moveTo(px, postY)
+                    } else {
+                        preSpecLine.lineTo(px, preY)
+                        postSpecLine.lineTo(px, postY)
+                    }
+                    preSpecFill.lineTo(px, preY)
+                    postSpecFill.lineTo(px, postY)
+                    if (smoothPre[i] - smoothPost[i] > 0.015f) hasPrePostDelta = true
+                }
+                preSpecFill.lineTo(w, h); preSpecFill.close()
+                postSpecFill.lineTo(w, h); postSpecFill.close()
+
+                drawPath(preSpecFill, color = Color.White.copy(alpha = 0.07f))
+                drawPath(preSpecLine, color = Color.White.copy(alpha = 0.24f), style = Stroke(width = 1.dp.toPx()))
+
+                // 2. Post-EQ live FFT spectrum (rich Pro-Q style vertical gradient fill)
+                drawPath(
+                    postSpecFill,
+                    brush = Brush.verticalGradient(
+                        0f to v.editorAccent.copy(alpha = 0.36f),
+                        1f to v.editorAccent.copy(alpha = 0.03f),
+                        startY = 0f,
+                        endY = h
+                    )
+                )
+                drawPath(postSpecLine, color = v.editorAccent.copy(alpha = 0.85f), style = Stroke(width = 1.4.dp.toPx()))
+
+                // 3. Live Mask EQ / Resonance Suppression reduction shading (coral delta region)
+                if ((anyMaskActive || anyDynActive) && hasPrePostDelta) {
+                    maskCutFill.moveTo(0f, h - (smoothPre[0] * h * 0.90f))
+                    for (i in 1 until bins) {
+                        val px = (i.toFloat() / (bins - 1).coerceAtLeast(1)) * w
+                        val preY = h - (smoothPre[i] * h * 0.90f)
+                        maskCutFill.lineTo(px, preY)
+                    }
+                    for (i in bins - 1 downTo 0) {
+                        val px = (i.toFloat() / (bins - 1).coerceAtLeast(1)) * w
+                        val postVal = minOf(smoothPre[i], smoothPost[i])
+                        val postY = h - (postVal * h * 0.90f)
+                        maskCutFill.lineTo(px, postY)
+                    }
+                    maskCutFill.close()
+                    val maskTint = if (anyMaskActive) Color(0xFFFF6B6B) else Color(0xFF4FC3F7)
+                    drawPath(maskCutFill, color = maskTint.copy(alpha = 0.34f))
+                }
+
+                // 4. Static EQ Curve + Fill
+                curvePath.reset(); fillPath.reset()
                 val zeroY = gainToY(0f)
                 fillPath.moveTo(0f, zeroY)
-
                 val steps = 64
                 for (i in 0..steps) {
                     val t = i.toFloat() / steps.toFloat()
@@ -1198,20 +1561,95 @@ private fun InlineMixEqPane(
                     if (i == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
                     fillPath.lineTo(px, py)
                 }
-                fillPath.lineTo(w, zeroY)
-                fillPath.close()
+                fillPath.lineTo(w, zeroY); fillPath.close()
 
                 val curveColor = if (eqEnabled) v.editorSecondaryAccent else Color.Gray
-                drawPath(fillPath, color = curveColor.copy(alpha = 0.25f))
+                drawPath(fillPath, color = curveColor.copy(alpha = 0.18f))
                 drawPath(curvePath, color = curveColor, style = Stroke(width = 2.dp.toPx()))
 
-                val nodes = listOf(
-                    Offset(freqToX(lowFreq), gainToY(lowGain)),
-                    Offset(freqToX(midFreq), gainToY(midGain)),
-                    Offset(freqToX(highFreq), gainToY(highGain))
-                )
-                nodes.forEachIndexed { idx, pt ->
+                // 5. Real-time Animated Dynamic + Mask Deflected Curve (FabFilter Pro-Q 4 style!)
+                val effLowDelta = if (eqEnabled) liveDynDb[0] + liveMaskDb[0] else 0f
+                val effMidDelta = if (eqEnabled) liveDynDb[1] + liveMaskDb[1] else 0f
+                val effHighDelta = if (eqEnabled) liveDynDb[2] + liveMaskDb[2] else 0f
+                if (eqEnabled && (abs(effLowDelta) > 0.08f || abs(effMidDelta) > 0.08f || abs(effHighDelta) > 0.08f)) {
+                    val dynLowC = computeLowShelfCoeffs(lowFreq, lowGain + effLowDelta, 0.707f, sr)
+                    val dynMidC = computePeakingCoeffs(midFreq, midGain + effMidDelta, midQ, sr)
+                    val dynHighC = computeHighShelfCoeffs(highFreq, highGain + effHighDelta, 0.707f, sr)
+                    dynCurvePath.reset()
+                    for (i in 0..steps) {
+                        val t = i.toFloat() / steps.toFloat()
+                        val f = exp(logMin + t * (logMax - logMin))
+                        val dbDyn = biquadMagDb(dynLowC, f, sr) + biquadMagDb(dynMidC, f, sr) + biquadMagDb(dynHighC, f, sr)
+                        val px = t * w
+                        val py = gainToY(dbDyn)
+                        if (i == 0) dynCurvePath.moveTo(px, py) else dynCurvePath.lineTo(px, py)
+                    }
+                    drawPath(
+                        dynCurvePath,
+                        color = if (anyMaskActive) Color(0xFFFF8A80) else Color(0xFF4FC3F7),
+                        style = Stroke(width = 2.2.dp.toPx(), pathEffect = dashEffect)
+                    )
+                }
+
+                // 6. Band Nodes + Dynamic Range Vertical Bars + Live Gliding Dots + Mask Pulse Rings
+                val dynFlags = arrayOf(lowDynamic, midDynamic, highDynamic)
+                val dynRanges = floatArrayOf(lowDynRange, midDynRange, highDynRange)
+                val maskFlags = arrayOf(lowMask, midMask, highMask)
+                val baseFreqs = floatArrayOf(lowFreq, midFreq, highFreq)
+                val baseGains = floatArrayOf(lowGain, midGain, highGain)
+                val liveDeltas = floatArrayOf(effLowDelta, effMidDelta, effHighDelta)
+
+                for (idx in 0..2) {
+                    val px = freqToX(baseFreqs[idx])
+                    val py = gainToY(baseGains[idx])
+                    val pt = Offset(px, py)
                     val isActive = idx == activeBand
+
+                    // Dynamic EQ range indicator bar & gliding live dot (Pro-Q 4 style)
+                    if (dynFlags[idx]) {
+                        val rangeEndY = gainToY(baseGains[idx] + dynRanges[idx])
+                        drawLine(
+                            color = Color(0xFF4FC3F7).copy(alpha = 0.7f),
+                            start = pt,
+                            end = Offset(px, rangeEndY),
+                            strokeWidth = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color(0xFF4FC3F7),
+                            start = Offset(px - 4.dp.toPx(), rangeEndY),
+                            end = Offset(px + 4.dp.toPx(), rangeEndY),
+                            strokeWidth = 1.6.dp.toPx()
+                        )
+                        drawCircle(
+                            color = Color(0xFF4FC3F7),
+                            radius = 11.dp.toPx(),
+                            center = pt,
+                            style = Stroke(width = 1.4.dp.toPx())
+                        )
+                    }
+
+                    // Mask EQ pulsing resonance ring reacting to liveMaskDb
+                    if (maskFlags[idx]) {
+                        val cutIntensity = (abs(liveMaskDb[idx]) / 10f).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = Color(0xFFFF6B6B).copy(alpha = 0.35f + cutIntensity * 0.65f),
+                            radius = (8f + cutIntensity * 9f).dp.toPx(),
+                            center = pt,
+                            style = Stroke(width = (1.4f + cutIntensity * 1.4f).dp.toPx())
+                        )
+                    }
+
+                    // Animated live gain bead moving off the static pin during dynamic/mask ducking
+                    if (abs(liveDeltas[idx]) > 0.08f) {
+                        val liveY = gainToY(baseGains[idx] + liveDeltas[idx])
+                        drawCircle(
+                            color = if (liveMaskDb[idx] < -0.2f) Color(0xFFFF6B6B) else Color(0xFF4FC3F7),
+                            radius = 3.8.dp.toPx(),
+                            center = Offset(px, liveY)
+                        )
+                    }
+
                     drawCircle(
                         color = v.editorAccent.copy(alpha = if (isActive) 0.30f else 0.16f),
                         radius = if (isActive) 14.dp.toPx() else 10.dp.toPx(),
@@ -1324,6 +1762,9 @@ private fun InlineMixEqPane(
                         lowFreq = 100f; lowGain = 0f
                         midFreq = 1000f; midGain = 0f; midQ = 1.4f
                         highFreq = 6500f; highGain = 0f
+                        lowDynamic = false; lowMask = false
+                        midDynamic = false; midMask = false
+                        highDynamic = false; highMask = false
                         NativeEngine.resetPadEq(pad.index)
                         pushEqCommit()
                     }
@@ -1411,6 +1852,57 @@ private fun InlineMixEqPane(
                 }
             }
         }
+    }
+
+    popupBandIndex?.let { bIdx ->
+        val bandLabel = when (bIdx) { 0 -> "LOW"; 1 -> "MID"; else -> "HIGH" }
+        val freq = when (bIdx) { 0 -> lowFreq; 1 -> midFreq; else -> highFreq }
+        val gain = when (bIdx) { 0 -> lowGain; 1 -> midGain; else -> highGain }
+        val dynOn = when (bIdx) { 0 -> lowDynamic; 1 -> midDynamic; else -> highDynamic }
+        val dynTh = when (bIdx) { 0 -> lowDynThresh; 1 -> midDynThresh; else -> highDynThresh }
+        val dynRg = when (bIdx) { 0 -> lowDynRange; 1 -> midDynRange; else -> highDynRange }
+        val maskOn = when (bIdx) { 0 -> lowMask; 1 -> midMask; else -> highMask }
+        val maskS = when (bIdx) { 0 -> lowMaskSens; 1 -> midMaskSens; else -> highMaskSens }
+
+        ProQMiniBandPopup(
+            bandLabel = bandLabel,
+            freqHz = freq,
+            gainDb = gain,
+            dynamicEnabled = dynOn,
+            thresholdDb = dynTh,
+            rangeDb = dynRg,
+            maskEnabled = maskOn,
+            maskSensitivity = maskS,
+            accentColor = v.editorAccent,
+            liveDynGainDb = popupLiveDyn,
+            liveMaskCutDb = popupLiveMask,
+            onToggleDynamic = { next ->
+                when (bIdx) { 0 -> lowDynamic = next; 1 -> midDynamic = next; else -> highDynamic = next }
+                NativeEngine.setPadEqDynamic(pad.index, bIdx, next, dynTh, dynRg)
+                pushEqCommit()
+            },
+            onChangeThreshold = { next ->
+                when (bIdx) { 0 -> lowDynThresh = next; 1 -> midDynThresh = next; else -> highDynThresh = next }
+                NativeEngine.setPadEqDynamic(pad.index, bIdx, dynOn, next, dynRg)
+                pushEqCommit()
+            },
+            onChangeRange = { next ->
+                when (bIdx) { 0 -> lowDynRange = next; 1 -> midDynRange = next; else -> highDynRange = next }
+                NativeEngine.setPadEqDynamic(pad.index, bIdx, dynOn, dynTh, next)
+                pushEqCommit()
+            },
+            onToggleMask = { next ->
+                when (bIdx) { 0 -> lowMask = next; 1 -> midMask = next; else -> highMask = next }
+                NativeEngine.setPadEqMask(pad.index, bIdx, next, maskS)
+                pushEqCommit()
+            },
+            onChangeMaskSens = { next ->
+                when (bIdx) { 0 -> lowMaskSens = next; 1 -> midMaskSens = next; else -> highMaskSens = next }
+                NativeEngine.setPadEqMask(pad.index, bIdx, maskOn, next)
+                pushEqCommit()
+            },
+            onDismiss = { popupBandIndex = null }
+        )
     }
 }
 

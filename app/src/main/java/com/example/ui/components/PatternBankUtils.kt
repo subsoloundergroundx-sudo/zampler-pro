@@ -76,23 +76,35 @@ data class NoteKey(
 
 fun SequenceNote.noteKey(): NoteKey = NoteKey(padIndex, tick, pitchOffset)
 
-enum class MusicalScale(val label: String, val intervals: List<Int>) {
-    CHROMATIC("CHROMATIC", listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)),
-    MAJOR("MAJOR", listOf(0, 2, 4, 5, 7, 9, 11)),
-    MINOR("MINOR", listOf(0, 2, 3, 5, 7, 8, 10)),
-    PENTATONIC_MINOR("PENTATONIC MINOR", listOf(0, 3, 5, 7, 10)),
-    PENTATONIC_MAJOR("PENTATONIC MAJOR", listOf(0, 2, 4, 7, 9)),
-    BLUES("BLUES", listOf(0, 3, 5, 6, 7, 10)),
-    DORIAN("DORIAN", listOf(0, 2, 3, 5, 7, 9, 10)),
-    PHRYGIAN("PHRYGIAN", listOf(0, 1, 3, 5, 7, 8, 10)),
-    LYDIAN("LYDIAN", listOf(0, 2, 4, 6, 7, 9, 11)),
-    MIXOLYDIAN("MIXOLYDIAN", listOf(0, 2, 4, 5, 7, 9, 10)),
-    LOCRIAN("LOCRIAN", listOf(0, 1, 3, 5, 6, 8, 10)),
-    HARMONIC_MINOR("HARMONIC MINOR", listOf(0, 2, 3, 5, 7, 8, 11)),
-    MELODIC_MINOR("MELODIC MINOR", listOf(0, 2, 3, 5, 7, 9, 11)),
-    HIRAJOSHI("HIRAJOSHI", listOf(0, 2, 3, 7, 8)),
-    IN_SEN("IN SEN", listOf(0, 1, 5, 7, 10)),
-    WHOLE_TONE("WHOLE TONE", listOf(0, 2, 4, 6, 8, 10));
+enum class MusicalScale(val label: String, val intervals: List<Int>, val region: String = "STD") {
+    CHROMATIC("CHROMATIC", listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), "STD"),
+    MAJOR("MAJOR", listOf(0, 2, 4, 5, 7, 9, 11), "STD"),
+    MINOR("MINOR", listOf(0, 2, 3, 5, 7, 8, 10), "STD"),
+    PENTATONIC_MINOR("PENT MIN", listOf(0, 3, 5, 7, 10), "STD"),
+    PENTATONIC_MAJOR("PENT MAJ", listOf(0, 2, 4, 7, 9), "STD"),
+    BLUES("BLUES", listOf(0, 3, 5, 6, 7, 10), "STD"),
+    DORIAN("DORIAN", listOf(0, 2, 3, 5, 7, 9, 10), "MODES"),
+    PHRYGIAN("PHRYGIAN", listOf(0, 1, 3, 5, 7, 8, 10), "MODES"),
+    LYDIAN("LYDIAN", listOf(0, 2, 4, 6, 7, 9, 11), "MODES"),
+    MIXOLYDIAN("MIXOLYDIAN", listOf(0, 2, 4, 5, 7, 9, 10), "MODES"),
+    LOCRIAN("LOCRIAN", listOf(0, 1, 3, 5, 6, 8, 10), "MODES"),
+    HARMONIC_MINOR("HARM MIN", listOf(0, 2, 3, 5, 7, 8, 11), "STD"),
+    MELODIC_MINOR("MELO MIN", listOf(0, 2, 3, 5, 7, 9, 11), "STD"),
+    WHOLE_TONE("WHOLE TONE", listOf(0, 2, 4, 6, 8, 10), "STD"),
+    HIRAJOSHI("HIRAJOSHI", listOf(0, 2, 3, 7, 8), "JP"),
+    IN_SEN("IN SEN", listOf(0, 1, 5, 7, 10), "JP"),
+    JAPANESE_YO("YO", listOf(0, 2, 5, 7, 9), "JP"),
+    IWATO("IWATO", listOf(0, 1, 5, 6, 10), "JP"),
+    ARABIC_HIJAZ("HIJAZ", listOf(0, 1, 4, 5, 7, 8, 10), "ARAB"),
+    BYZANTINE("BYZANTINE", listOf(0, 1, 4, 5, 7, 8, 11), "EAST"),
+    PERSIAN("PERSIAN", listOf(0, 1, 4, 5, 6, 8, 11), "EAST"),
+    EGYPTIAN("EGYPTIAN", listOf(0, 2, 5, 7, 10), "ARAB"),
+    RAGA_BHAIRAV("BHAIRAV", listOf(0, 1, 4, 5, 7, 8, 11), "INDIA"),
+    HUNGARIAN_MINOR("HUNGARIAN", listOf(0, 2, 3, 6, 7, 8, 11), "EUR"),
+    GYPSY_MINOR("GYPSY", listOf(0, 2, 3, 6, 7, 8, 10), "EUR"),
+    SPANISH_PHRYGIAN("SPANISH", listOf(0, 1, 4, 5, 7, 8, 10), "IBERIA"),
+    FLAMENCO("FLAMENCO", listOf(0, 1, 4, 5, 7, 8, 11), "IBERIA"),
+    CHINESE_PENT("CHINESE", listOf(0, 2, 4, 7, 9), "ASIA");
 
     companion object {
         fun fromName(raw: String): MusicalScale =
@@ -394,8 +406,18 @@ object PatternBankUtils {
 
     const val PATTERN_BANK_SIZE = 24
     const val NUM_PADS = 64
-    const val MAX_STEPS = 128
-    const val MAX_TICKS = 256
+    const val MAX_STEPS = 256
+    const val MAX_TICKS = 512
+
+    val PATTERN_LENGTH_OPTIONS: List<Pair<Int, String>> = listOf(
+        4 to "/4 (1/4 BAR)",
+        8 to "/2 (1/2 BAR)",
+        16 to "/1 (1 BAR)",
+        32 to "2 BARS",
+        64 to "4 BARS",
+        128 to "/8 (8 BARS)",
+        256 to "/16 (16 BARS)"
+    )
 
     fun emptyPatternBank(): List<PatternSlotConfig> {
         return List(PATTERN_BANK_SIZE) { idx ->
@@ -463,12 +485,100 @@ object PatternBankUtils {
     }
 
     fun barLabelForLength(lengthSteps: Int): String = when (lengthSteps) {
+        4 -> "1/4 BAR"
         8 -> "1/2 BAR"
         16 -> "1 BAR"
         32 -> "2 BARS"
         64 -> "4 BARS"
         128 -> "8 BARS"
+        256 -> "16 BARS"
         else -> "${lengthSteps}S"
+    }
+
+    /**
+     * Exact single-note hit-testing with zero cross-row bleed.
+     * Always prefers notes whose exact drawn box contains (posX, posY).
+     */
+    fun hitTestNoteExact(
+        visibleNotes: List<SequenceNote>,
+        posX: Float,
+        posY: Float,
+        isMelodicMode: Boolean,
+        scaleRows: List<ScaleRow>,
+        stepWidthPx: Float,
+        trackHeightPx: Float
+    ): SequenceNote? {
+        if (stepWidthPx <= 0f || trackHeightPx <= 0f || visibleNotes.isEmpty()) return null
+        val rowCount = if (isMelodicMode) scaleRows.size else NUM_PADS
+        val hitRow = (posY / trackHeightPx).toInt()
+        if (hitRow !in 0 until rowCount) return null
+        var fallbackCandidate: SequenceNote? = null
+        val slopPx = (stepWidthPx * 0.12f).coerceAtMost(8f)
+        for (i in visibleNotes.indices.reversed()) {
+            val n = visibleNotes[i]
+            val noteRow = if (isMelodicMode) {
+                scaleRows.indexOfFirst { it.pitchOffset == n.pitchOffset }
+            } else {
+                n.padIndex
+            }
+            if (noteRow != hitRow) continue
+            val noteLeft = (n.tick * 0.5f + n.shift) * stepWidthPx
+            val noteW = (n.durationTicks * 0.5f * stepWidthPx).coerceAtLeast(stepWidthPx * 0.45f)
+            val noteRight = noteLeft + noteW
+            if (posX in noteLeft..noteRight) {
+                return n
+            }
+            if (fallbackCandidate == null && posX in (noteLeft - slopPx)..(noteRight + slopPx)) {
+                fallbackCandidate = n
+            }
+        }
+        return fallbackCandidate
+    }
+
+    /**
+     * Shifts every note belonging to [padIndex] (and optional [pitchOffset] in melodic mode)
+     * by [shiftNorm] in [-1.0f .. +1.0f] (-100%..+100%), adjusting tick cleanly for offsets > 0.5 steps.
+     */
+    fun applyTrackShift(
+        allNotes: List<SequenceNote>,
+        padIndex: Int,
+        shiftNorm: Float,
+        lengthSteps: Int,
+        pitchOffsetFilter: Int? = null
+    ): List<SequenceNote> {
+        val clamped = shiftNorm.coerceIn(-1.0f, 1.0f)
+        val clampedShiftField = clamped.coerceIn(-0.50f, 0.75f)
+        val tickBias = when {
+            clamped > 0.75f -> 1
+            clamped < -0.50f -> -1
+            else -> 0
+        }
+        val maxTick = (lengthSteps * 2 - 1).coerceAtLeast(1)
+        val untouched = ArrayList<SequenceNote>(allNotes.size)
+        val updated = ArrayList<SequenceNote>()
+        for (n in allNotes) {
+            val matches = n.padIndex == padIndex && (pitchOffsetFilter == null || n.pitchOffset == pitchOffsetFilter)
+            if (!matches) {
+                untouched.add(n)
+            } else {
+                val targetTick = (n.tick + tickBias).coerceIn(0, maxTick)
+                updated.add(n.copy(tick = targetTick, shift = clampedShiftField))
+            }
+        }
+        return if (updated.isEmpty()) allNotes else mergeDeduplicated(untouched, updated)
+    }
+
+    fun trackShiftPercent(
+        allNotes: List<SequenceNote>,
+        padIndex: Int,
+        pitchOffsetFilter: Int? = null
+    ): Int {
+        val matching = allNotes.filter {
+            it.padIndex == padIndex && (pitchOffsetFilter == null || it.pitchOffset == pitchOffsetFilter)
+        }
+        if (matching.isEmpty()) return 0
+        val avg = matching.map { it.shift }.average().toFloat()
+        return (avg * 100f).roundToInt().coerceIn(-100, 100)
     }
 
     fun doublePatternSlot(slot: PatternSlotConfig): PatternSlotConfig {
@@ -679,22 +789,40 @@ object PatternBankUtils {
         zoomX: Float = 1f
     ): Pair<List<SequenceNote>, Set<NoteKey>> {
         if (movingKeys.isEmpty()) return allNotes to movingKeys
+        val movingNotes = allNotes.filter { it.noteKey() in movingKeys }
+        if (movingNotes.isEmpty()) return allNotes to movingKeys
         val unselected = allNotes.filter { it.noteKey() !in movingKeys }
         val inc = snapGrid.effectiveStepIncrement(zoomX)
-        val moved = allNotes.filter { it.noteKey() in movingKeys }.map { n ->
+        val maxStep = (lengthSteps.toFloat() - 0.1f).coerceAtLeast(0f)
+
+        // Clamp shared horizontal & vertical delta across the moving group so spacing stays intact
+        // and unselected notes (e.g. upper rows) are NEVER affected.
+        val minCurStep = movingNotes.minOf { it.tick * 0.5f + it.shift }
+        val maxCurStep = movingNotes.maxOf { it.tick * 0.5f + it.shift }
+        val minDeltaStep = -minCurStep
+        val maxDeltaStep = (maxStep - maxCurStep).coerceAtLeast(minDeltaStep)
+        val clampedDeltaSteps = deltaSteps.coerceIn(minDeltaStep, maxDeltaStep)
+
+        val rowIndices = movingNotes.map { n ->
+            if (isMelodicMode && scaleRows.isNotEmpty()) {
+                scaleRows.indexOfFirst { it.pitchOffset == n.pitchOffset }.let { if (it >= 0) it else 0 }
+            } else n.padIndex
+        }
+        val maxRowIdx = if (isMelodicMode && scaleRows.isNotEmpty()) scaleRows.lastIndex else (NUM_PADS - 1)
+        val clampedDeltaRows = deltaRows.coerceIn(-rowIndices.min(), maxRowIdx - rowIndices.max())
+
+        val moved = movingNotes.mapIndexed { idx, n ->
             val currentStep = n.tick * 0.5f + n.shift
-            val targetRaw = (currentStep + deltaSteps).coerceIn(0f, lengthSteps.toFloat() - 0.1f)
+            val targetRaw = (currentStep + clampedDeltaSteps).coerceIn(0f, maxStep)
             val targetStep = if (snapGrid.isFree || inc <= 0f) {
                 targetRaw
             } else {
-                ((targetRaw / inc).roundToInt() * inc).coerceIn(0f, lengthSteps.toFloat() - 0.1f)
+                ((targetRaw / inc).roundToInt() * inc).coerceIn(0f, maxStep)
             }
             val (newTick, newShift) = floatStepToTickAndShift(targetStep, lengthSteps)
 
             if (isMelodicMode && scaleRows.isNotEmpty()) {
-                val curRowIdx = scaleRows.indexOfFirst { it.pitchOffset == n.pitchOffset }
-                    .let { if (it >= 0) it else 0 }
-                val targetRowIdx = (curRowIdx + deltaRows).coerceIn(0, scaleRows.lastIndex)
+                val targetRowIdx = (rowIndices[idx] + clampedDeltaRows).coerceIn(0, scaleRows.lastIndex)
                 n.copy(
                     tick = newTick,
                     shift = newShift,
@@ -702,7 +830,7 @@ object PatternBankUtils {
                 )
             } else {
                 n.copy(
-                    padIndex = (n.padIndex + deltaRows).coerceIn(0, NUM_PADS - 1),
+                    padIndex = (rowIndices[idx] + clampedDeltaRows).coerceIn(0, NUM_PADS - 1),
                     tick = newTick,
                     shift = newShift
                 )

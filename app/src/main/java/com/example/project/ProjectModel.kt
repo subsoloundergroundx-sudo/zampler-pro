@@ -20,7 +20,22 @@ data class PadEqConfig(
     val midGainDb: Float = 0f,
     val midQ: Float = 1.4f,
     val highFreq: Float = 6500f,
-    val highGainDb: Float = 0f
+    val highGainDb: Float = 0f,
+    val lowDynamic: Boolean = false,
+    val lowDynThresholdDb: Float = -18f,
+    val lowDynRangeDb: Float = -6f,
+    val lowMask: Boolean = false,
+    val lowMaskSens: Float = 0.45f,
+    val midDynamic: Boolean = false,
+    val midDynThresholdDb: Float = -18f,
+    val midDynRangeDb: Float = -6f,
+    val midMask: Boolean = false,
+    val midMaskSens: Float = 0.45f,
+    val highDynamic: Boolean = false,
+    val highDynThresholdDb: Float = -18f,
+    val highDynRangeDb: Float = -6f,
+    val highMask: Boolean = false,
+    val highMaskSens: Float = 0.45f
 )
 
 data class PadProjectConfig(
@@ -107,7 +122,24 @@ data class TimelineTrackConfig(
     val pitchSemitones: Float = 0.0f,
     val pan: Float = 0.0f,
     val solo: Boolean = false,
-    val waveformPeaks: List<Float> = emptyList()
+    val waveformPeaks: List<Float> = emptyList(),
+    // FL Studio Native Sampler Editor fields
+    val stretchMode: String = "Resample",
+    val stretchMul: Float = 1.0f,
+    val startOffsetNorm: Float = 0.0f,
+    val inFadeNorm: Float = 0.0f,
+    val outFadeNorm: Float = 0.0f,
+    val crossfadeNorm: Float = 0.0f,
+    val trimEdgeNorm: Float = 0.0f,
+    val reverse: Boolean = false,
+    val normalize: Boolean = false,
+    val removeDcOffset: Boolean = false,
+    val reversePolarity: Boolean = false,
+    val fadeStereo: Boolean = false,
+    val swapStereo: Boolean = false,
+    val pitchRangeSemitones: Int = 2,
+    val mixerTrack: Int = 0,
+    val sampleId: String = ""
 )
 
 data class TimelineLaneConfig(

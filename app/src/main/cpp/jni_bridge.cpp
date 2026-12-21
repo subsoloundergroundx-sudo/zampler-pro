@@ -655,6 +655,25 @@ Java_com_example_NativeEngine_nativeGetPadEqParam(JNIEnv *env, jobject thiz, jin
     return engine ? engine->getPadEqParam(static_cast<uint8_t>(padIndex), static_cast<uint8_t>(eqParamId)) : 0.0f;
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeSetEqMonitorPad(JNIEnv *env, jobject thiz, jint padIndex) {
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        engine->setEqMonitorPad(padIndex);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeReadLiveEqTelemetry(JNIEnv *env, jobject thiz, jfloatArray out134Arr) {
+    AudioEngine* engine = getEngine();
+    if (!engine || !out134Arr) return JNI_FALSE;
+    if (env->GetArrayLength(out134Arr) < 134) return JNI_FALSE;
+    float local[134];
+    if (!engine->readLiveEqTelemetry(local)) return JNI_FALSE;
+    env->SetFloatArrayRegion(out134Arr, 0, 134, local);
+    return JNI_TRUE;
+}
+
 // ==========================================
 // 10-Channel x 10-Slot Mixer JNI Bindings
 // ==========================================
@@ -783,6 +802,39 @@ Java_com_example_NativeEngine_nativeGetMixerSlotMeters(JNIEnv *env, jobject thiz
     jfloatArray res = env->NewFloatArray(5);
     if (res) {
         env->SetFloatArrayRegion(res, 0, 5, buf);
+    }
+    return res;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeSetMixerEqMonitorSlot(JNIEnv *env, jobject thiz, jint ch, jint slot) {
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        engine->setMixerEqMonitorSlot(ch, slot);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeReadMixerEqTelemetry(JNIEnv *env, jobject thiz, jfloatArray out138Arr) {
+    AudioEngine* engine = getEngine();
+    if (!engine || !out138Arr) return JNI_FALSE;
+    if (env->GetArrayLength(out138Arr) < 138) return JNI_FALSE;
+    float local[138];
+    if (!engine->readMixerEqTelemetry(local)) return JNI_FALSE;
+    env->SetFloatArrayRegion(out138Arr, 0, 138, local);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_example_NativeEngine_nativeGetOttMeters(JNIEnv *env, jobject thiz, jint ch, jint slot) {
+    AudioEngine* engine = getEngine();
+    float buf[9]{0.0f};
+    if (engine) {
+        engine->getOttMeters(static_cast<uint8_t>(ch), static_cast<uint8_t>(slot), buf);
+    }
+    jfloatArray res = env->NewFloatArray(9);
+    if (res) {
+        env->SetFloatArrayRegion(res, 0, 9, buf);
     }
     return res;
 }

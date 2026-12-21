@@ -48,6 +48,10 @@ fun AppSettingsDialog(
     onSelectBgScaleMode: (BgScaleMode) -> Unit = {},
     onChangeBgDimAlpha: (Float) -> Unit = {},
     onClearWallpaper: () -> Unit = {},
+    isEngineRunning: Boolean = false,
+    onOpenProjectMenu: () -> Unit = {},
+    onPanicStop: () -> Unit = {},
+    onToggleEngine: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val v = LocalPadForgeVisuals.current
@@ -111,6 +115,75 @@ fun AppSettingsDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Text("DONE", color = v.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Quick System Actions (PROJ / PANIC / LIVE) moved from TopBar into Settings Gear
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(v.bgSurface)
+                        .border(1.dp, v.accentSecondary, RoundedCornerShape(v.cornerRadiusDp))
+                        .clickable {
+                            onDismiss()
+                            onOpenProjectMenu()
+                        }
+                        .testTag("project_menu_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "PROJ",
+                        color = v.accentSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = v.titleFont
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(Color(0x33FF3B30))
+                        .border(1.dp, Color(0xFFFF3B30), RoundedCornerShape(v.cornerRadiusDp))
+                        .clickable { onPanicStop() }
+                        .testTag("panic_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "PANIC",
+                        color = Color(0xFFFF453A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = v.titleFont
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(if (isEngineRunning) Color(0x3334C759) else v.bgSurface)
+                        .border(1.dp, if (isEngineRunning) Color(0xFF34C759) else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                        .clickable { onToggleEngine() }
+                        .testTag("stream_toggle_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isEngineRunning) "LIVE" else "OFF",
+                        color = if (isEngineRunning) Color(0xFF34C759) else v.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = v.titleFont
+                    )
                 }
             }
 
@@ -204,13 +277,22 @@ fun AppSettingsDialog(
                         onClick = { onSelectTheme(AppThemeStyle.DARK_HARDWARE_SYNTH) }
                     )
 
-                    // 4. Dark Hardware Synth (Glassmorphic)
+                    // 5. Logic Pro
                     ThemeOptionTile(
-                        style = AppThemeStyle.DARK_HARDWARE_SYNTH,
-                        selected = currentTheme == AppThemeStyle.DARK_HARDWARE_SYNTH,
-                        previewColor = Color(0xFF00D2FF),
-                        testTagName = "theme_option_hardware_synth",
-                        onClick = { onSelectTheme(AppThemeStyle.DARK_HARDWARE_SYNTH) }
+                        style = AppThemeStyle.LOGIC_PRO,
+                        selected = currentTheme == AppThemeStyle.LOGIC_PRO,
+                        previewColor = Color(0xFF3587F5),
+                        testTagName = "theme_option_logic_pro",
+                        onClick = { onSelectTheme(AppThemeStyle.LOGIC_PRO) }
+                    )
+
+                    // 6. 8-Bit Lite (Ultra-Low Overhead)
+                    ThemeOptionTile(
+                        style = AppThemeStyle.EIGHT_BIT_LITE,
+                        selected = currentTheme == AppThemeStyle.EIGHT_BIT_LITE,
+                        previewColor = Color(0xFF2CE68A),
+                        testTagName = "theme_option_8bit_lite",
+                        onClick = { onSelectTheme(AppThemeStyle.EIGHT_BIT_LITE) }
                     )
 
                     if (currentTheme == AppThemeStyle.WINDOWS_PHONE_8) {
@@ -517,6 +599,8 @@ private fun ThemeOptionTile(
                         AppThemeStyle.BITWIG -> Color(0xFF1C1C1E)
                         AppThemeStyle.RETRO_KOALA -> Color(0xFF2B0B1B)
                         AppThemeStyle.DARK_HARDWARE_SYNTH -> Color(0xFF0A0D12)
+                        AppThemeStyle.LOGIC_PRO -> Color(0xFF282A2E)
+                        AppThemeStyle.EIGHT_BIT_LITE -> Color(0xFF101418)
                     }
                 )
                 .border(1.5.dp, previewColor),

@@ -48,10 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -632,22 +635,9 @@ private fun PadCell(
                             if (dragStarted) {
                                 ch.consume()
                                 onEndDrag(padIndex)
-                                // Held stationary without dragging into another pad -> context menu
-                                if (maxMovePx < dragMoveSlopPx && ch.uptimeMillis - downTime >= 450L) {
-                                    onLongPress(padIndex)
-                                }
                             } else if (!swipedBank) {
-                                val elapsed = ch.uptimeMillis - downTime
-                                if (isPadLoaded) {
-                                    if (elapsed >= 450L && maxMovePx < dragMoveSlopPx) {
-                                        onLongPress(padIndex)
-                                    }
-                                } else {
-                                    if (elapsed >= 450L) {
-                                        onLongPress(padIndex)
-                                    } else {
-                                        onEmptyPadTap(padIndex)
-                                    }
+                                if (!isPadLoaded) {
+                                    onEmptyPadTap(padIndex)
                                 }
                             }
                             break
@@ -669,7 +659,8 @@ private fun PadCell(
                                     isPressed = false
                                 }
                                 onHorizontalSwipe(if (totalDx < 0f) 1 else -1)
-                            } else if (isPadLoaded && !swipedBank && !dragStarted && elapsed >= 270L) {
+                            } else if (isPadLoaded && !swipedBank && !dragStarted && elapsed >= 270L && maxMovePx > dragMoveSlopPx) {
+                                // Only engage swap-drag when user holds AND actually moves finger, keeping Gate hold intact
                                 dragStarted = true
                                 isPressed = false
                                 onStartDrag(padIndex, ch.position)
@@ -686,29 +677,46 @@ private fun PadCell(
         contentAlignment = Alignment.Center
     ) {
         if (pad.isLoaded && pad.waveform.isNotEmpty()) {
-            Canvas(
+            val waveCol = if (visuals.isWp8 || visuals.isBitwig) Color.Black.copy(alpha = 0.34f) else KoalaBurgundyBg
+            val waveAlpha = if (isPressed) 0.60f else 0.78f
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
-            ) {
-                val barCount = pad.waveform.size
-                val stepX = size.width / barCount.toFloat()
-                val centerY = size.height / 2f
-                val waveCol = if (visuals.isWp8 || visuals.isBitwig) Color.Black.copy(alpha = 0.28f) else KoalaBurgundyBg
-
-                for (i in 0 until barCount) {
-                    val peak = pad.waveform[i]
-                    val barHeight = peak * size.height * 0.65f
-                    val x = i * stepX + (stepX * 0.15f)
-                    val width = stepX * 0.7f
-
-                    drawRect(
-                        color = waveCol.copy(alpha = if (isPressed) 0.55f else 0.72f),
-                        topLeft = Offset(x, centerY - barHeight / 2f),
-                        size = Size(width, barHeight)
-                    )
-                }
-            }
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                    .drawWithCache {
+                        val wf = pad.waveform
+                        val centerY = size.height * 0.54f
+                        val cols = size.width.toInt().coerceIn(24, wf.size)
+                        val stepX = size.width / cols.toFloat()
+                        val wfPath = Path()
+                        for (c in 0 until cols) {
+                            val startI = (c.toFloat() / cols * wf.size).toInt().coerceIn(0, wf.lastIndex)
+                            val endI = (((c + 1).toFloat() / cols * wf.size).toInt()).coerceIn(startI + 1, wf.size)
+                            var peak = 0f
+                            for (k in startI until endI) {
+                                if (wf[k] > peak) peak = wf[k]
+                            }
+                            val halfH = (peak.coerceIn(0.01f, 1f) * size.height * 0.36f)
+                            val x = c * stepX + stepX * 0.5f
+                            wfPath.moveTo(x, centerY - halfH)
+                            wfPath.lineTo(x, centerY + halfH)
+                        }
+                        val waveStroke = Stroke(width = stepX.coerceIn(1f, 2.2f))
+                        onDrawBehind {
+                            drawLine(
+                                color = waveCol.copy(alpha = 0.25f),
+                                start = Offset(0f, centerY),
+                                end = Offset(size.width, centerY),
+                                strokeWidth = 1f
+                            )
+                            drawPath(
+                                path = wfPath,
+                                color = waveCol.copy(alpha = waveAlpha),
+                                style = waveStroke
+                            )
+                        }
+                    }
+            )
         }
 
         Column(
@@ -837,8 +845,7 @@ private fun PadCell(
                         fontFamily = HelveticaFontFamily,
                         fontSize = 7.sp,
                         fontWeight = FontWeight.Bold,
-                        color = footerColor,
-                        modifier = Modifier.padding(end = if (onPadPianoTap != null) 20.dp else 0.dp)
+                        color = footerColor
                     )
                 } else {
                     Text(
@@ -851,44 +858,38 @@ private fun PadCell(
             }
         }
 
-        // Corner Gear Icon (Top-End) -> Opens Pad Settings Glass Popup
+        // Corner Gear Icon pinned flush to extreme Top-End corner (Piano Mode lives inside this gear popup)
         if (onPadGearTap != null) {
+            val gearAnchorKey = "pad_gear_$padIndex"
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .minimumInteractiveComponentSize()
                     .size(22.dp)
-                    .padding(2.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.42f))
-                    .clickable { onPadGearTap(padIndex) }
-                    .testTag("pad_gear_$padIndex"),
-                contentAlignment = Alignment.Center
+                    .registerPopupAnchor(gearAnchorKey)
+                    .clickable {
+                        PopupAnchorRegistry.activateKey(gearAnchorKey)
+                        onPadGearTap(padIndex)
+                    }
+                    .testTag(gearAnchorKey),
+                contentAlignment = Alignment.TopEnd
             ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Pad $padIndex Gear Menu",
-                    tint = Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.size(12.dp)
-                )
-            }
-        }
-
-        // Corner Piano Icon (Bottom-End) -> Toggles Pad MIDI Keyboard Mode
-        if (onPadPianoTap != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .minimumInteractiveComponentSize()
-                    .size(22.dp)
-                    .padding(2.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (pad.midiKeyboardMode) KoalaCyan else Color.Black.copy(alpha = 0.42f))
-                    .clickable { onPadPianoTap(padIndex) }
-                    .testTag("pad_piano_$padIndex"),
-                contentAlignment = Alignment.Center
-            ) {
-                MiniKeyboardGlyph(modifier = Modifier.size(width = 14.dp, height = 10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(bottomStart = 4.dp))
+                        .background(
+                            if (pad.midiKeyboardMode) KoalaCyan.copy(alpha = 0.85f)
+                            else Color.Black.copy(alpha = 0.55f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Pad $padIndex Gear Menu",
+                        tint = if (pad.midiKeyboardMode) Color.Black else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
             }
         }
     }
@@ -905,57 +906,37 @@ fun KoalaPadDropDialog(
     onDismiss: () -> Unit
 ) {
     val visuals = LocalPadForgeVisuals.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = visuals.bgPanel,
-        shape = RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(8.dp)),
-        title = {
-            Text(
-                text = "${padSymbolLabel(prompt.sourcePadIndex)} -> ${padSymbolLabel(prompt.targetPadIndex)}",
-                fontFamily = HelveticaFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = visuals.accentPrimary
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "$sourceName -> $targetName",
-                    fontFamily = HelveticaFontFamily,
-                    fontSize = 11.sp,
-                    color = RetroTextSecondary
-                )
-                KoalaDropOptionRow(
-                    icon = Icons.Default.SwapHoriz,
-                    label = "TROCAR (SWAP)",
-                    accent = KoalaCyan,
-                    testTag = "koala_drop_swap",
-                    onClick = onSwap
-                )
-                KoalaDropOptionRow(
-                    icon = Icons.Default.MergeType,
-                    label = "JUNTAR (MERGE)",
-                    accent = PastelMint,
-                    testTag = "koala_drop_merge",
-                    onClick = onMerge
-                )
-                KoalaDropOptionRow(
-                    icon = Icons.Default.ContentCopy,
-                    label = "COPIAR (COPY)",
-                    accent = KoalaCoral,
-                    testTag = "koala_drop_copy",
-                    onClick = onCopy
-                )
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CANCELAR", fontFamily = HelveticaFontFamily, color = RetroTextSecondary)
-            }
-        }
-    )
+    AnchoredMiniPopup(
+        title = "${padSymbolLabel(prompt.sourcePadIndex)} -> ${padSymbolLabel(prompt.targetPadIndex)}",
+        subtitle = "$sourceName -> $targetName",
+        accentColor = visuals.accentPrimary,
+        testTag = "koala_drop_popup",
+        minWidthDp = 192,
+        maxWidthDp = 236,
+        onDismiss = onDismiss
+    ) {
+        KoalaDropOptionRow(
+            icon = Icons.Default.SwapHoriz,
+            label = "TROCAR (SWAP)",
+            accent = KoalaCyan,
+            testTag = "koala_drop_swap",
+            onClick = onSwap
+        )
+        KoalaDropOptionRow(
+            icon = Icons.Default.MergeType,
+            label = "JUNTAR (MERGE)",
+            accent = PastelMint,
+            testTag = "koala_drop_merge",
+            onClick = onMerge
+        )
+        KoalaDropOptionRow(
+            icon = Icons.Default.ContentCopy,
+            label = "COPIAR (COPY)",
+            accent = KoalaCoral,
+            testTag = "koala_drop_copy",
+            onClick = onCopy
+        )
+    }
 }
 
 @Composable

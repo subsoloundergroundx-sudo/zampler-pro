@@ -3,48 +3,145 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.example.ui.theme.HelveticaFontFamily
+import kotlin.math.roundToInt
 
-private val GlassBackdropBrush = Brush.verticalGradient(
-    colors = listOf(
-        Color(0xEB151A24),
-        Color(0xEB0B0E14)
-    )
-)
+private val MattePopupBg = Color(0xF5161619)
+private val MattePopupBorder = Color(0xFF34343C)
+private val MatteRowBg = Color(0xFF212127)
 
-private val GlassRimBrush = Brush.linearGradient(
-    colors = listOf(
-        Color(0x66FFFFFF),
-        Color(0x4400E5FF),
-        Color(0x33FFFFFF)
-    )
-)
+/**
+ * Tracks the screen/window position of the last tapped trigger so every pop-up
+ * opens as a compact floating mini-window anchored right next to where it was invoked.
+ */
+object PopupAnchorRegistry {
+    private val keyBounds = HashMap<String, IntRect>()
+
+    var activeAnchor: IntRect? by mutableStateOf(null)
+        private set
+
+    fun recordTap(xWindowPx: Float, yWindowPx: Float) {
+        val x = xWindowPx.roundToInt()
+        val y = yWindowPx.roundToInt()
+        activeAnchor = IntRect(x - 12, y - 12, x + 12, y + 12)
+    }
+
+    fun registerBounds(key: String, bounds: IntRect) {
+        keyBounds[key] = bounds
+    }
+
+    fun activateKey(key: String) {
+        keyBounds[key]?.let { activeAnchor = it }
+    }
+
+    fun clearKey(key: String) {
+        keyBounds.remove(key)
+    }
+
+    fun resetForTest() {
+        keyBounds.clear()
+        activeAnchor = null
+    }
+}
+
+/**
+ * Records this composable's bounds in window coordinates so pop-ups opened from it
+ * know exactly where to anchor.
+ */
+fun Modifier.registerPopupAnchor(key: String): Modifier = this.onGloballyPositioned { coords ->
+    if (coords.isAttached) {
+        val r = coords.boundsInWindow()
+        PopupAnchorRegistry.registerBounds(
+            key,
+            IntRect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
+        )
+    }
+}
+
+/**
+ * Pure placement helper: positions a floating mini pop-up immediately beside [anchor]
+ * (prefers right edge, then left edge, then below/above) and clamps safely within [windowSize].
+ */
+fun computeAnchoredPopupOffset(
+    anchor: IntRect?,
+    popupSize: IntSize,
+    windowSize: IntSize,
+    gapPx: Int = 8,
+    marginPx: Int = 8
+): IntOffset {
+    val maxX = (windowSize.width - popupSize.width - marginPx).coerceAtLeast(marginPx)
+    val maxY = (windowSize.height - popupSize.height - marginPx).coerceAtLeast(marginPx)
+    if (anchor == null) {
+        val cx = ((windowSize.width - popupSize.width) / 2).coerceIn(marginPx, maxX)
+        val cy = ((windowSize.height - popupSize.height) / 3).coerceIn(marginPx, maxY)
+        return IntOffset(cx, cy)
+    }
+
+    val roomRight = windowSize.width - anchor.right - marginPx
+    val roomLeft = anchor.left - marginPx
+
+    val x = when {
+        roomRight >= popupSize.width + gapPx -> anchor.right + gapPx
+        roomLeft >= popupSize.width + gapPx -> anchor.left - popupSize.width - gapPx
+        else -> (anchor.center.x - popupSize.width / 2).coerceIn(marginPx, maxX)
+    }
+
+    val roomBelow = windowSize.height - anchor.bottom - marginPx
+    val y = when {
+        anchor.top + popupSize.height <= windowSize.height - marginPx -> anchor.top.coerceIn(marginPx, maxY)
+        roomBelow >= popupSize.height + gapPx -> anchor.bottom + gapPx
+        else -> (anchor.bottom - popupSize.height).coerceIn(marginPx, maxY)
+    }
+
+    return IntOffset(x.coerceIn(marginPx, maxX), y.coerceIn(marginPx, maxY))
+}
 
 @Composable
 fun GlassPopupSurface(
@@ -54,18 +151,164 @@ fun GlassPopupSurface(
 ) {
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(GlassBackdropBrush)
-            .border(1.dp, GlassRimBrush, RoundedCornerShape(10.dp))
-            .border(0.5.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
-        color = Color.Transparent,
-        shadowElevation = 14.dp
+            .clip(RoundedCornerShape(8.dp))
+            .background(MattePopupBg)
+            .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(8.dp)),
+        color = MattePopupBg,
+        shadowElevation = 10.dp
     ) {
         Column(
-            modifier = Modifier.padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             content = content
         )
+    }
+}
+
+/**
+ * Compact, minimized, non-blocking floating pop-up anchored right beside the tapped element.
+ * Supports collapsing to a tiny pill header (`–` / `▾`), dragging, and tapping outside to dismiss.
+ */
+@Composable
+fun AnchoredMiniPopup(
+    title: String,
+    subtitle: String? = null,
+    accentColor: Color = Color(0xFF00E5FF),
+    testTag: String,
+    anchorRect: IntRect? = PopupAnchorRegistry.activeAnchor,
+    minWidthDp: Int = 184,
+    maxWidthDp: Int = 236,
+    initialMinimized: Boolean = false,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { 6.dp.roundToPx() }
+    val marginPx = with(density) { 8.dp.roundToPx() }
+    var isMinimized by remember(testTag, initialMinimized) { mutableStateOf(initialMinimized) }
+    var dragOffsetX by remember(testTag) { mutableStateOf(0f) }
+    var dragOffsetY by remember(testTag) { mutableStateOf(0f) }
+
+    val capturedAnchor = remember(testTag, anchorRect) { anchorRect ?: PopupAnchorRegistry.activeAnchor }
+
+    val positionProvider = remember(capturedAnchor, dragOffsetX, dragOffsetY, gapPx, marginPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val base = computeAnchoredPopupOffset(
+                    anchor = capturedAnchor,
+                    popupSize = popupContentSize,
+                    windowSize = windowSize,
+                    gapPx = gapPx,
+                    marginPx = marginPx
+                )
+                val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                val maxY = (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx)
+                return IntOffset(
+                    (base.x + dragOffsetX.roundToInt()).coerceIn(marginPx, maxX),
+                    (base.y + dragOffsetY.roundToInt()).coerceIn(marginPx, maxY)
+                )
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(
+            focusable = true,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            clippingEnabled = true
+        )
+    ) {
+        GlassPopupSurface(
+            modifier = Modifier
+                .widthIn(min = minWidthDp.dp, max = maxWidthDp.dp)
+                .testTag(testTag),
+            accentColor = accentColor
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            dragOffsetX += dragAmount.x
+                            dragOffsetY += dragAmount.y
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = title,
+                        fontFamily = HelveticaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!isMinimized && !subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            fontFamily = HelveticaFontFamily,
+                            fontSize = 8.sp,
+                            color = Color(0xFF9CA3AF),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { isMinimized = !isMinimized }
+                            .testTag("${testTag}_minimize_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isMinimized) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                            contentDescription = if (isMinimized) "Expand popup" else "Minimize popup",
+                            tint = Color(0xFFD1D5DB),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onDismiss)
+                            .testTag("${testTag}_close_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close popup",
+                            tint = Color(0xFFD1D5DB),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+            if (!isMinimized) {
+                content()
+            }
+        }
     }
 }
 
@@ -78,42 +321,16 @@ fun DarkGlassPopupDialog(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        GlassPopupSurface(
-            modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .widthIn(max = 420.dp)
-                .testTag(testTag),
-            accentColor = accentColor
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = accentColor
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        fontFamily = HelveticaFontFamily,
-                        fontSize = 10.sp,
-                        color = Color(0xFFA7B3C6)
-                    )
-                }
-            }
-            content()
-        }
-    }
+    AnchoredMiniPopup(
+        title = title,
+        subtitle = subtitle,
+        accentColor = accentColor,
+        testTag = testTag,
+        minWidthDp = 188,
+        maxWidthDp = 236,
+        onDismiss = onDismiss,
+        content = content
+    )
 }
 
 @Composable
@@ -128,22 +345,24 @@ fun DarkGlassActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .sizeIn(minHeight = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0x66222938))
-            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(5.dp))
+            .background(MatteRowBg)
+            .border(1.dp, MattePopupBorder, RoundedCornerShape(5.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 10.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
         Text(
             text = label,
             fontFamily = HelveticaFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
-            color = Color(0xFFF3F6FB)
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.sp,
+            color = Color(0xFFF3F4F6),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
