@@ -5827,7 +5827,7 @@ fun PadSamplerApp(
                 } else {
                     val (hwRate, hwBurst) = routeMonitor.queryHardwareConfig()
                     NativeEngine.setAudioDefaults(hwRate, hwBurst)
-                    isEngineRunning = NativeEngine.start()
+                    coroutineScope.launch { isEngineRunning = withContext(Dispatchers.IO) { NativeEngine.start() } }
                 }
             },
             onDismiss = { showSettingsDialog = false }
