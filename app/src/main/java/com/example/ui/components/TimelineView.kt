@@ -114,7 +114,7 @@ fun TimelineView(
     activePatternIndex: Int = 0,
     projectBpm: Float,
     isPlaying: Boolean,
-    playheadBeat: Float,
+    playheadBeat: () -> Float,
     loopEnabled: Boolean = false,
     onTogglePlay: () -> Unit,
     onStopAll: () -> Unit = { NativeEngine.stopAll() },
@@ -365,7 +365,7 @@ fun TimelineView(
                     .registerPopupAnchor("timeline_gear_menu_btn")
                     .clickable {
                         PopupAnchorRegistry.activateKey("timeline_gear_menu_btn")
-                        val beat = snapBeat(playheadBeat, snapMode, pxPerBeatDp)
+                        val beat = snapBeat(playheadBeat(), snapMode, pxPerBeatDp)
                         insertPrompt = beat to 0
                     }
                     .testTag("timeline_gear_menu_btn"),
@@ -415,7 +415,7 @@ fun TimelineView(
                     .background(v.bgSurface)
                     .border(1.dp, v.accentRecord, RoundedCornerShape(v.cornerRadiusDp))
                     .clickable {
-                        val splitBeat = playheadBeat.coerceAtLeast(0f)
+                        val splitBeat = playheadBeat().coerceAtLeast(0f)
                         tracks.filter { it.isLoaded }.forEach { tr ->
                             val endBeat = tr.startBeat + effectiveAudioClipBeats(tr, projectBpm)
                             if (splitBeat > tr.startBeat + 0.15f && splitBeat < endBeat - 0.15f) {
@@ -726,7 +726,7 @@ fun TimelineView(
                             },
                             onClick = {
                                 showAddPatMenu = false
-                                val nextStart = snapBeat(playheadBeat, snapMode)
+                                val nextStart = snapBeat(playheadBeat(), snapMode)
                                 val newClip = TimelinePatternClip(
                                     clipId = UUID.randomUUID().toString(),
                                     laneIndex = 0,
@@ -760,7 +760,7 @@ fun TimelineView(
                     Text("AUTO", fontFamily = v.bodyFont, color = v.accentSecondary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 DropdownMenu(expanded = showAddAutoMenu, onDismissRequest = { showAddAutoMenu = false }) {
-                    val startB = snapBeat(playheadBeat, snapMode)
+                    val startB = snapBeat(playheadBeat(), snapMode)
                     listOf(
                         Triple("MASTER VOLUME", NativeEngine.PARAM_MASTER_GAIN, 0f to 1.5f),
                         Triple("FILTER CUTOFF", NativeEngine.PARAM_FILTER_CUTOFF, 0f to 1f),
@@ -1053,7 +1053,7 @@ fun TimelineView(
                                 strokeWidth = if (isBar) 2f else 1f
                             )
                         }
-                        val phX = playheadBeat * beatWidthPx
+                        val phX = playheadBeat() * beatWidthPx
                         drawLine(v.accentRecord, Offset(phX, 0f), Offset(phX, size.height), strokeWidth = 3f)
                     }
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -1764,7 +1764,7 @@ fun TimelineView(
 
                         // Live Playhead Vertical Line
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val phX = playheadBeat * beatWidthPx
+                            val phX = playheadBeat() * beatWidthPx
                             drawLine(v.accentRecord, Offset(phX, 0f), Offset(phX, size.height), strokeWidth = 2.5f)
                         }
                     }
@@ -2635,7 +2635,7 @@ private fun TimelineLiveRecordingOverlay(
     beatWidthPx: Float,
     laneHeightDp: Dp,
     numLanes: Int,
-    playheadBeat: Float,
+    playheadBeat: () -> Float,
     liveRecStartBeat: Float,
     liveRecordedNotes: List<CapturedPadEvent>,
     liveRecordedAutomations: List<CapturedAutomationEvent>
@@ -2652,7 +2652,7 @@ private fun TimelineLiveRecordingOverlay(
             .zIndex(5f)
     ) {
         val startX = liveRecStartBeat.coerceAtLeast(0f) * beatWidthPx
-        val curX = (max(playheadBeat, liveRecStartBeat + 0.25f) * beatWidthPx).coerceAtLeast(startX + 12f)
+        val curX = (max(playheadBeat(), liveRecStartBeat + 0.25f) * beatWidthPx).coerceAtLeast(startX + 12f)
         val spanW = (curX - startX).coerceAtLeast(12f)
 
         drawRect(

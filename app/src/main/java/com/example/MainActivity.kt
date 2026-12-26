@@ -2770,7 +2770,7 @@ fun PadSamplerApp(
                         activeVoices = activeVoiceCount,
                         latencyMs = latencyMs,
                         xrunCount = xrunCount,
-                        peakLevel = peakLevel,
+                        peakLevel = { peakLevel },
                         routeInfo = audioRouteInfo,
                         layoutEditMode = layoutEditMode,
                         topBarOrder = modularLayoutState.topBarOrder,
@@ -3262,7 +3262,7 @@ fun PadSamplerApp(
                                     isPlaying = seqIsPlaying,
                                     isRecording = seqIsRecording,
                                     metronomeEnabled = seqMetronome,
-                                    playheadStepFloat = seqPlayheadFloat,
+                                    playheadStepFloat = { seqPlayheadFloat },
                                     canUndo = seqUndoStack.isNotEmpty(),
                                     isCompactHeight = isCompactHeight,
                                     onSelectPattern = { slotIdx -> selectPatternSlot(slotIdx) },
@@ -3324,7 +3324,7 @@ fun PadSamplerApp(
                                     onPatternDragMove = handlePatternDragMove,
                                     onPatternDragEnd = handlePatternDragEnd,
                                     patternAutoClips = timelineAutomationClips,
-                                    playheadBeat = if (playbackSongMode) timelinePlayheadBeat else (seqPlayheadFloat * 0.25f),
+                                    playheadBeat = { if (playbackSongMode) timelinePlayheadBeat else (seqPlayheadFloat * 0.25f) },
                                     patternInputMode = patternInputMode,
                                     onSetPatternInputMode = { patternInputMode = it },
                                     onUpdateAutoClip = { updated ->
@@ -3574,7 +3574,7 @@ fun PadSamplerApp(
                                 activePatternIndex = activePatternIndex,
                                 projectBpm = projectBpm,
                                 isPlaying = seqIsPlaying,
-                                playheadBeat = timelinePlayheadBeat,
+                                playheadBeat = { timelinePlayheadBeat },
                                 loopEnabled = timelineLoopEnabled,
                                 onTogglePlay = {
                                     val next = !seqIsPlaying
@@ -4043,7 +4043,7 @@ fun PadSamplerApp(
                                     activeVoices = activeVoiceCount,
                                     latencyMs = latencyMs,
                                     xrunCount = xrunCount,
-                                    peakLevel = peakLevel,
+                                    peakLevel = { peakLevel },
                                     routeInfo = audioRouteInfo,
                                     layoutEditMode = layoutEditMode,
                                     topBarOrder = modularLayoutState.topBarOrder,
@@ -4148,7 +4148,7 @@ fun PadSamplerApp(
                                 activePatternIndex = activePatternIndex,
                                 projectBpm = projectBpm,
                                 isPlaying = seqIsPlaying,
-                                playheadBeat = timelinePlayheadBeat,
+                                playheadBeat = { timelinePlayheadBeat },
                                 loopEnabled = timelineLoopEnabled,
                                 onTogglePlay = {
                                     val next = !seqIsPlaying
@@ -4542,7 +4542,7 @@ fun PadSamplerApp(
                                 activeVoices = activeVoiceCount,
                                 latencyMs = latencyMs,
                                 xrunCount = xrunCount,
-                                peakLevel = peakLevel,
+                                peakLevel = { peakLevel },
                                 routeInfo = audioRouteInfo,
                                 layoutEditMode = layoutEditMode,
                                 topBarOrder = modularLayoutState.topBarOrder,
@@ -4665,7 +4665,7 @@ fun PadSamplerApp(
                                         isPlaying = seqIsPlaying,
                                         isRecording = seqIsRecording,
                                         metronomeEnabled = seqMetronome,
-                                        playheadStepFloat = seqPlayheadFloat,
+                                        playheadStepFloat = { seqPlayheadFloat },
                                         canUndo = seqUndoStack.isNotEmpty(),
                                         isCompactHeight = true,
                                         onSelectPattern = { slotIdx -> selectPatternSlot(slotIdx) },
@@ -4727,7 +4727,7 @@ fun PadSamplerApp(
                                         onPatternDragMove = handlePatternDragMove,
                                         onPatternDragEnd = handlePatternDragEnd,
                                         patternAutoClips = timelineAutomationClips,
-                                        playheadBeat = if (playbackSongMode) timelinePlayheadBeat else (seqPlayheadFloat * 0.25f),
+                                        playheadBeat = { if (playbackSongMode) timelinePlayheadBeat else (seqPlayheadFloat * 0.25f) },
                                         patternInputMode = patternInputMode,
                                         onSetPatternInputMode = { patternInputMode = it },
                                         onUpdateAutoClip = { updated ->
@@ -4970,7 +4970,7 @@ fun PadSamplerApp(
                         activeVoices = activeVoiceCount,
                         latencyMs = latencyMs,
                         xrunCount = xrunCount,
-                        peakLevel = peakLevel,
+                        peakLevel = { peakLevel },
                         routeInfo = audioRouteInfo,
                         layoutEditMode = layoutEditMode,
                         isFloating = true,
@@ -5557,7 +5557,7 @@ fun PadSamplerApp(
             pads = pads,
             isPlaying = seqIsPlaying,
             isRecording = seqIsRecording,
-            playheadStepFloat = seqPlayheadFloat,
+            playheadStepFloat = { seqPlayheadFloat },
             canUndo = seqUndoStack.isNotEmpty(),
             canRedo = seqRedoStack.isNotEmpty(),
             onTogglePlay = {
@@ -6515,7 +6515,7 @@ private fun TopBar(
     activeVoices: Int,
     latencyMs: Float,
     xrunCount: Int,
-    peakLevel: Float,
+    peakLevel: () -> Float,
     routeInfo: AudioRouteInfo,
     layoutEditMode: Boolean = false,
     isFloating: Boolean = false,
@@ -6902,12 +6902,12 @@ private fun TopBar(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .graphicsLayer {
-                                                    scaleX = peakLevel.coerceIn(0f, 1f)
+                                                    scaleX = peakLevel().coerceIn(0f, 1f)
                                                     transformOrigin = TransformOrigin(0f, 0.5f)
                                                 }
                                                 .background(
-                                                    if (peakLevel > 0.92f) visuals.accentRecord
-                                                    else if (peakLevel > 0.70f) visuals.statusWarning
+                                                    if (peakLevel() > 0.92f) visuals.accentRecord
+                                                    else if (peakLevel() > 0.70f) visuals.statusWarning
                                                     else visuals.statusPositive
                                                 )
                                         )

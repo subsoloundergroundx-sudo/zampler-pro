@@ -190,7 +190,7 @@ fun AutoClipDestinationDialog(
 fun EmbeddedAutoClipEditor(
     clip: TimelineAutomationClip,
     bpm: Float,
-    playheadBeat: Float = -1f,
+    playheadBeat: () -> Float = { -1f },
     activePatternIndex: Int = 0,
     onUpdateClip: (TimelineAutomationClip) -> Unit,
     onDeleteClip: (() -> Unit)? = null,
@@ -496,8 +496,8 @@ fun EmbeddedAutoClipEditor(
                 }
 
                 // Live playhead cursor synced to BPM
-                if (playheadBeat >= 0f) {
-                    val normPh = ((playheadBeat % lenBeats) + lenBeats) % lenBeats / lenBeats
+                if (playheadBeat() >= 0f) {
+                    val normPh = ((playheadBeat() % lenBeats) + lenBeats) % lenBeats / lenBeats
                     val phX = normPh * w
                     drawLine(
                         color = v.textPrimary.copy(alpha = 0.85f),

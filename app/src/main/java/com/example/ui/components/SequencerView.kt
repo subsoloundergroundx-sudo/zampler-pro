@@ -102,7 +102,7 @@ fun SequencerView(
     isPlaying: Boolean,
     isRecording: Boolean,
     metronomeEnabled: Boolean,
-    playheadStepFloat: Float,
+    playheadStepFloat: () -> Float,
     canUndo: Boolean,
     isCompactHeight: Boolean = false,
     onSelectPattern: (Int) -> Unit,
@@ -133,7 +133,7 @@ fun SequencerView(
     onPatternDragMove: ((Int, Offset) -> Unit)? = null,
     onPatternDragEnd: ((Int) -> Unit)? = null,
     patternAutoClips: List<TimelineAutomationClip> = emptyList(),
-    playheadBeat: Float = -1f,
+    playheadBeat: () -> Float = { -1f },
     patternInputMode: Int = 0, // 0 = PAD (Piano Pad), 1 = ROLL (Piano Roll)
     onSetPatternInputMode: ((Int) -> Unit)? = null,
     onUpdateAutoClip: ((TimelineAutomationClip) -> Unit)? = null,
@@ -539,7 +539,7 @@ fun SequencerView(
             EmbeddedAutoClipEditor(
                 clip = selectedAutoClip,
                 bpm = bpm,
-                playheadBeat = if (isPlaying) playheadBeat else -1f,
+                playheadBeat = { if (isPlaying) playheadBeat() else -1f },
                 activePatternIndex = activePatternIndex,
                 onUpdateClip = onUpdateAutoClip,
                 onDeleteClip = if (onDeleteAutoClip != null) {
@@ -1081,7 +1081,7 @@ private fun PatternBlockTile(
     isActive: Boolean,
     hasNotes: Boolean,
     isPlaying: Boolean,
-    playheadStepFloat: Float,
+    playheadStepFloat: () -> Float,
     isCompactHeight: Boolean,
     isDropTargetAvailable: Boolean = false,
     isDropHovered: Boolean = false,
@@ -1214,7 +1214,7 @@ private fun PatternBlockTile(
                 }
 
                 if (isPlaying) {
-                    val phX = (playheadStepFloat / lenStepsF).coerceIn(0f, 1f) * size.width
+                    val phX = (playheadStepFloat() / lenStepsF).coerceIn(0f, 1f) * size.width
                     drawLine(
                         color = if (isActive) visuals.onAccentPrimary else visuals.accentPrimary,
                         start = Offset(phX, 0f),

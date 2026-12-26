@@ -165,7 +165,7 @@ fun PianoRollDialog(
     pads: Map<Int, PadUiModel>,
     isPlaying: Boolean,
     isRecording: Boolean,
-    playheadStepFloat: Float,
+    playheadStepFloat: () -> Float,
     canUndo: Boolean,
     canRedo: Boolean,
     onTogglePlay: () -> Unit,
@@ -1148,7 +1148,7 @@ fun PianoRollDialog(
                     )
 
                     if (isPlaying) {
-                        val phX = (playheadStepFloat / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
+                        val phX = (playheadStepFloat() / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
                         drawLine(
                             color = visuals.accentPrimary,
                             start = Offset(phX, 0f),
@@ -1258,7 +1258,7 @@ fun PianoRollDialog(
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     val stepPx = size.width / lengthSteps.toFloat()
                                     if (isPlaying) {
-                                        val progW = (playheadStepFloat / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
+                                        val progW = (playheadStepFloat() / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
                                         drawRect(
                                             color = visuals.accentPrimary.copy(alpha = 0.45f),
                                             topLeft = Offset.Zero,
@@ -2022,7 +2022,7 @@ fun PianoRollDialog(
 
                                 // 4. Playhead vertical cursor
                                 if (isPlaying) {
-                                    val phX = playheadStepFloat * stepWidthPx
+                                    val phX = playheadStepFloat() * stepWidthPx
                                     drawLine(
                                         color = if (isLogicTheme) Color.White else prAccent,
                                         start = Offset(phX, 0f),
