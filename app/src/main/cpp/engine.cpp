@@ -152,6 +152,10 @@ AudioEngine::AudioEngine() {
         ottPool_[i].init();
         ottPoolUsed_[i] = false;
     }
+    for (size_t i = 0; i < MAX_CHAN_EXCITER_POOL; ++i) {
+        exciterPool_[i].init();
+        exciterPoolUsed_[i] = false;
+    }
     for (size_t i = 0; i < MAX_CHAN_VULF_POOL; ++i) {
         vulfPool_[i].init();
         vulfPoolUsed_[i] = false;
@@ -711,6 +715,8 @@ void AudioEngine::drainRetiredPoolQueue() noexcept {
             proEqPoolUsed_[item.poolIndex] = false;
         } else if (type == MixerPluginType::OTT && static_cast<size_t>(item.poolIndex) < MAX_CHAN_OTT_POOL) {
             ottPoolUsed_[item.poolIndex] = false;
+        } else if (type == MixerPluginType::EXCITER && static_cast<size_t>(item.poolIndex) < MAX_CHAN_EXCITER_POOL) {
+            exciterPoolUsed_[item.poolIndex] = false;
         } else if (type == MixerPluginType::VULF_COMP && static_cast<size_t>(item.poolIndex) < MAX_CHAN_VULF_POOL) {
             vulfPoolUsed_[item.poolIndex] = false;
         } else if (type == MixerPluginType::GHZ_TAPE && static_cast<size_t>(item.poolIndex) < MAX_CHAN_TAPE_POOL) {
@@ -835,6 +841,16 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
                 if (!ottPoolUsed_[i]) {
                     ottPoolUsed_[i] = true;
                     ottPool_[i].init();
+                    allocatedPoolIdx = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+            if (allocatedPoolIdx < 0) return false;
+        } else if (typeEnum == MixerPluginType::EXCITER) {
+            for (size_t i = 0; i < MAX_CHAN_EXCITER_POOL; ++i) {
+                if (!exciterPoolUsed_[i]) {
+                    exciterPoolUsed_[i] = true;
+                    exciterPool_[i].init();
                     allocatedPoolIdx = static_cast<int16_t>(i);
                     break;
                 }
@@ -1062,6 +1078,7 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             else if (typeEnum == MixerPluginType::SIDECHAIN) sidechainPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::PRO_EQ_4V) proEqPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::OTT) ottPoolUsed_[allocatedPoolIdx] = false;
+            else if (typeEnum == MixerPluginType::EXCITER) exciterPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::VULF_COMP) vulfPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::GHZ_TAPE) tapePoolUsed_[allocatedPoolIdx] = false;
         }
@@ -5189,6 +5206,13 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
                 slot.meterValues[2].store(clampFloat(proEqPool_[pidx].liveTotalSupDb.load(std::memory_order_relaxed) / 12.0f, 0.0f, 1.0f), std::memory_order_relaxed);
                 slot.meterValues[3].store(clampFloat(-proEqPool_[pidx].liveResCutDb[1].load(std::memory_order_relaxed) / 12.0f, 0.0f, 1.0f), std::memory_order_relaxed);
                 slot.meterValues[4].store(clampFloat(-proEqPool_[pidx].liveResCutDb[4].load(std::memory_order_relaxed) / 12.0f, 0.0f, 1.0f), std::memory_order_relaxed);
+            }
+            break;
+        }
+        case MixerPluginType::EXCITER: {
+            const int16_t pidx = slot.poolIndex;
+            if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_EXCITER_POOL) {
+                exciterPool_[pidx].processBlock(buf, frames, slot.params, sr);
             }
             break;
         }

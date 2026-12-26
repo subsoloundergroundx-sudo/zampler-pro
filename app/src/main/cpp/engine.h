@@ -1748,6 +1748,8 @@ private:
     bool proEqPoolUsed_[MAX_CHAN_PROEQ_POOL]{false};
     OttPoolItem ottPool_[MAX_CHAN_OTT_POOL];
     bool ottPoolUsed_[MAX_CHAN_OTT_POOL]{false};
+    ExciterPoolItem exciterPool_[MAX_CHAN_EXCITER_POOL];
+    bool exciterPoolUsed_[MAX_CHAN_EXCITER_POOL]{false};
     VulfCompPoolItem vulfPool_[MAX_CHAN_VULF_POOL];
     bool vulfPoolUsed_[MAX_CHAN_VULF_POOL]{false};
     GhzTapePoolItem tapePool_[MAX_CHAN_TAPE_POOL];
