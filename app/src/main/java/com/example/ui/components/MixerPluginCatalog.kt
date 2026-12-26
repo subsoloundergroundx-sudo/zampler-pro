@@ -261,6 +261,27 @@ enum class MixerPluginId(
             MixerPluginParamSpec("H BIAS", 0.50f) { "%.0f%%".format(it * 100f) }
         )
     ),
+    EXCITER(
+        id = 21,
+        title = "Exciter 3-Band M/S",
+        shortName = "EXC",
+        accentColor = Color(0xFFFFB020),
+        category = "DYNAMICS",
+        params = listOf(
+            MixerPluginParamSpec("L M.DRV", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("L M.MIX", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("L S.DRV", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("L S.MIX", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M M.DRV", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M M.MIX", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M S.DRV", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M S.MIX", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H M.DRV", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H M.MIX", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H S.DRV", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H S.MIX", 0.00f) { "%.0f%%".format(it * 100f) }
+        )
+    ),
     VULF_COMP(
         id = 15,
         title = "Vulf Compressor",

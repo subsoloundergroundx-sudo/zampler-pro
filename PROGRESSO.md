@@ -48,10 +48,10 @@ Feito:
 - [x] Testes no container: soma plana, ganho 0,994 em sinal baixo, sem NaN, 3º harmônico presente em sinal alto
 
 Falta, nesta ordem (um commit por etapa, cada uma compilada antes da seguinte):
-- [ ] `dsp_modules.h`: novo enum e struct de pool
+- [x] `dsp_modules.h`: novo enum e struct de pool (3b48c10)
 - [ ] `engine.cpp/engine.h`: alocação, processamento no switch (~linha 5195), meters
 - [ ] `jni_bridge.cpp`: getters/setters de parâmetros e meters
-- [ ] `MixerPluginCatalog.kt`: entrada com `MixerPluginParamSpec`
+- [x] `MixerPluginCatalog.kt`: entrada EXCITER (id 21), 12 params, usa popup gen�rico por enquanto
 - [ ] Roteamento no `MixerPluginPopup` e popup novo
 - [ ] Ganho de compensação de saída (drive alto derruba o nível)
 - [ ] Detecção automática de bandas (hoje crossovers fixos 200 Hz / 2 kHz)
