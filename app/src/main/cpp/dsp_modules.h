@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include "exciter_ms3.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +25,7 @@ constexpr size_t MAX_CHAN_PROEQ_POOL = 16;
 constexpr size_t MAX_CHAN_OTT_POOL = 16;
 constexpr size_t MAX_CHAN_VULF_POOL = 16;
 constexpr size_t MAX_CHAN_TAPE_POOL = 16;
+constexpr size_t MAX_CHAN_EXCITER_POOL = 16;
 constexpr int32_t GHZ_WOBBLE_SAMPLES = 1024;
 constexpr size_t MAX_MIXER_SLOT_PARAMS = 24;
 
@@ -48,7 +50,8 @@ enum class MixerPluginType : uint8_t {
     GHZ_TUPE = 17,
     PUNCHER = 18,
     TRANSIENT_STEREO = 19,
-    KARBURATOR = 20
+    KARBURATOR = 20,
+    EXCITER = 21
 };
 
 inline float clampFloat(float v, float lo, float hi) noexcept {
@@ -58,6 +61,55 @@ inline float clampFloat(float v, float lo, float hi) noexcept {
 inline float sanitizeFloat(float v) noexcept {
     return (std::abs(v) < 1e-18f) ? 0.0f : v;
 }
+
+// =============================================================================
+// EXCITER: 3-band mid/side saturator (see exciter_ms3.h).
+// Param layout (normalized 0..1, from the mixer slot):
+//   band b (0..2): base = b*4
+//     +0 MID_DRIVE  (maps to 1..10)
+//     +1 MID_MIX    (0..1)
+//     +2 SIDE_DRIVE (maps to 1..10)
+//     +3 SIDE_MIX   (0..1)
+// Crossovers are fixed at 200 Hz / 2 kHz until auto band detection lands.
+// =============================================================================
+struct ExciterPoolItem {
+    zampler::Exciter3BandMS dsp;
+    float cachedSr{0.0f};
+
+    void init() noexcept {
+        dsp.reset();
+        cachedSr = 0.0f;
+    }
+
+    inline void processBlock(float* buf,
+                             int32_t frames,
+                             const std::atomic<float>* params,
+                             float sr) noexcept {
+        if (cachedSr != sr) {
+            dsp.prepare(sr);
+            cachedSr = sr;
+        }
+        for (int b = 0; b < zampler::Exciter3BandMS::kBands; ++b) {
+            const int base = b * 4;
+            zampler::Exciter3BandMS::BandParams p;
+            const float md = clampFloat(params[base + 0].load(std::memory_order_relaxed), 0.0f, 1.0f);
+            const float mm = clampFloat(params[base + 1].load(std::memory_order_relaxed), 0.0f, 1.0f);
+            const float sd = clampFloat(params[base + 2].load(std::memory_order_relaxed), 0.0f, 1.0f);
+            const float sm = clampFloat(params[base + 3].load(std::memory_order_relaxed), 0.0f, 1.0f);
+            p.midDrive = 1.0f + 9.0f * md;
+            p.midMix = mm;
+            p.sideDrive = 1.0f + 9.0f * sd;
+            p.sideMix = sm;
+            dsp.setBand(b, p);
+        }
+        // Assumes interleaved stereo: buf[2*i] = L, buf[2*i+1] = R.
+        for (int32_t i = 0; i < frames; ++i) {
+            float& l = buf[2 * i];
+            float& r = buf[2 * i + 1];
+            dsp.processFrame(l, r);
+        }
+    }
+};
 
 // =============================================================================
 // High-Precision Resampling Kernels (Linear, 6-Point Hermite, 64-pt & 512-pt Sinc)
