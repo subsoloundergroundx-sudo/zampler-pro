@@ -2503,10 +2503,11 @@ fun PadSamplerApp(
                 if (seqMetronome != snap.metro) seqMetronome = snap.metro
 
                 if (snap.playing) {
-                    if (snap.stepFloat >= 0f && abs(seqPlayheadFloat - snap.stepFloat) > 0.002f) {
+                    // Deadband ~1/25 step: sub-step jitter no longer invalidates the root composable every tick.
+                    if (snap.stepFloat >= 0f && abs(seqPlayheadFloat - snap.stepFloat) > 0.04f) {
                         seqPlayheadFloat = snap.stepFloat
                     }
-                    if (needTimelineBeat && abs(timelinePlayheadBeat - snap.beat) > 0.002f) {
+                    if (needTimelineBeat && abs(timelinePlayheadBeat - snap.beat) > 0.02f) {
                         timelinePlayheadBeat = snap.beat
                     }
                     if (snap.autos != null) {
