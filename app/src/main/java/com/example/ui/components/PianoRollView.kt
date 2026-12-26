@@ -10,6 +10,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -245,6 +248,8 @@ fun PianoRollDialog(
     var zoomX by remember { mutableFloatStateOf(1.0f) }
     var zoomY by remember { mutableFloatStateOf(1.0f) }
     var gridViewportPx by remember { mutableStateOf(IntSize.Zero) }
+    val zoomHolder = remember { PinchZoomHolder() }
+    val zoomScope = rememberCoroutineScope()
 
     // Dual Mode: false = 16-Pad Pattern Sequencer (A1..A16); true = Melodic Piano Roll with Scales
     var isMelodicMode by remember { mutableStateOf(false) }
@@ -1555,8 +1560,8 @@ fun PianoRollDialog(
                                                         val zoom = evt.calculateZoom()
                                                         if (zoom != 1f && zoom.isFinite()) {
                                                             val centroid = evt.calculateCentroid(useCurrent = true)
-                                                            val oldZx = zoomX
-                                                            val oldZy = zoomY
+                                                            zoomHolder.begin(zoomX, zoomY); val oldZx = zoomHolder.zx
+                                                            val oldZy = zoomHolder.zy
                                                             val nextZx = (oldZx * zoom).coerceIn(0.45f, 3.0f)
                                                             val nextZy = (oldZy * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
                                                             if (centroid != Offset.Unspecified) {
@@ -1574,18 +1579,18 @@ fun PianoRollDialog(
                                                                     newZoom = nextZy,
                                                                     maxScrollPx = verticalScroll.maxValue
                                                                 )
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
+                                                                zoomHolder.zx = nextZx
+                                                                zoomHolder.zy = nextZy
                                                                 val dx = (nextScrollX - horizontalScroll.value).toFloat()
                                                                 val dy = (nextScrollY - verticalScroll.value).toFloat()
                                                                 if (dx != 0f) horizontalScroll.dispatchRawDelta(dx)
                                                                 if (dy != 0f) verticalScroll.dispatchRawDelta(dy)
                                                             } else {
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
+                                                                zoomHolder.zx = nextZx
+                                                                zoomHolder.zy = nextZy
                                                             }
                                                         }
-                                                        evt.changes.forEach { if (it.pressed) it.consume() }
+                                                        zoomHolder.schedule(zoomScope) { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }; evt.changes.forEach { if (it.pressed) it.consume() }
                                                         continue
                                                     }
                                                     if (isPinching) {
@@ -1634,7 +1639,7 @@ fun PianoRollDialog(
                                                 }
 
                                                 if (isPinching) {
-                                                    // Done zooming
+                                                    zoomHolder.finish { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }
                                                 } else if (isResizingNote) {
                                                     val finalDeltaSteps = (lastPos.x - startPos.x) / swPx
                                                     val finalDur = computeResizedNoteDurationTicks(
@@ -1720,8 +1725,8 @@ fun PianoRollDialog(
                                                         val zoom = evt.calculateZoom()
                                                         if (zoom != 1f && zoom.isFinite()) {
                                                             val centroid = evt.calculateCentroid(useCurrent = true)
-                                                            val oldZx = zoomX
-                                                            val oldZy = zoomY
+                                                            zoomHolder.begin(zoomX, zoomY); val oldZx = zoomHolder.zx
+                                                            val oldZy = zoomHolder.zy
                                                             val nextZx = (oldZx * zoom).coerceIn(0.45f, 3.0f)
                                                             val nextZy = (oldZy * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
                                                             if (centroid != Offset.Unspecified) {
@@ -1739,18 +1744,18 @@ fun PianoRollDialog(
                                                                     newZoom = nextZy,
                                                                     maxScrollPx = verticalScroll.maxValue
                                                                 )
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
+                                                                zoomHolder.zx = nextZx
+                                                                zoomHolder.zy = nextZy
                                                                 val dx = (nextScrollX - horizontalScroll.value).toFloat()
                                                                 val dy = (nextScrollY - verticalScroll.value).toFloat()
                                                                 if (dx != 0f) horizontalScroll.dispatchRawDelta(dx)
                                                                 if (dy != 0f) verticalScroll.dispatchRawDelta(dy)
                                                             } else {
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
+                                                                zoomHolder.zx = nextZx
+                                                                zoomHolder.zy = nextZy
                                                             }
                                                         }
-                                                        evt.changes.forEach { if (it.pressed) it.consume() }
+                                                        zoomHolder.schedule(zoomScope) { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }; evt.changes.forEach { if (it.pressed) it.consume() }
                                                         continue
                                                     }
                                                     if (isPinching) {
@@ -1787,7 +1792,7 @@ fun PianoRollDialog(
                                                 }
 
                                                 if (isPinching) {
-                                                    // Done zooming
+                                                    zoomHolder.finish { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }
                                                 } else if (isMarquee) {
                                                     val mStart = marqueeStart ?: startPos
                                                     val mEnd = marqueeEnd ?: lastPos
@@ -3104,3 +3109,30 @@ internal fun computeFocalZoomScroll(
     return targetScroll.coerceIn(0, maxScrollPx.coerceAtLeast(0))
 }
 
+
+class PinchZoomHolder {
+    var active = false
+    var zx = 1f
+    var zy = 1f
+    var commitScheduled = false
+
+    fun begin(cx: Float, cy: Float) {
+        if (!active) { active = true; zx = cx; zy = cy }
+    }
+
+    fun schedule(scope: kotlinx.coroutines.CoroutineScope, commit: () -> Unit) {
+        if (commitScheduled) return
+        commitScheduled = true
+        scope.launch {
+            withFrameNanos {
+                commitScheduled = false
+                commit()
+            }
+        }
+    }
+
+    fun finish(commit: () -> Unit) {
+        active = false
+        commit()
+    }
+}
