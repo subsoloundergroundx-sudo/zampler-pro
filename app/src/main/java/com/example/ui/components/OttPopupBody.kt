@@ -143,7 +143,7 @@ fun OttPopupBody(
     @Suppress("UNUSED_VARIABLE")
     val rev = bandRev
     @Suppress("UNUSED_VARIABLE")
-    val tick = meterTick
+    val tick = 0
 
     Column(
         modifier = Modifier
@@ -316,7 +316,7 @@ fun OttPopupBody(
                                 .background(Color(0xFF07090D))
                                 .border(1.dp, Color(0xFF232A35), RoundedCornerShape(4.dp))
                         ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
+                        Canvas(modifier = Modifier.fillMaxSize()) { val tickRead = meterTick;
                             val w = size.width
                             val h = size.height
                             val centerX = (0.2f + thrNorm * 0.6f) * w

@@ -379,7 +379,7 @@ fun SidechainProPopupBody(
         // Professional Real-Time Sidechain Visualizer (Mode-specific)
         val scopeHeight = if (isExpanded) 154.dp else 112.dp
         @Suppress("UNUSED_VARIABLE")
-        val tick = meterTick
+        val tick = 0
         val threshLineNorm = (1f - pSens.coerceIn(0f, 1f)) * 0.85f + 0.08f
 
         Box(
@@ -391,7 +391,7 @@ fun SidechainProPopupBody(
                 .border(1.dp, v.borderColor, RoundedCornerShape(7.dp))
                 .testTag("popup_sc_visualizer")
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.fillMaxSize()) { val tickRead = meterTick;
                 val w = size.width
                 val h = size.height
 
