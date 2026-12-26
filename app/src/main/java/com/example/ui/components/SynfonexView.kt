@@ -72,7 +72,7 @@ fun SynfonexView(
     presetId: Int,
     isRecording: Boolean,
     isSongMode: Boolean,
-    playheadTick: Double,
+    playheadTick: () -> Double,
     onPresetChanged: (Int) -> Unit,
     onOpenPianoMode: (Int) -> Unit,
     onRemoveSynfonex: (Int) -> Unit,
@@ -118,10 +118,10 @@ fun SynfonexView(
         NativeEngine.setSynfonexParam(padIndex, paramId, value)
         if (isRecording) {
             if (armPattern) {
-                NativeEngine.pushSynfonexAutoEvent(padIndex, paramId, playheadTick, value, NativeEngine.SX_SCOPE_PATTERN)
+                NativeEngine.pushSynfonexAutoEvent(padIndex, paramId, playheadTick(), value, NativeEngine.SX_SCOPE_PATTERN)
             }
             if (armTimeline) {
-                NativeEngine.pushSynfonexAutoEvent(padIndex, paramId, playheadTick, value, NativeEngine.SX_SCOPE_TIMELINE)
+                NativeEngine.pushSynfonexAutoEvent(padIndex, paramId, playheadTick(), value, NativeEngine.SX_SCOPE_TIMELINE)
             }
         }
     }

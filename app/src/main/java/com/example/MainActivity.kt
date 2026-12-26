@@ -2910,7 +2910,7 @@ fun PadSamplerApp(
                                         presetId = currentPad.synfonexPresetId,
                                         isRecording = seqIsRecording,
                                         isSongMode = playbackSongMode,
-                                        playheadTick = seqPlayheadFloat.toDouble() * 2.0,
+                                        playheadTick = { seqPlayheadFloat.toDouble() * 2.0 },
                                         onPresetChanged = { nextPreset ->
                                             val old = pads[currentPad.index] ?: currentPad
                                             pads[currentPad.index] = old.copy(synfonexPresetId = nextPreset)
