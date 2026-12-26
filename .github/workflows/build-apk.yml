@@ -44,3 +44,29 @@ jobs:
           name: padsampler-debug-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  rust-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app/rust
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/rust
+
+      - name: Test zampler-dsp (required)
+        run: cargo test -p zampler-dsp
+
+      - name: Test engine crates (informational)
+        continue-on-error: true
+        run: cargo test -p engine-abi -p engine-core
