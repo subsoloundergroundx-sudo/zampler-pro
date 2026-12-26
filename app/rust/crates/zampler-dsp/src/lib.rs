@@ -1,4 +1,5 @@
 pub mod error;
+pub mod exciter_analysis;
 pub mod export;
 pub mod ffi;
 pub mod mixdown;
