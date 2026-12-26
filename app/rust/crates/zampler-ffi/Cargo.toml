@@ -1,0 +1,13 @@
+[package]
+name = "zampler-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "zampler_ffi"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+zampler-control = { path = "../zampler-control" }
+zampler-sampler = { path = "../zampler-sampler" }
+zampler-dsp = { path = "../zampler-dsp" }

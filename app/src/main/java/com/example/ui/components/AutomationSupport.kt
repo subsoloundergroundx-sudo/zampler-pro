@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.project.AutomationPoint
 import com.example.project.AutomationTargetType
@@ -39,7 +40,8 @@ data class AutomationTargetSpec(
 
 val LocalAutomationCreator = staticCompositionLocalOf<((AutomationTargetSpec) -> Unit)?> { null }
 val LocalAutomationRecorder = staticCompositionLocalOf<((AutomationTargetSpec) -> Unit)?> { null }
-val LocalLiveAutomationValues = staticCompositionLocalOf<Map<AutomationParamKey, Float>> { emptyMap() }
+val LocalXyzPadLauncher = staticCompositionLocalOf<((AutomationTargetSpec) -> Unit)?> { null }
+val LocalLiveAutomationValues = compositionLocalOf<Map<AutomationParamKey, Float>> { emptyMap() }
 
 fun createDefaultAutomationPoints(
     currentNorm: Float,
@@ -70,25 +72,48 @@ fun evaluateAutomationNorm(points: List<AutomationPoint>, localBeat: Float): Flo
     return sorted.last().valueNorm
 }
 
+fun snapAutoClipBeat(rawBeat: Float, snapDivisionBeats: Float, maxBeats: Float): Float {
+    val clamped = rawBeat.coerceIn(0f, maxBeats.coerceAtLeast(0.25f))
+    if (snapDivisionBeats <= 0f) return clamped
+    val snapped = kotlin.math.round(clamped / snapDivisionBeats) * snapDivisionBeats
+    return snapped.coerceIn(0f, maxBeats.coerceAtLeast(0.25f))
+}
+
 fun evaluateAutomationClipsMap(
     clips: List<TimelineAutomationClip>,
-    beat: Float
+    beat: Float,
+    activePatternIndex: Int? = null,
+    isSongMode: Boolean = true,
+    patternLengthBeats: Float = 4.0f
 ): Map<AutomationParamKey, Float> {
     if (clips.isEmpty()) return emptyMap()
     val result = LinkedHashMap<AutomationParamKey, Float>()
-    for (clip in clips) {
-        if (clip.mute || clip.points.isEmpty()) continue
-        val endBeat = clip.startBeat + clip.lengthBeats
-        if (beat < clip.startBeat || beat > endBeat) continue
-        val norm = evaluateAutomationNorm(clip.points, beat - clip.startBeat)
-        val value = clip.minValue + norm * (clip.maxValue - clip.minValue)
-        val key = AutomationParamKey(
-            targetType = clip.targetType,
-            targetId = clip.targetId,
-            targetSubId = clip.targetSubId,
-            targetParamId = clip.targetParamId
-        )
-        result[key] = value
+    val passes = if (isSongMode) 1 else 2
+    for (pass in 0 until passes) {
+        val patternPass = (pass == 1)
+        for (clip in clips) {
+            if (clip.mute || clip.points.isEmpty()) continue
+            val isPatternClip = (clip.patternIndex != null)
+            if (isPatternClip != patternPass) continue
+            val localBeat = if (isPatternClip) {
+                if (activePatternIndex == null || clip.patternIndex != activePatternIndex) continue
+                val wrapLen = clip.lengthBeats.coerceAtLeast(patternLengthBeats.coerceAtLeast(0.25f))
+                ((beat % wrapLen) + wrapLen) % wrapLen
+            } else {
+                val endBeat = clip.startBeat + clip.lengthBeats
+                if (beat < clip.startBeat || beat > endBeat) continue
+                beat - clip.startBeat
+            }
+            val norm = evaluateAutomationNorm(clip.points, localBeat)
+            val value = clip.minValue + norm * (clip.maxValue - clip.minValue)
+            val key = AutomationParamKey(
+                targetType = clip.targetType,
+                targetId = clip.targetId,
+                targetSubId = clip.targetSubId,
+                targetParamId = clip.targetParamId
+            )
+            result[key] = value
+        }
     }
     return result
 }

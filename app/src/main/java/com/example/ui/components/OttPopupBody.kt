@@ -44,6 +44,7 @@ import com.example.core.AppDispatchers
 import com.example.core.PerformanceScheduler
 import com.example.project.AutomationTargetType
 import com.example.project.MixerSlotConfig
+import com.example.ui.theme.LocalPadForgeVisuals
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -66,6 +67,7 @@ fun OttPopupBody(
     onParamCommit: (Int, Float) -> Unit
 ) {
     val plugin = MixerPluginId.OTT
+    val v = LocalPadForgeVisuals.current
     val chTag = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) "MAIN" else "CH${channelIndex + 1}"
 
     // Authentic Xfer / Serum palette
@@ -167,7 +169,7 @@ fun OttPopupBody(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "OTT",
-                    fontFamily = FontFamily.SansSerif,
+                    fontFamily = v.titleFont,
                     fontWeight = FontWeight.Black,
                     fontSize = 18.sp,
                     letterSpacing = 2.sp,
@@ -176,14 +178,14 @@ fun OttPopupBody(
                 Column {
                     Text(
                         text = "MULTIBAND UP/DOWN COMP",
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = v.bodyFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 8.sp,
                         color = lcdText
                     )
                     Text(
                         text = "88 Hz  |  2.5 kHz  |  XFER MODE",
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = v.bodyFont,
                         fontSize = 7.sp,
                         color = lcdMuted
                     )
@@ -193,14 +195,14 @@ fun OttPopupBody(
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = "DPT ${(pDepth * 100f).toInt()}%",
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 9.sp,
                     color = xferLime
                 )
                 Text(
                     text = "T ${ottTimePercent(pTime).toInt()}%",
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = v.bodyFont,
                     fontSize = 8.sp,
                     color = xferOrange
                 )
@@ -248,14 +250,14 @@ fun OttPopupBody(
                     ) {
                         Text(
                             text = shortLbl,
-                            fontFamily = FontFamily.SansSerif,
+                            fontFamily = v.titleFont,
                             fontWeight = FontWeight.Black,
                             fontSize = 12.sp,
                             color = if (slot.bypassed) lcdMuted else xferCyan
                         )
                         Text(
                             text = freqLbl,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = v.bodyFont,
                             fontSize = 7.sp,
                             color = lcdMuted,
                             maxLines = 1
@@ -398,7 +400,7 @@ fun OttPopupBody(
                         // Compact overlay gain readout
                         Text(
                             text = "%+.1fdB".format(gainDb),
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = v.bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 8.sp,
                             color = when {
@@ -424,19 +426,19 @@ fun OttPopupBody(
             ) {
                 Text(
                     text = "◄ UPWARD BOOST",
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = v.bodyFont,
                     fontSize = 7.sp,
                     color = xferCyan.copy(alpha = 0.8f)
                 )
                 Text(
                     text = "DRAG: H=THR  V=GAIN",
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = v.bodyFont,
                     fontSize = 7.sp,
                     color = lcdMuted
                 )
                 Text(
                     text = "DOWNWARD ►",
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = v.bodyFont,
                     fontSize = 7.sp,
                     color = xferOrange.copy(alpha = 0.8f)
                 )

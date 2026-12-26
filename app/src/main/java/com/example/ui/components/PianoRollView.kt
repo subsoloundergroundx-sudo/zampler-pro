@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -32,15 +33,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -86,17 +87,6 @@ import com.example.PadUiModel
 import com.example.project.PatternSlotConfig
 import com.example.project.SequenceNote
 import com.example.ui.theme.HelveticaFontFamily
-import com.example.ui.theme.KoalaCoral
-import com.example.ui.theme.KoalaCyan
-import com.example.ui.theme.KoalaPanelWine
-import com.example.ui.theme.PastelPink
-import com.example.ui.theme.PastelYellow
-import com.example.ui.theme.RetroBorder
-import com.example.ui.theme.RetroDarkBg
-import com.example.ui.theme.RetroRecordRed
-import com.example.ui.theme.RetroTextDisabled
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.LocalPadForgeVisuals
 import androidx.compose.ui.draw.clipToBounds
@@ -187,7 +177,8 @@ fun PianoRollDialog(
     onClose: () -> Unit,
     patternBank: List<PatternSlotConfig> = emptyList(),
     onSelectPattern: ((Int) -> Unit)? = null,
-    onDuplicatePattern: ((srcIdx: Int, dstIdx: Int) -> Unit)? = null
+    onDuplicatePattern: ((srcIdx: Int, dstIdx: Int) -> Unit)? = null,
+    onStopAll: () -> Unit = { NativeEngine.stopAll() }
 ) {
     BackHandler { onClose() }
 
@@ -211,13 +202,21 @@ fun PianoRollDialog(
     var showExtraContextActions by remember { mutableStateOf(false) }
     val visuals = LocalPadForgeVisuals.current
     val isLogicTheme = visuals.style == AppThemeStyle.LOGIC_PRO
-    val prSurfaceBg = if (isLogicTheme) Color(0xFF24262A) else PianoRollSurfaceDark
-    val prTrackEven = if (isLogicTheme) Color(0xFF2B2E33) else PianoRollTrackEven
-    val prTrackOdd = if (isLogicTheme) Color(0xFF25282D) else PianoRollTrackOdd
-    val prNoteBase = if (isLogicTheme) Color(0xFF2EC46E) else PianoRollNoteFill
-    val prNoteSelected = if (isLogicTheme) Color(0xFF56E38D) else PianoRollNoteBright
-    val prAccent = if (isLogicTheme) Color(0xFF3587F5) else KoalaCyan
-    val prGhostFill = if (isLogicTheme) Color(0xFF9FB4CC) else Color(0xFFBAC4CC)
+    val prSurfaceBg = if (visuals.style == AppThemeStyle.RETRO_KOALA) PianoRollSurfaceDark else visuals.bgPrimary
+    val prTrackEven = if (visuals.style == AppThemeStyle.RETRO_KOALA) PianoRollTrackEven else visuals.bgPanel
+    val prTrackOdd = if (visuals.style == AppThemeStyle.RETRO_KOALA) PianoRollTrackOdd else visuals.bgPrimary
+    val prNoteBase = when (visuals.style) {
+        AppThemeStyle.LOGIC_PRO -> Color(0xFF2EC46E)
+        AppThemeStyle.RETRO_KOALA -> PianoRollNoteFill
+        else -> visuals.accentPrimary
+    }
+    val prNoteSelected = when (visuals.style) {
+        AppThemeStyle.LOGIC_PRO -> Color(0xFF56E38D)
+        AppThemeStyle.RETRO_KOALA -> PianoRollNoteBright
+        else -> visuals.accentSecondary
+    }
+    val prAccent = if (visuals.style == AppThemeStyle.RETRO_KOALA) visuals.accentPrimary else visuals.accentPrimary
+    val prGhostFill = if (isLogicTheme) Color(0xFF9FB4CC) else visuals.textSecondary.copy(alpha = 0.72f)
 
     var showGhostNotes by remember { mutableStateOf(true) }
     var ghostRefPatternIndex by remember {
@@ -409,11 +408,11 @@ fun PianoRollDialog(
                                 .clip(RoundedCornerShape(if (isLogicTheme) 3.dp else 5.dp))
                                 .background(
                                     when {
-                                        isDropHover -> PastelYellow
+                                        isDropHover -> visuals.statusWarning
                                         isCurrent -> prAccent
                                         isGhostRef -> prGhostFill.copy(alpha = 0.24f)
-                                        hasNotes -> if (isLogicTheme) Color(0xFF333942) else Color(0xFF332D36)
-                                        else -> if (isLogicTheme) Color(0xFF2B2E33) else Color(0xFF1A181C)
+                                        hasNotes -> if (isLogicTheme) Color(0xFF333942) else visuals.bgSurface
+                                        else -> if (isLogicTheme) Color(0xFF2B2E33) else visuals.bgPanelDeep
                                     }
                                 )
                                 .border(
@@ -480,7 +479,7 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = if (isCurrent || isDropHover) Color.Black else if (hasNotes || isGhostRef) Color.White else RetroTextSecondary,
+                                color = if (isCurrent || isDropHover) Color.Black else if (hasNotes || isGhostRef) Color.White else visuals.textSecondary,
                                 maxLines = 1
                             )
                         }
@@ -509,20 +508,20 @@ fun PianoRollDialog(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF151416))
+                            .background(visuals.bgPanelDeep)
                             .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                     ) {
                         Box(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .background(if (isPlaying) KoalaCyan else Color.Transparent)
+                                .background(if (isPlaying) visuals.accentPrimary else Color.Transparent)
                                 .clickable { onTogglePlay() }
                                 .testTag("pr_btn_play"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Stop" else "Play",
+                                contentDescription = if (isPlaying) "Pause Pattern" else "Play Pattern",
                                 tint = if (isPlaying) Color.Black else Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -536,7 +535,28 @@ fun PianoRollDialog(
                         Box(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .background(if (isRecording) KoalaCoral.copy(alpha = 0.28f) else Color.Transparent)
+                                .background(Color.Transparent)
+                                .clickable { onStopAll() }
+                                .testTag("pr_btn_stop_all"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "Stop All Audio",
+                                tint = visuals.accentRecord,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(48.dp)
+                                .background(Color.White.copy(alpha = 0.2f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .background(if (isRecording) visuals.accentSecondary.copy(alpha = 0.28f) else Color.Transparent)
                                 .clickable { onToggleRecord() }
                                 .testTag("pr_btn_record"),
                             contentAlignment = Alignment.Center
@@ -545,7 +565,7 @@ fun PianoRollDialog(
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clip(CircleShape)
-                                    .background(if (isRecording) RetroRecordRed else KoalaCoral)
+                                    .background(if (isRecording) visuals.accentRecord else visuals.accentSecondary)
                             )
                         }
                     }
@@ -556,7 +576,7 @@ fun PianoRollDialog(
                             modifier = Modifier
                                 .sizeIn(minWidth = 78.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF151416))
+                                .background(visuals.bgPanelDeep)
                                 .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
                                 .clickable { showLengthMenu = true }
                                 .padding(horizontal = 8.dp)
@@ -572,13 +592,13 @@ fun PianoRollDialog(
                                     fontFamily = HelveticaFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.sp,
-                                    color = KoalaCyan,
+                                    color = visuals.accentPrimary,
                                     maxLines = 1
                                 )
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
                                     contentDescription = "Pattern Length",
-                                    tint = KoalaCyan,
+                                    tint = visuals.accentPrimary,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -587,7 +607,7 @@ fun PianoRollDialog(
                         DropdownMenu(
                             expanded = showLengthMenu,
                             onDismissRequest = { showLengthMenu = false },
-                            modifier = Modifier.background(KoalaPanelWine)
+                            modifier = Modifier.background(visuals.bgPopup)
                         ) {
                             PatternBankUtils.PATTERN_LENGTH_OPTIONS.forEach { (len, label) ->
                                 DropdownMenuItem(
@@ -597,7 +617,7 @@ fun PianoRollDialog(
                                             fontFamily = HelveticaFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
-                                            color = if (len == lengthSteps) KoalaCyan else RetroTextPrimary
+                                            color = if (len == lengthSteps) visuals.accentPrimary else visuals.textPrimary
                                         )
                                     },
                                     onClick = {
@@ -614,10 +634,10 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 56.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isMelodicMode) KoalaCyan.copy(alpha = 0.22f) else Color(0xFF151416))
+                            .background(if (isMelodicMode) visuals.accentPrimary.copy(alpha = 0.22f) else visuals.bgPanelDeep)
                             .border(
                                 1.dp,
-                                if (isMelodicMode) KoalaCyan else Color.White.copy(alpha = 0.35f),
+                                if (isMelodicMode) visuals.accentPrimary else Color.White.copy(alpha = 0.35f),
                                 RoundedCornerShape(6.dp)
                             )
                             .clickable {
@@ -637,7 +657,7 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 56.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (showGhostNotes) Color.White.copy(alpha = 0.16f) else Color(0xFF151416))
+                            .background(if (showGhostNotes) Color.White.copy(alpha = 0.16f) else visuals.bgPanelDeep)
                             .border(
                                 1.dp,
                                 if (showGhostNotes) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
@@ -653,7 +673,7 @@ fun PianoRollDialog(
                             fontFamily = HelveticaFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 8.sp,
-                            color = if (showGhostNotes) Color.White else RetroTextSecondary,
+                            color = if (showGhostNotes) Color.White else visuals.textSecondary,
                             maxLines = 1
                         )
                     }
@@ -663,7 +683,7 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 60.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF151416))
+                            .background(visuals.bgPanelDeep)
                             .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
                             .clickable {
                                 val allKeys = notes.map { it.noteKey() }.toSet()
@@ -679,7 +699,7 @@ fun PianoRollDialog(
                             fontFamily = HelveticaFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 9.sp,
-                            color = KoalaCyan,
+                            color = visuals.accentPrimary,
                             maxLines = 1
                         )
                     }
@@ -690,8 +710,8 @@ fun PianoRollDialog(
                             modifier = Modifier
                                 .sizeIn(minWidth = 54.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (showSelectionMenu) KoalaCyan else Color(0xFF151416))
-                                .border(1.dp, KoalaCyan, RoundedCornerShape(6.dp))
+                                .background(if (showSelectionMenu) visuals.accentPrimary else visuals.bgPanelDeep)
+                                .border(1.dp, visuals.accentPrimary, RoundedCornerShape(6.dp))
                                 .clickable { showSelectionMenu = !showSelectionMenu }
                                 .padding(horizontal = 8.dp)
                                 .testTag("pr_btn_sel_menu"),
@@ -702,7 +722,7 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = if (showSelectionMenu) Color.Black else KoalaCyan,
+                                color = if (showSelectionMenu) Color.Black else visuals.accentPrimary,
                                 maxLines = 1
                             )
                         }
@@ -713,8 +733,8 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (showArpPanel) KoalaCyan.copy(alpha = 0.22f) else Color(0xFF151416))
-                            .border(1.dp, if (showArpPanel) KoalaCyan else PastelYellow.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                            .background(if (showArpPanel) visuals.accentPrimary.copy(alpha = 0.22f) else visuals.bgPanelDeep)
+                            .border(1.dp, if (showArpPanel) visuals.accentPrimary else visuals.statusWarning.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                             .clickable {
                                 if (selectedNoteKeys.isNotEmpty() && arpConfig.scope != ArpScope.SELECTED) {
                                     arpConfig = arpConfig.copy(scope = ArpScope.SELECTED)
@@ -730,7 +750,7 @@ fun PianoRollDialog(
                             fontFamily = HelveticaFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 9.sp,
-                            color = PastelYellow,
+                            color = visuals.statusWarning,
                             maxLines = 1
                         )
                     }
@@ -741,8 +761,8 @@ fun PianoRollDialog(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(KoalaCyan.copy(alpha = 0.2f))
-                                .border(1.dp, KoalaCyan, RoundedCornerShape(6.dp))
+                                .background(visuals.accentPrimary.copy(alpha = 0.2f))
+                                .border(1.dp, visuals.accentPrimary, RoundedCornerShape(6.dp))
                                 .clickable {
                                     val minTick = clipboardNotes.minOfOrNull { it.tick } ?: 0
                                     val maxEnd = (notes.maxOfOrNull { it.tick + it.durationTicks } ?: 0)
@@ -758,8 +778,8 @@ fun PianoRollDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = KoalaCyan, modifier = Modifier.size(14.dp))
-                                Text("PASTE", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, fontSize = 9.sp, color = KoalaCyan)
+                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = visuals.accentPrimary, modifier = Modifier.size(14.dp))
+                                Text("PASTE", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, fontSize = 9.sp, color = visuals.accentPrimary)
                             }
                         }
                     }
@@ -769,7 +789,7 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF151416))
+                            .background(visuals.bgPanelDeep)
                             .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
                             .clickable { zoomX = if (zoomX >= 2.0f) 0.75f else (zoomX + 0.35f) }
                             .padding(horizontal = 6.dp)
@@ -782,7 +802,7 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF151416))
+                            .background(visuals.bgPanelDeep)
                             .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(6.dp))
                             .clickable { zoomY = if (zoomY >= 1.6f) 0.9f else (zoomY + 0.25f) }
                             .padding(horizontal = 6.dp)
@@ -827,8 +847,8 @@ fun PianoRollDialog(
                         .fillMaxWidth()
                         .height(48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(KoalaPanelWine)
-                        .border(1.dp, KoalaCyan.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .background(visuals.bgPopup)
+                        .border(1.dp, visuals.accentPrimary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp)
                         .testTag("pr_melodic_bar"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -853,8 +873,8 @@ fun PianoRollDialog(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(RetroDarkBg)
-                                    .border(1.dp, KoalaCyan, RoundedCornerShape(4.dp))
+                                    .background(visuals.bgPrimary)
+                                    .border(1.dp, visuals.accentPrimary, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
                             ) {
                                 Text(
@@ -862,7 +882,7 @@ fun PianoRollDialog(
                                     fontFamily = HelveticaFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 9.sp,
-                                    color = KoalaCyan,
+                                    color = visuals.accentPrimary,
                                     maxLines = 1
                                 )
                             }
@@ -870,7 +890,7 @@ fun PianoRollDialog(
                         DropdownMenu(
                             expanded = showPadSelectMenu,
                             onDismissRequest = { showPadSelectMenu = false },
-                            modifier = Modifier.background(KoalaPanelWine)
+                            modifier = Modifier.background(visuals.bgPopup)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -886,8 +906,8 @@ fun PianoRollDialog(
                                             .weight(1f)
                                             .height(48.dp)
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(if (isSel) accent.copy(alpha = 0.25f) else RetroDarkBg)
-                                            .border(1.dp, if (isSel) accent else RetroBorder, RoundedCornerShape(4.dp))
+                                            .background(if (isSel) accent.copy(alpha = 0.25f) else visuals.bgPrimary)
+                                            .border(1.dp, if (isSel) accent else visuals.borderColor, RoundedCornerShape(4.dp))
                                             .clickable { melodicBankFilter = bank },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -906,7 +926,7 @@ fun PianoRollDialog(
                                             fontFamily = HelveticaFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
-                                            color = if (pIdx == activeEditPad) KoalaCyan else RetroTextPrimary
+                                            color = if (pIdx == activeEditPad) visuals.accentPrimary else visuals.textPrimary
                                         )
                                     },
                                     onClick = {
@@ -935,8 +955,8 @@ fun PianoRollDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(RetroDarkBg)
-                                    .border(1.dp, PastelYellow.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                                    .background(visuals.bgPrimary)
+                                    .border(1.dp, visuals.statusWarning.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -945,7 +965,7 @@ fun PianoRollDialog(
                                     fontFamily = HelveticaFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 9.sp,
-                                    color = PastelYellow,
+                                    color = visuals.statusWarning,
                                     maxLines = 1
                                 )
                             }
@@ -954,7 +974,7 @@ fun PianoRollDialog(
                             AnchoredMiniPopup(
                                 title = "WORLD SCALES (${MusicalScale.entries.size})",
                                 subtitle = "Tap scale to lock Piano Roll rows",
-                                accentColor = PastelYellow,
+                                accentColor = visuals.statusWarning,
                                 testTag = "pr_scale_grid_popup",
                                 minWidthDp = 268,
                                 maxWidthDp = 328,
@@ -979,8 +999,8 @@ fun PianoRollDialog(
                                                         .weight(1f)
                                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                                         .clip(RoundedCornerShape(5.dp))
-                                                        .background(if (sel) KoalaCyan else RetroDarkBg)
-                                                        .border(1.dp, if (sel) Color.White else RetroBorder, RoundedCornerShape(5.dp))
+                                                        .background(if (sel) visuals.accentPrimary else visuals.bgPrimary)
+                                                        .border(1.dp, if (sel) Color.White else visuals.borderColor, RoundedCornerShape(5.dp))
                                                         .clickable {
                                                             selectedScale = scale
                                                             showScaleMenu = false
@@ -995,14 +1015,14 @@ fun PianoRollDialog(
                                                             fontFamily = HelveticaFontFamily,
                                                             fontWeight = FontWeight.Bold,
                                                             fontSize = 8.5.sp,
-                                                            color = if (sel) Color.Black else RetroTextPrimary,
+                                                            color = if (sel) Color.Black else visuals.textPrimary,
                                                             maxLines = 1
                                                         )
                                                         Text(
                                                             text = scale.region,
                                                             fontFamily = HelveticaFontFamily,
                                                             fontSize = 6.5.sp,
-                                                            color = if (sel) Color.Black.copy(alpha = 0.7f) else PastelYellow.copy(alpha = 0.75f),
+                                                            color = if (sel) Color.Black.copy(alpha = 0.7f) else visuals.statusWarning.copy(alpha = 0.75f),
                                                             maxLines = 1
                                                         )
                                                     }
@@ -1030,8 +1050,8 @@ fun PianoRollDialog(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(RetroDarkBg)
-                                    .border(1.dp, KoalaCoral, RoundedCornerShape(4.dp))
+                                    .background(visuals.bgPrimary)
+                                    .border(1.dp, visuals.accentSecondary, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
                             ) {
                                 Text(
@@ -1039,7 +1059,7 @@ fun PianoRollDialog(
                                     fontFamily = HelveticaFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 9.sp,
-                                    color = KoalaCoral,
+                                    color = visuals.accentSecondary,
                                     maxLines = 1
                                 )
                             }
@@ -1047,7 +1067,7 @@ fun PianoRollDialog(
                         DropdownMenu(
                             expanded = showRootMenu,
                             onDismissRequest = { showRootMenu = false },
-                            modifier = Modifier.background(KoalaPanelWine)
+                            modifier = Modifier.background(visuals.bgPopup)
                         ) {
                             PatternBankUtils.ROOT_NOTE_NAMES.forEachIndexed { idx, name ->
                                 DropdownMenuItem(
@@ -1057,7 +1077,7 @@ fun PianoRollDialog(
                                             fontFamily = HelveticaFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
-                                            color = if (idx == rootSemitone) KoalaCyan else RetroTextPrimary
+                                            color = if (idx == rootSemitone) visuals.accentPrimary else visuals.textPrimary
                                         )
                                     },
                                     onClick = {
@@ -1077,7 +1097,7 @@ fun PianoRollDialog(
                     .fillMaxWidth()
                     .height(24.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF161416))
+                    .background(visuals.bgPanelDeep)
                     .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
                     .testTag("pr_overview_scrub")
             ) {
@@ -1130,7 +1150,7 @@ fun PianoRollDialog(
                     if (isPlaying) {
                         val phX = (playheadStepFloat / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
                         drawLine(
-                            color = KoalaCyan,
+                            color = visuals.accentPrimary,
                             start = Offset(phX, 0f),
                             end = Offset(phX, size.height),
                             strokeWidth = 2.dp.toPx()
@@ -1146,8 +1166,8 @@ fun PianoRollDialog(
                         .fillMaxWidth()
                         .height(48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF151416))
-                        .border(1.dp, KoalaCyan, RoundedCornerShape(6.dp))
+                        .background(visuals.bgPanelDeep)
+                        .border(1.dp, visuals.accentPrimary, RoundedCornerShape(6.dp))
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 4.dp)
                         .testTag("pr_group_action_bar"),
@@ -1159,31 +1179,31 @@ fun PianoRollDialog(
                         fontFamily = HelveticaFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 9.sp,
-                        color = PastelYellow,
+                        color = visuals.statusWarning,
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
-                    GroupBarButton(label = "VOL-", tag = "pr_grp_vol_down", accent = KoalaCyan) {
+                    GroupBarButton(label = "VOL-", tag = "pr_grp_vol_down", accent = visuals.accentPrimary) {
                         onCommitNotes(PatternBankUtils.applyGroupVelocity(notes, selectedNoteKeys, 0.8f))
                     }
-                    GroupBarButton(label = "VOL+", tag = "pr_grp_vol_up", accent = KoalaCyan) {
+                    GroupBarButton(label = "VOL+", tag = "pr_grp_vol_up", accent = visuals.accentPrimary) {
                         onCommitNotes(PatternBankUtils.applyGroupVelocity(notes, selectedNoteKeys, 1.25f))
                     }
-                    GroupBarButton(label = "<<", tag = "pr_grp_shift_left", accent = PastelPink) {
+                    GroupBarButton(label = "<<", tag = "pr_grp_shift_left", accent = visuals.accentSecondary) {
                         val (updated, newKeys) = PatternBankUtils.applyGroupNudgeTicks(notes, selectedNoteKeys, snapGrid, -1, lengthSteps)
                         onCommitNotes(updated)
                         selectedNoteKeys = newKeys
                     }
-                    GroupBarButton(label = ">>", tag = "pr_grp_shift_right", accent = PastelPink) {
+                    GroupBarButton(label = ">>", tag = "pr_grp_shift_right", accent = visuals.accentSecondary) {
                         val (updated, newKeys) = PatternBankUtils.applyGroupNudgeTicks(notes, selectedNoteKeys, snapGrid, +1, lengthSteps)
                         onCommitNotes(updated)
                         selectedNoteKeys = newKeys
                     }
-                    GroupBarButton(label = "ENCAIXAR", tag = "pr_grp_snap_fit", accent = PastelYellow) {
+                    GroupBarButton(label = "ENCAIXAR", tag = "pr_grp_snap_fit", accent = visuals.statusWarning) {
                         val (updated, newKeys) = PatternBankUtils.applyGroupSnapFit(notes, selectedNoteKeys, snapGrid, lengthSteps)
                         onCommitNotes(updated)
                         selectedNoteKeys = newKeys
                     }
-                    GroupBarButton(label = "X", tag = "pr_grp_clear_sel", accent = KoalaCoral) {
+                    GroupBarButton(label = "X", tag = "pr_grp_clear_sel", accent = visuals.accentSecondary) {
                         selectedNoteKeys = emptySet()
                     }
                 }
@@ -1205,13 +1225,13 @@ fun PianoRollDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(28.dp)
-                            .background(Color(0xFF0A0A0B))
+                            .background(visuals.bgPrimary)
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(leftLabelWidthDp)
                                 .fillMaxHeight()
-                                .background(Color(0xFF191719))
+                                .background(visuals.bgPanel)
                                 .border(0.5.dp, Color.White.copy(alpha = 0.12f)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1220,7 +1240,7 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 8.sp,
-                                color = KoalaCyan
+                                color = visuals.accentPrimary
                             )
                         }
 
@@ -1240,7 +1260,7 @@ fun PianoRollDialog(
                                     if (isPlaying) {
                                         val progW = (playheadStepFloat / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
                                         drawRect(
-                                            color = KoalaCyan.copy(alpha = 0.45f),
+                                            color = visuals.accentPrimary.copy(alpha = 0.45f),
                                             topLeft = Offset.Zero,
                                             size = Size(progW, size.height)
                                         )
@@ -1301,7 +1321,7 @@ fun PianoRollDialog(
                         Column(
                             modifier = Modifier
                                 .width(leftLabelWidthDp)
-                                .background(Color(0xFF191719))
+                                .background(visuals.bgPanel)
                         ) {
                             if (isMelodicMode) {
                                 scaleRows.forEach { row ->
@@ -1312,7 +1332,7 @@ fun PianoRollDialog(
                                                 .height(trackHeightDp)
                                                 .background(
                                                     when {
-                                                        row.isRoot -> KoalaCyan.copy(alpha = 0.25f)
+                                                        row.isRoot -> visuals.accentPrimary.copy(alpha = 0.25f)
                                                         row.isBlackKey -> Color(0xFF121012)
                                                         else -> Color(0xFFEBE6E9)
                                                     }
@@ -1348,9 +1368,9 @@ fun PianoRollDialog(
                                                     fontWeight = if (row.isRoot) FontWeight.Bold else FontWeight.Medium,
                                                     fontSize = 10.sp,
                                                     color = when {
-                                                        row.isRoot -> KoalaCyan
+                                                        row.isRoot -> visuals.accentPrimary
                                                         row.isBlackKey -> Color.White
-                                                        else -> Color(0xFF1B191B)
+                                                        else -> visuals.bgPanelDeep
                                                     }
                                                 )
                                                 if (keyShiftPct != 0) {
@@ -1359,7 +1379,7 @@ fun PianoRollDialog(
                                                         fontFamily = HelveticaFontFamily,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 6.5.sp,
-                                                        color = PastelYellow
+                                                        color = visuals.statusWarning
                                                     )
                                                 }
                                             }
@@ -1413,7 +1433,7 @@ fun PianoRollDialog(
                                                         bank = bank,
                                                         tint = when {
                                                             padModel.isLoaded -> bankColor
-                                                            hasNotes -> PastelPink
+                                                            hasNotes -> visuals.accentSecondary
                                                             else -> Color.White.copy(alpha = 0.45f)
                                                         },
                                                         glyphSize = 8.dp,
@@ -1426,7 +1446,7 @@ fun PianoRollDialog(
                                                         fontSize = 10.sp,
                                                         color = when {
                                                             padModel.isLoaded -> bankColor
-                                                            hasNotes -> PastelPink
+                                                            hasNotes -> visuals.accentSecondary
                                                             else -> Color.White.copy(alpha = 0.55f)
                                                         }
                                                     )
@@ -1437,7 +1457,7 @@ fun PianoRollDialog(
                                                         fontFamily = HelveticaFontFamily,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 6.5.sp,
-                                                        color = PastelYellow
+                                                        color = visuals.statusWarning
                                                     )
                                                 }
                                             }
@@ -1534,8 +1554,36 @@ fun PianoRollDialog(
                                                         resizePreviewDeltaTicks = 0
                                                         val zoom = evt.calculateZoom()
                                                         if (zoom != 1f && zoom.isFinite()) {
-                                                            zoomX = (zoomX * zoom).coerceIn(0.45f, 3.0f)
-                                                            zoomY = (zoomY * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
+                                                            val centroid = evt.calculateCentroid(useCurrent = true)
+                                                            val oldZx = zoomX
+                                                            val oldZy = zoomY
+                                                            val nextZx = (oldZx * zoom).coerceIn(0.45f, 3.0f)
+                                                            val nextZy = (oldZy * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
+                                                            if (centroid != Offset.Unspecified) {
+                                                                val nextScrollX = computeFocalZoomScroll(
+                                                                    oldScrollPx = horizontalScroll.value,
+                                                                    centroidContentPx = centroid.x,
+                                                                    oldZoom = oldZx,
+                                                                    newZoom = nextZx,
+                                                                    maxScrollPx = horizontalScroll.maxValue
+                                                                )
+                                                                val nextScrollY = computeFocalZoomScroll(
+                                                                    oldScrollPx = verticalScroll.value,
+                                                                    centroidContentPx = centroid.y,
+                                                                    oldZoom = oldZy,
+                                                                    newZoom = nextZy,
+                                                                    maxScrollPx = verticalScroll.maxValue
+                                                                )
+                                                                zoomX = nextZx
+                                                                zoomY = nextZy
+                                                                val dx = (nextScrollX - horizontalScroll.value).toFloat()
+                                                                val dy = (nextScrollY - verticalScroll.value).toFloat()
+                                                                if (dx != 0f) horizontalScroll.dispatchRawDelta(dx)
+                                                                if (dy != 0f) verticalScroll.dispatchRawDelta(dy)
+                                                            } else {
+                                                                zoomX = nextZx
+                                                                zoomY = nextZy
+                                                            }
                                                         }
                                                         evt.changes.forEach { if (it.pressed) it.consume() }
                                                         continue
@@ -1671,8 +1719,36 @@ fun PianoRollDialog(
                                                         marqueeEnd = null
                                                         val zoom = evt.calculateZoom()
                                                         if (zoom != 1f && zoom.isFinite()) {
-                                                            zoomX = (zoomX * zoom).coerceIn(0.45f, 3.0f)
-                                                            zoomY = (zoomY * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
+                                                            val centroid = evt.calculateCentroid(useCurrent = true)
+                                                            val oldZx = zoomX
+                                                            val oldZy = zoomY
+                                                            val nextZx = (oldZx * zoom).coerceIn(0.45f, 3.0f)
+                                                            val nextZy = (oldZy * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
+                                                            if (centroid != Offset.Unspecified) {
+                                                                val nextScrollX = computeFocalZoomScroll(
+                                                                    oldScrollPx = horizontalScroll.value,
+                                                                    centroidContentPx = centroid.x,
+                                                                    oldZoom = oldZx,
+                                                                    newZoom = nextZx,
+                                                                    maxScrollPx = horizontalScroll.maxValue
+                                                                )
+                                                                val nextScrollY = computeFocalZoomScroll(
+                                                                    oldScrollPx = verticalScroll.value,
+                                                                    centroidContentPx = centroid.y,
+                                                                    oldZoom = oldZy,
+                                                                    newZoom = nextZy,
+                                                                    maxScrollPx = verticalScroll.maxValue
+                                                                )
+                                                                zoomX = nextZx
+                                                                zoomY = nextZy
+                                                                val dx = (nextScrollX - horizontalScroll.value).toFloat()
+                                                                val dy = (nextScrollY - verticalScroll.value).toFloat()
+                                                                if (dx != 0f) horizontalScroll.dispatchRawDelta(dx)
+                                                                if (dy != 0f) verticalScroll.dispatchRawDelta(dy)
+                                                            } else {
+                                                                zoomX = nextZx
+                                                                zoomY = nextZy
+                                                            }
                                                         }
                                                         evt.changes.forEach { if (it.pressed) it.consume() }
                                                         continue
@@ -1778,7 +1854,7 @@ fun PianoRollDialog(
                                     val rowColor = if (isMelodicMode) {
                                         val sRow = scaleRows.getOrNull(r)
                                         when {
-                                            sRow?.isRoot == true -> KoalaCyan.copy(alpha = 0.10f)
+                                            sRow?.isRoot == true -> visuals.accentPrimary.copy(alpha = 0.10f)
                                             sRow?.isBlackKey == true -> PianoRollTrackOdd
                                             else -> prTrackEven
                                         }
@@ -1893,7 +1969,7 @@ fun PianoRollDialog(
 
                                     if (!isDraggingThis && abs(n.shift) >= 0.02f) {
                                         drawLine(
-                                            color = PastelYellow.copy(alpha = 0.55f),
+                                            color = visuals.statusWarning.copy(alpha = 0.55f),
                                             start = Offset(baseStepX, noteY),
                                             end = Offset(baseStepX, noteY + noteH),
                                             strokeWidth = barStrokePx
@@ -1964,12 +2040,12 @@ fun PianoRollDialog(
                                     val rectW = abs(mEnd.x - mStart.x).coerceAtLeast(2f)
                                     val rectH = abs(mEnd.y - mStart.y).coerceAtLeast(2f)
                                     drawRect(
-                                        color = KoalaCyan.copy(alpha = 0.18f),
+                                        color = visuals.accentPrimary.copy(alpha = 0.18f),
                                         topLeft = Offset(minX, minY),
                                         size = Size(rectW, rectH)
                                     )
                                     drawRect(
-                                        color = KoalaCyan,
+                                        color = visuals.accentPrimary,
                                         topLeft = Offset(minX, minY),
                                         size = Size(rectW, rectH),
                                         style = Stroke(width = 1.5.dp.toPx())
@@ -2034,49 +2110,49 @@ fun PianoRollDialog(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FloatingGlassBtn("COPY", "pr_sel_copy", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("COPY", "pr_sel_copy", visuals.textPrimary) {
                                 clipboardNotes = selectedNotes
                             }
-                            FloatingGlassBtn("CUT", "pr_sel_cut", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("CUT", "pr_sel_cut", visuals.textPrimary) {
                                 clipboardNotes = selectedNotes
                                 onCommitNotes(notes.filterNot { it.noteKey() in selectedNoteKeys })
                                 selectedNoteKeys = emptySet()
                             }
-                            FloatingGlassBtn("DUP", "pr_sel_dup", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("DUP", "pr_sel_dup", visuals.textPrimary) {
                                 val (updated, newSel) = PatternBankUtils.applyRepeat(notes, selectedNoteKeys, lengthSteps)
                                 onCommitNotes(updated)
                                 selectedNoteKeys = newSel
                             }
-                            FloatingGlassBtn("ARP", "pr_sel_arp", PastelYellow) {
+                            FloatingGlassBtn("ARP", "pr_sel_arp", visuals.statusWarning) {
                                 arpConfig = arpConfig.copy(scope = ArpScope.SELECTED)
                                 showArpPanel = true
                             }
-                            FloatingGlassBtn("QUANT", "pr_sel_quantize", KoalaCyan) {
+                            FloatingGlassBtn("QUANT", "pr_sel_quantize", visuals.accentPrimary) {
                                 val (updated, newSel) = PatternBankUtils.quantizeNotes(notes, selectedNoteKeys, snapGrid, lengthSteps, zoomX)
                                 onCommitNotes(updated)
                                 selectedNoteKeys = newSel
                             }
-                            FloatingGlassBtn("LEGATO", "pr_ctx_legato", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("LEGATO", "pr_ctx_legato", visuals.textPrimary) {
                                 onCommitNotes(PatternBankUtils.applyLegato(notes, selectedNoteKeys, lengthSteps))
                             }
-                            FloatingGlassBtn("REV", "pr_ctx_reverse", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("REV", "pr_ctx_reverse", visuals.textPrimary) {
                                 onCommitNotes(PatternBankUtils.applyReverse(notes, selectedNoteKeys, lengthSteps))
                             }
-                            FloatingGlassBtn("200%", "pr_ctx_200", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("200%", "pr_ctx_200", visuals.textPrimary) {
                                 onCommitNotes(PatternBankUtils.applyScale200(notes, selectedNoteKeys, lengthSteps))
                             }
-                            FloatingGlassBtn("50%", "pr_ctx_50", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("50%", "pr_ctx_50", visuals.textPrimary) {
                                 onCommitNotes(PatternBankUtils.applyScale50(notes, selectedNoteKeys, lengthSteps))
                             }
-                            FloatingGlassBtn("REPEAT", "pr_ctx_repeat", Color(0xFFE5E7EB)) {
+                            FloatingGlassBtn("REPEAT", "pr_ctx_repeat", visuals.textPrimary) {
                                 val (updated, newSel) = PatternBankUtils.applyRepeat(notes, selectedNoteKeys, lengthSteps)
                                 onCommitNotes(updated)
                                 selectedNoteKeys = newSel
                             }
-                            FloatingGlassBtn("+70%", "pr_ctx_shift70", PastelYellow) {
+                            FloatingGlassBtn("+70%", "pr_ctx_shift70", visuals.statusWarning) {
                                 onCommitNotes(PatternBankUtils.applyBatchShift(notes, batchTargets, 0.70f))
                             }
-                            FloatingGlassBtn("DEL", "pr_sel_delete", KoalaCoral) {
+                            FloatingGlassBtn("DEL", "pr_sel_delete", visuals.accentSecondary) {
                                 onCommitNotes(notes.filterNot { it.noteKey() in selectedNoteKeys })
                                 selectedNoteKeys = emptySet()
                             }
@@ -2088,7 +2164,7 @@ fun PianoRollDialog(
             // 3e. ARPEGGIATOR DARK GLASS PANEL (Live Preview + Undo/Redo commit)
             if (showArpPanel) {
                 GlassPopupSurface(
-                    accentColor = PastelYellow,
+                    accentColor = visuals.statusWarning,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("pr_arp_panel")
@@ -2107,7 +2183,7 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 12.sp,
-                                color = PastelYellow
+                                color = visuals.statusWarning
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 ArpScope.entries.forEach { sc ->
@@ -2116,14 +2192,14 @@ fun PianoRollDialog(
                                         modifier = Modifier
                                             .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(if (sel) KoalaCyan.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
-                                            .border(1.dp, if (sel) KoalaCyan else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                            .background(if (sel) visuals.accentPrimary.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
+                                            .border(1.dp, if (sel) visuals.accentPrimary else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
                                             .clickable { arpConfig = arpConfig.copy(scope = sc) }
                                             .padding(horizontal = 8.dp)
                                             .testTag("pr_arp_scope_${sc.name.lowercase()}"),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(sc.label, fontFamily = HelveticaFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = if (sel) KoalaCyan else Color.White)
+                                        Text(sc.label, fontFamily = HelveticaFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = if (sel) visuals.accentPrimary else Color.White)
                                     }
                                 }
                             }
@@ -2140,8 +2216,8 @@ fun PianoRollDialog(
                                     modifier = Modifier
                                         .sizeIn(minWidth = 54.dp, minHeight = 48.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (sel) PastelYellow else Color.White.copy(alpha = 0.06f))
-                                        .border(1.dp, if (sel) PastelYellow else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                        .background(if (sel) visuals.statusWarning else Color.White.copy(alpha = 0.06f))
+                                        .border(1.dp, if (sel) visuals.statusWarning else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
                                         .clickable { arpConfig = arpConfig.copy(direction = dir) }
                                         .padding(horizontal = 8.dp)
                                         .testTag("pr_arp_dir_${dir.name.lowercase()}"),
@@ -2164,8 +2240,8 @@ fun PianoRollDialog(
                                     modifier = Modifier
                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (sel) KoalaCyan else Color.White.copy(alpha = 0.06f))
-                                        .border(1.dp, if (sel) KoalaCyan else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                        .background(if (sel) visuals.accentPrimary else Color.White.copy(alpha = 0.06f))
+                                        .border(1.dp, if (sel) visuals.accentPrimary else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
                                         .clickable { arpConfig = arpConfig.copy(timeDiv = td) }
                                         .padding(horizontal = 8.dp)
                                         .testTag("pr_arp_div_${td.name.lowercase()}"),
@@ -2180,8 +2256,8 @@ fun PianoRollDialog(
                                     modifier = Modifier
                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (sel) PastelPink else Color.White.copy(alpha = 0.06f))
-                                        .border(1.dp, if (sel) PastelPink else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                        .background(if (sel) visuals.accentSecondary else Color.White.copy(alpha = 0.06f))
+                                        .border(1.dp, if (sel) visuals.accentSecondary else Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
                                         .clickable { arpConfig = arpConfig.copy(octaveRange = oct) }
                                         .padding(horizontal = 8.dp)
                                         .testTag("pr_arp_oct_$oct"),
@@ -2200,7 +2276,7 @@ fun PianoRollDialog(
                                     value = arpConfig.gate,
                                     onValueChange = { arpConfig = arpConfig.copy(gate = it) },
                                     valueRange = 0.1f..1.0f,
-                                    colors = SliderDefaults.colors(thumbColor = KoalaCyan, activeTrackColor = KoalaCyan)
+                                    colors = SliderDefaults.colors(thumbColor = visuals.accentPrimary, activeTrackColor = visuals.accentPrimary)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -2209,7 +2285,7 @@ fun PianoRollDialog(
                                     value = arpConfig.swing,
                                     onValueChange = { arpConfig = arpConfig.copy(swing = it) },
                                     valueRange = 0.0f..1.0f,
-                                    colors = SliderDefaults.colors(thumbColor = PastelYellow, activeTrackColor = PastelYellow)
+                                    colors = SliderDefaults.colors(thumbColor = visuals.statusWarning, activeTrackColor = visuals.statusWarning)
                                 )
                             }
                         }
@@ -2221,8 +2297,8 @@ fun PianoRollDialog(
                                     .weight(1f)
                                     .sizeIn(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isArpPreviewPlaying) KoalaCoral else Color.White.copy(alpha = 0.10f))
-                                    .border(1.dp, if (isArpPreviewPlaying) KoalaCoral else KoalaCyan, RoundedCornerShape(6.dp))
+                                    .background(if (isArpPreviewPlaying) visuals.accentSecondary else Color.White.copy(alpha = 0.10f))
+                                    .border(1.dp, if (isArpPreviewPlaying) visuals.accentSecondary else visuals.accentPrimary, RoundedCornerShape(6.dp))
                                     .clickable { isArpPreviewPlaying = !isArpPreviewPlaying }
                                     .testTag("pr_arp_preview_btn"),
                                 contentAlignment = Alignment.Center
@@ -2234,7 +2310,7 @@ fun PianoRollDialog(
                                     .weight(1.2f)
                                     .sizeIn(minHeight = 48.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(PastelYellow)
+                                    .background(visuals.statusWarning)
                                     .clickable {
                                         isArpPreviewPlaying = false
                                         val (updated, newSel) = PatternBankUtils.applyArp(notes, selectedNoteKeys, arpConfig, lengthSteps)
@@ -2270,9 +2346,9 @@ fun PianoRollDialog(
             // 4. [3] COLLECTIVE / SINGLE FL STUDIO SHIFT + VELOCITY + LEN INSPECTOR STRIP (only when VEL lane toggled)
             if (showVelocityLane) {
                 Surface(
-                    color = KoalaPanelWine,
+                    color = visuals.bgPopup,
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, PastelYellow.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, visuals.statusWarning.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("pr_shift_velocity_strip")
@@ -2315,7 +2391,7 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = PastelYellow
+                                color = visuals.statusWarning
                             )
 
                             if (targetNote != null) {
@@ -2334,8 +2410,8 @@ fun PianoRollDialog(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(if (abs(targetNote.shift - 0.70f) < 0.03f) PastelYellow else RetroDarkBg)
-                                                .border(1.dp, PastelYellow, RoundedCornerShape(4.dp))
+                                                .background(if (abs(targetNote.shift - 0.70f) < 0.03f) visuals.statusWarning else visuals.bgPrimary)
+                                                .border(1.dp, visuals.statusWarning, RoundedCornerShape(4.dp))
                                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                                         ) {
                                             Text(
@@ -2343,7 +2419,7 @@ fun PianoRollDialog(
                                                 fontFamily = HelveticaFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 9.sp,
-                                                color = if (abs(targetNote.shift - 0.70f) < 0.03f) Color.Black else PastelYellow
+                                                color = if (abs(targetNote.shift - 0.70f) < 0.03f) Color.Black else visuals.statusWarning
                                             )
                                         }
                                     }
@@ -2362,8 +2438,8 @@ fun PianoRollDialog(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(RetroDarkBg)
-                                                .border(1.dp, RetroBorder, RoundedCornerShape(4.dp))
+                                                .background(visuals.bgPrimary)
+                                                .border(1.dp, visuals.borderColor, RoundedCornerShape(4.dp))
                                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                                         ) {
                                             Text(
@@ -2371,7 +2447,7 @@ fun PianoRollDialog(
                                                 fontFamily = HelveticaFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 9.sp,
-                                                color = RetroTextPrimary
+                                                color = visuals.textPrimary
                                             )
                                         }
                                     }
@@ -2396,7 +2472,7 @@ fun PianoRollDialog(
                                         val pct = (v * 100f).roundToInt()
                                         if (pct > 0) "+${pct}%" else "${pct}%"
                                     },
-                                    accentColor = PastelYellow,
+                                    accentColor = visuals.statusWarning,
                                     sizeDp = 46.dp,
                                     modifier = Modifier.testTag("pr_shift_knob"),
                                     onCustomChange = { sh ->
@@ -2420,7 +2496,7 @@ fun PianoRollDialog(
                                     initial = targetNote.velocity,
                                     defaultValue = 0.95f,
                                     displayFormatter = { v -> "${(v * 100f).roundToInt()}%" },
-                                    accentColor = KoalaCyan,
+                                    accentColor = visuals.accentPrimary,
                                     sizeDp = 46.dp,
                                     modifier = Modifier.testTag("pr_vel_knob"),
                                     onCustomChange = { vel ->
@@ -2452,7 +2528,7 @@ fun PianoRollDialog(
                                         text = "LEN (${targetNote.durationTicks}/32)",
                                         fontFamily = HelveticaFontFamily,
                                         fontSize = 7.sp,
-                                        color = RetroTextSecondary
+                                        color = visuals.textSecondary
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Box(
@@ -2468,11 +2544,11 @@ fun PianoRollDialog(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
-                                                    .background(RetroDarkBg)
-                                                    .border(1.dp, RetroBorder, RoundedCornerShape(4.dp))
+                                                    .background(visuals.bgPrimary)
+                                                    .border(1.dp, visuals.borderColor, RoundedCornerShape(4.dp))
                                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
-                                                Text("-", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = RetroTextPrimary)
+                                                Text("-", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = visuals.textPrimary)
                                             }
                                         }
                                         Box(
@@ -2488,11 +2564,11 @@ fun PianoRollDialog(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
-                                                    .background(RetroDarkBg)
-                                                    .border(1.dp, RetroBorder, RoundedCornerShape(4.dp))
+                                                    .background(visuals.bgPrimary)
+                                                    .border(1.dp, visuals.borderColor, RoundedCornerShape(4.dp))
                                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
-                                                Text("+", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = RetroTextPrimary)
+                                                Text("+", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = visuals.textPrimary)
                                             }
                                         }
                                     }
@@ -2514,13 +2590,13 @@ fun PianoRollDialog(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF151416))
+                        .background(visuals.bgPanelDeep)
                         .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                 ) {
                     Box(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .background(if (isPencilMode) KoalaCyan else Color.Transparent)
+                            .background(if (isPencilMode) visuals.accentPrimary else Color.Transparent)
                             .clickable { isPencilMode = !isPencilMode }
                             .testTag("pr_tool_pencil"),
                         contentAlignment = Alignment.Center
@@ -2536,7 +2612,7 @@ fun PianoRollDialog(
                     Box(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .background(if (showVelocityLane) KoalaCyan else Color.Transparent)
+                            .background(if (showVelocityLane) visuals.accentPrimary else Color.Transparent)
                             .clickable { showVelocityLane = !showVelocityLane }
                             .testTag("pr_tool_vel"),
                         contentAlignment = Alignment.Center
@@ -2575,7 +2651,7 @@ fun PianoRollDialog(
                             .fillMaxWidth()
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF151416))
+                            .background(visuals.bgPanelDeep)
                             .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                             .clickable { showSnapMenu = true }
                             .padding(horizontal = 8.dp)
@@ -2591,13 +2667,13 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = KoalaCyan,
+                                color = visuals.accentPrimary,
                                 maxLines = 1
                             )
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowUp,
                                 contentDescription = "Snap Grid",
-                                tint = KoalaCyan,
+                                tint = visuals.accentPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -2606,7 +2682,7 @@ fun PianoRollDialog(
                     DropdownMenu(
                         expanded = showSnapMenu,
                         onDismissRequest = { showSnapMenu = false },
-                        modifier = Modifier.background(KoalaPanelWine)
+                        modifier = Modifier.background(visuals.bgPopup)
                     ) {
                         SnapGrid.values().forEach { grid ->
                             DropdownMenuItem(
@@ -2616,7 +2692,7 @@ fun PianoRollDialog(
                                         fontFamily = HelveticaFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        color = if (grid == snapGrid) KoalaCyan else RetroTextPrimary
+                                        color = if (grid == snapGrid) visuals.accentPrimary else visuals.textPrimary
                                     )
                                 },
                                 modifier = Modifier.testTag("pr_snap_opt_${grid.name}"),
@@ -2633,7 +2709,7 @@ fun PianoRollDialog(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF151416))
+                        .background(visuals.bgPanelDeep)
                         .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                 ) {
                     Box(
@@ -2646,9 +2722,9 @@ fun PianoRollDialog(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Icon(
-                                imageVector = Icons.Default.Undo,
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
                                 contentDescription = "Undo",
-                                tint = if (canUndo) Color.White else RetroTextDisabled,
+                                tint = if (canUndo) Color.White else visuals.textSecondary.copy(alpha = 0.55f),
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
@@ -2656,7 +2732,7 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = if (canUndo) Color.White else RetroTextDisabled
+                                color = if (canUndo) Color.White else visuals.textSecondary.copy(alpha = 0.55f)
                             )
                         }
                     }
@@ -2675,12 +2751,12 @@ fun PianoRollDialog(
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = if (canRedo) Color.White else RetroTextDisabled
+                                color = if (canRedo) Color.White else visuals.textSecondary.copy(alpha = 0.55f)
                             )
                             Icon(
-                                imageVector = Icons.Default.Redo,
+                                imageVector = Icons.AutoMirrored.Filled.Redo,
                                 contentDescription = "Redo",
-                                tint = if (canRedo) Color.White else RetroTextDisabled,
+                                tint = if (canRedo) Color.White else visuals.textSecondary.copy(alpha = 0.55f),
                                 modifier = Modifier.size(14.dp)
                             )
                         }
@@ -2703,7 +2779,7 @@ fun PianoRollDialog(
         }
         AnchoredMiniPopup(
             title = titleText,
-            accentColor = PastelYellow,
+            accentColor = visuals.statusWarning,
             testTag = "pr_track_shift_popup",
             minWidthDp = 240,
             maxWidthDp = 290,
@@ -2724,13 +2800,13 @@ fun PianoRollDialog(
                         fontFamily = HelveticaFontFamily,
                         fontWeight = FontWeight.Black,
                         fontSize = 14.sp,
-                        color = PastelYellow
+                        color = visuals.statusWarning
                     )
                     Text(
                         text = "$targetCount notas",
                         fontFamily = HelveticaFontFamily,
                         fontSize = 9.sp,
-                        color = RetroTextSecondary
+                        color = visuals.textSecondary
                     )
                 }
                 Slider(
@@ -2748,8 +2824,8 @@ fun PianoRollDialog(
                     },
                     valueRange = -1.0f..1.0f,
                     colors = SliderDefaults.colors(
-                        thumbColor = PastelYellow,
-                        activeTrackColor = PastelYellow,
+                        thumbColor = visuals.statusWarning,
+                        activeTrackColor = visuals.statusWarning,
                         inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                     ),
                     modifier = Modifier.testTag("pr_track_shift_slider")
@@ -2768,8 +2844,8 @@ fun PianoRollDialog(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (isActive) PastelYellow else RetroDarkBg)
-                                .border(1.dp, if (isActive) PastelYellow else RetroBorder, RoundedCornerShape(6.dp))
+                                .background(if (isActive) visuals.statusWarning else visuals.bgPrimary)
+                                .border(1.dp, if (isActive) visuals.statusWarning else visuals.borderColor, RoundedCornerShape(6.dp))
                                 .clickable {
                                     sliderVal = preset
                                     val updated = PatternBankUtils.applyTrackShift(
@@ -2807,11 +2883,13 @@ private fun FloatingGlassBtn(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFF232329))
+            .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp)))
+            .background(visuals.bgPanelElevated)
+            .border(1.dp, visuals.borderColor, RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp)))
             .clickable { onClick() }
             .padding(horizontal = 8.dp)
             .testTag(tag),
@@ -2819,7 +2897,7 @@ private fun FloatingGlassBtn(
     ) {
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = visuals.bodyFont,
             fontWeight = FontWeight.SemiBold,
             fontSize = 9.sp,
             color = accent,
@@ -2835,6 +2913,7 @@ private fun GroupBarButton(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -2845,14 +2924,14 @@ private fun GroupBarButton(
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp)))
                 .background(accent.copy(alpha = 0.16f))
-                .border(1.dp, accent, RoundedCornerShape(4.dp))
+                .border(1.dp, accent, RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp)))
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Text(
                 text = label,
-                fontFamily = HelveticaFontFamily,
+                fontFamily = visuals.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 9.sp,
                 color = accent,
@@ -2874,6 +2953,7 @@ private fun KoalaNoteContextBubble(
     onDelete: () -> Unit,
     onShiftPlus70: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(modifier = Modifier.size(width = 16.dp, height = 8.dp)) {
             val path = Path().apply {
@@ -2882,12 +2962,13 @@ private fun KoalaNoteContextBubble(
                 lineTo(0f, size.height)
                 close()
             }
-            drawPath(path, Color.White)
+            drawPath(path, visuals.bgPopup)
         }
 
         Surface(
-            color = Color.White,
-            shape = RoundedCornerShape(6.dp),
+            color = visuals.bgPopup,
+            shape = RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)),
+            border = androidx.compose.foundation.BorderStroke(1.dp, visuals.borderColor),
             shadowElevation = 8.dp
         ) {
             Row(
@@ -2926,6 +3007,7 @@ private fun BubbleActionItem(
     tag: String,
     onClick: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -2936,10 +3018,10 @@ private fun BubbleActionItem(
     ) {
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = visuals.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 10.sp,
-            color = KoalaCoral,
+            color = visuals.accentSecondary,
             maxLines = 1
         )
     }
@@ -2947,11 +3029,12 @@ private fun BubbleActionItem(
 
 @Composable
 private fun BubbleDivider() {
+    val visuals = LocalPadForgeVisuals.current
     Box(
         modifier = Modifier
             .width(1.dp)
             .height(26.dp)
-            .background(Color(0xFFE0D8DC))
+            .background(visuals.borderColor)
     )
 }
 
@@ -2998,3 +3081,26 @@ internal fun computeResizedNoteDurationTicks(
     }
     return targetTicks.coerceIn(1, maxDuration)
 }
+
+/**
+ * Computes the updated scroll offset after zooming from [oldZoom] to [newZoom]
+ * so that the content coordinate [centroidContentPx] (the midpoint between the
+ * user's two fingers) stays anchored at the exact same screen pixel.
+ */
+internal fun computeFocalZoomScroll(
+    oldScrollPx: Int,
+    centroidContentPx: Float,
+    oldZoom: Float,
+    newZoom: Float,
+    maxScrollPx: Int
+): Int {
+    if (oldZoom <= 0.0001f || newZoom <= 0.0001f || !centroidContentPx.isFinite()) {
+        return oldScrollPx.coerceIn(0, maxScrollPx.coerceAtLeast(0))
+    }
+    val screenPos = centroidContentPx - oldScrollPx
+    val ratio = newZoom / oldZoom
+    val scaledCentroid = centroidContentPx * ratio
+    val targetScroll = (scaledCentroid - screenPos).roundToInt()
+    return targetScroll.coerceIn(0, maxScrollPx.coerceAtLeast(0))
+}
+

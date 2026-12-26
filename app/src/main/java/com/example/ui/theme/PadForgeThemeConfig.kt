@@ -19,7 +19,8 @@ enum class AppThemeStyle(
     RETRO_KOALA("Retro Koala", "Warm burgundy pads, coral trim & classic sampler vibe", false),
     DARK_HARDWARE_SYNTH("Dark Hardware Synth", "Obsidian smoked glass, OLED cyan/amber LEDs & studio depth", true),
     LOGIC_PRO("Logic Pro", "Graphite studio slate, Logic blue/emerald MIDI regions & crisp dividers", false),
-    EIGHT_BIT_LITE("8-Bit Lite", "Ultra-light flat pixel palette, zero animations or gradients", false, isLowPower = true)
+    EIGHT_BIT_LITE("8-Bit Lite", "Ultra-light flat pixel palette, zero animations or gradients", false, isLowPower = true),
+    STUDIO_LIGHT("Studio Light", "Crisp white/daylight studio palette with subtle tonal contrast", false)
 }
 
 enum class Wp8Accent(val id: String, val label: String, val color: Color, val secondary: Color) {
@@ -55,6 +56,7 @@ data class PadForgeVisualTokens(
     val isWp8: Boolean,
     val isBitwig: Boolean,
     val isGlass: Boolean = false,
+    val isLight: Boolean = false,
     // Harmonic mini-editor tokens (PadInlineEditor + TimelineClipEditor)
     val editorBg: Color,
     val editorAccent: Color,
@@ -64,7 +66,62 @@ data class PadForgeVisualTokens(
     val editorControlText: Color,
     val editorWaveformBg: Color,
     val editorBorder: Color
-)
+) {
+    /** Slightly recessed contrast shade derived purely from the active theme surface. */
+    val bgPanelDeep: Color
+        get() = androidx.compose.ui.graphics.lerp(bgPrimary, bgPanel, 0.42f)
+
+    /** Slightly elevated contrast shade derived purely from the active theme panel/surface. */
+    val bgPanelElevated: Color
+        get() = androidx.compose.ui.graphics.lerp(bgPanel, bgSurface, 0.65f)
+
+    /** Slightly higher-contrast popup surface derived from the active theme. */
+    val bgPopup: Color
+        get() = androidx.compose.ui.graphics.lerp(bgPanel, bgSurface, 0.45f)
+
+    /** Crisp foreground color guaranteed to contrast cleanly on accentPrimary. */
+    val onAccentPrimary: Color
+        get() = if (colorLuminance(accentPrimary) > 0.48f) Color(0xFF0E1014) else Color.White
+
+    /** Crisp foreground color guaranteed to contrast cleanly on accentSecondary. */
+    val onAccentSecondary: Color
+        get() = if (colorLuminance(accentSecondary) > 0.48f) Color(0xFF0E1014) else Color.White
+
+    /** Subtle grid line derived from textPrimary alpha for both Light and Dark themes. */
+    val gridLineSubtle: Color
+        get() = textPrimary.copy(alpha = if (isLight) 0.10f else 0.08f)
+
+    /** Stronger bar/beat divider line derived from textPrimary alpha. */
+    val gridLineStrong: Color
+        get() = textPrimary.copy(alpha = if (isLight) 0.24f else 0.20f)
+
+    /** Guaranteed legible foreground on loaded pad tiles across Light, Dark, and custom accents. */
+    val onTileLoaded: Color
+        get() = if (colorLuminance(bgTileLoaded) > 0.48f) Color(0xFF0E1014) else Color.White
+
+    /** Guaranteed legible foreground on editorControlSurface across all themes. */
+    val onEditorSurface: Color
+        get() = if (colorLuminance(editorControlSurface) > 0.48f) Color(0xFF0E1014) else Color.White
+
+    /** Guaranteed legible foreground on waveform background. */
+    val onWaveformBg: Color
+        get() = if (colorLuminance(editorWaveformBg) > 0.52f) Color(0xFF12151B) else Color(0xFFF3F6FA)
+
+    /** Subtle overlay scrim derived cleanly for light/dark themes. */
+    val scrimOverlay: Color
+        get() = if (isLight) Color.Black.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.55f)
+
+    /** Semantic positive / active status color tuned for legibility on current theme. */
+    val statusPositive: Color
+        get() = if (isLight) Color(0xFF0D8A56) else Color(0xFF34D388)
+
+    /** Semantic warning / highlight status color tuned for legibility on current theme. */
+    val statusWarning: Color
+        get() = if (isLight) Color(0xFFB86E00) else Color(0xFFFFC145)
+}
+
+private fun colorLuminance(c: Color): Float =
+    0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
 
 fun resolveVisualTokens(
     style: AppThemeStyle,
@@ -269,6 +326,40 @@ fun resolveVisualTokens(
             editorWaveformBg = Color(0xFF0C1014),
             editorBorder = Color(0xFF3E5568)
         )
+
+        AppThemeStyle.STUDIO_LIGHT -> PadForgeVisualTokens(
+            style = style,
+            wp8Accent = wp8Accent,
+            liveTilesEnabled = false,
+            bgPrimary = Color(0xFFF3F5F8),
+            bgTopBar = Color(0xFFFFFFFF),
+            bgPanel = Color(0xFFEAECEF),
+            bgSurface = Color(0xFFE0E4E9),
+            bgTileEmpty = Color(0xFFE5E8ED),
+            bgTileLoaded = wp8Accent.color,
+            borderColor = Color(0xFFC7CDD6),
+            accentPrimary = wp8Accent.color,
+            accentSecondary = Color(0xFFE04F5F),
+            accentRecord = Color(0xFFD92D3A),
+            textPrimary = Color(0xFF171A1F),
+            textSecondary = Color(0xFF565E6B),
+            cornerRadiusDp = 6.dp,
+            padTileCornerDp = 6.dp,
+            titleFont = HelveticaFontFamily,
+            bodyFont = HelveticaFontFamily,
+            isWp8 = false,
+            isBitwig = false,
+            isGlass = false,
+            isLight = true,
+            editorBg = Color(0xFFF8F9FB),
+            editorAccent = wp8Accent.color,
+            editorSecondaryAccent = Color(0xFFE04F5F),
+            editorTabInactive = Color(0xFFDDE1E7),
+            editorControlSurface = Color(0xFFFFFFFF),
+            editorControlText = Color(0xFF171A1F),
+            editorWaveformBg = Color(0xFFE8ECF2),
+            editorBorder = Color(0xFFC2C8D1)
+        )
     }
 }
 
@@ -325,4 +416,13 @@ class ThemePreferencesStore(context: Context) {
     fun saveBgDimAlpha(alpha: Float) {
         prefs.edit().putFloat("bg_dim_alpha", alpha.coerceIn(0.15f, 0.92f)).apply()
     }
+
+    fun loadUiScaleDpi(): Float = clampUiScaleDpi(prefs.getFloat("ui_scale_dpi", 1.0f))
+
+    fun saveUiScaleDpi(scale: Float) {
+        prefs.edit().putFloat("ui_scale_dpi", clampUiScaleDpi(scale)).apply()
+    }
 }
+
+fun clampUiScaleDpi(scale: Float): Float = scale.coerceIn(0.80f, 1.35f)
+

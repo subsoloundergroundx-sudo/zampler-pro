@@ -346,11 +346,11 @@ class ChecklistVerificationTest {
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
             .performClick()
-        composeTestRule.onNodeWithTag("popup_sc_mode_mask")
+        composeTestRule.onNodeWithTag("popup_sc_mode_soothe")
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
             .performClick()
-        composeTestRule.onNodeWithTag("popup_sc_mode_dual")
+        composeTestRule.onNodeWithTag("popup_sc_mode_gullfoss")
             .assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp)
         composeTestRule.onNodeWithTag("popup_sc_source_btn")
@@ -502,10 +502,12 @@ class ChecklistVerificationTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("sequencer_view").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("seq_btn_play").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("seq_btn_record").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("seq_btn_bpm").assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("seq_btn_metronome").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("top_bar_play_btn").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("top_bar_rec_btn").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("top_bar_bpm_btn").assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("top_bar_play_mode_btn").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("seq_btn_piano_pad").assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("seq_btn_piano_roll").assertHeightIsAtLeast(48.dp)
 
         // Verify "Casinha" Pattern Blocks bank shows blocks 0..7 with >= 48dp touch targets
         composeTestRule.onNodeWithTag("seq_pattern_bank").assertIsDisplayed()
@@ -1347,25 +1349,17 @@ class ChecklistVerificationTest {
         composeTestRule.onNodeWithTag("tab_sequencer").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("seq_btn_master_rec").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        // Single-tap M-REC in TopBar starts/stops recording directly
+        composeTestRule.onNodeWithTag("top_bar_mrec_btn").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.mainClock.advanceTimeBy(400L)
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("top_bar_mrec_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithText("STOP", useUnmergedTree = true).assertIsDisplayed()
 
-        composeTestRule.onNodeWithTag("master_rec_config_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("master_rec_cfg_bus").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("master_rec_cfg_pads").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("master_rec_cfg_midi").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("master_rec_cfg_auto").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithTag("master_rec_cfg_quantize").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-
-        composeTestRule.onNodeWithTag("master_rec_start_btn").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        composeTestRule.onNodeWithTag("top_bar_mrec_btn").performClick()
+        composeTestRule.mainClock.advanceTimeBy(400L)
         composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("master_rec_config_dialog").assertDoesNotExist()
-        composeTestRule.onNodeWithText("EXPORT").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("seq_btn_master_rec").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("M-REC").assertIsDisplayed()
+        composeTestRule.onNodeWithText("M-REC", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test

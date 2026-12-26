@@ -22,13 +22,17 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import com.example.core.ViewportCameraController
+import com.example.core.isBeatRangeVisible
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -45,6 +49,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -64,6 +69,8 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.NativeEngine
+import com.example.audio.CapturedAutomationEvent
+import com.example.audio.CapturedPadEvent
 import com.example.project.AutomationTargetType
 import com.example.project.PatternSlotConfig
 import com.example.project.TimelineAutomationClip
@@ -110,6 +117,7 @@ fun TimelineView(
     playheadBeat: Float,
     loopEnabled: Boolean = false,
     onTogglePlay: () -> Unit,
+    onStopAll: () -> Unit = { NativeEngine.stopAll() },
     onToggleLoop: () -> Unit = {},
     onSeekBeat: (Float) -> Unit = { NativeEngine.seekTimelineBeat(it) },
     onRequestAddAudio: () -> Unit,
@@ -135,6 +143,10 @@ fun TimelineView(
     onOpenRenderDialog: () -> Unit = {},
     requestedSelectedAutoClipId: String? = null,
     onConsumeRequestedAutoClipId: () -> Unit = {},
+    isRecording: Boolean = false,
+    liveRecStartBeat: Float = 0f,
+    liveRecordedNotes: List<CapturedPadEvent> = emptyList(),
+    liveRecordedAutomations: List<CapturedAutomationEvent> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
@@ -183,6 +195,21 @@ fun TimelineView(
 
     val hScrollState = rememberScrollState()
     val vScrollState = rememberScrollState()
+    val cameraController = remember { ViewportCameraController(initialZoomX = 36f, initialZoomY = 68f) }
+    var cameraLodTier by remember { mutableIntStateOf(ViewportCameraController.LOD_MID) }
+    var cameraGestureActive by remember { mutableStateOf(false) }
+    // GPU-only pinch preview states: zero measure/layout/recomposition during active 2-finger pinch
+    var pinchPreviewScaleX by remember { mutableFloatStateOf(1f) }
+    var pinchPreviewScaleY by remember { mutableFloatStateOf(1f) }
+    var pinchPreviewPivotX by remember { mutableFloatStateOf(0.5f) }
+    var pinchPreviewPivotY by remember { mutableFloatStateOf(0.5f) }
+
+    val viewStartBeat by remember(beatWidthPx) {
+        derivedStateOf { (hScrollState.value.toFloat() / beatWidthPx.coerceAtLeast(1f)).coerceAtLeast(0f) }
+    }
+    val viewEndBeat by remember(beatWidthPx, viewportWidthPx) {
+        derivedStateOf { ((hScrollState.value.toFloat() + viewportWidthPx.toFloat()) / beatWidthPx.coerceAtLeast(1f)).coerceAtLeast(4f) }
+    }
 
     LaunchedEffect(requestedSelectedAutoClipId, automationClips) {
         val targetId = requestedSelectedAutoClipId ?: return@LaunchedEffect
@@ -305,11 +332,14 @@ fun TimelineView(
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Stop Song" else "Play Song",
+                    contentDescription = if (isPlaying) "Pause Song" else "Play Song",
                     tint = Color.White,
                     modifier = Modifier.size(22.dp)
                 )
             }
+
+            // Koala-style Stop All (kills voices, Synfonex & FX tails without muting)
+            TimelineStopAllButton(onStopAll = onStopAll)
 
             // Loop toggle
             Box(
@@ -719,15 +749,15 @@ fun TimelineView(
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(v.cornerRadiusDp))
                         .background(v.bgSurface)
-                        .border(1.dp, Color(0xFFFFB300), RoundedCornerShape(v.cornerRadiusDp))
+                        .border(1.dp, v.accentSecondary, RoundedCornerShape(v.cornerRadiusDp))
                         .clickable { showAddAutoMenu = true }
                         .padding(horizontal = 8.dp)
                         .testTag("timeline_add_auto_btn"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(Icons.Filled.ShowChart, contentDescription = "Add Automation Clip", tint = Color(0xFFFFB300), modifier = Modifier.size(15.dp))
-                    Text("AUTO", fontFamily = HelveticaFontFamily, color = Color(0xFFFFB300), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = "Add Automation Clip", tint = v.accentSecondary, modifier = Modifier.size(15.dp))
+                    Text("AUTO", fontFamily = v.bodyFont, color = v.accentSecondary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 DropdownMenu(expanded = showAddAutoMenu, onDismissRequest = { showAddAutoMenu = false }) {
                     val startB = snapBeat(playheadBeat, snapMode)
@@ -774,6 +804,29 @@ fun TimelineView(
             ) {
                 Icon(Icons.Filled.Download, contentDescription = "Render Song", tint = v.accentPrimary, modifier = Modifier.size(15.dp))
                 Text("RENDER", fontFamily = HelveticaFontFamily, color = v.accentPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            }
+
+            if (isRecording) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(v.accentRecord.copy(alpha = 0.22f))
+                        .border(1.dp, v.accentRecord, RoundedCornerShape(v.cornerRadiusDp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("timeline_live_rec_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "● REC  ${liveRecordedNotes.size} MIDI  •  ${liveRecordedAutomations.size} AUTO",
+                        fontFamily = v.bodyFont,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 9.sp,
+                        color = v.accentRecord,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -1035,26 +1088,42 @@ fun TimelineView(
                         modifier = Modifier
                             .width(gridWidthDp)
                             .height(totalGridHeightDp)
-                            .pointerInput(Unit) {
-                                // Smooth coalesced two-finger pinch-to-zoom up to max sharp mipmap zoom (220dp/beat)
-                                var smoothedZoom = 1f
-                                awaitEachGesture {
-                                    smoothedZoom = 1f
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val pressedCount = event.changes.count { it.pressed }
-                                        if (pressedCount >= 2) {
-                                            val rawZoom = event.calculateZoom()
-                                            smoothedZoom = smoothedZoom * 0.45f + rawZoom * 0.55f
-                                            if (kotlin.math.abs(rawZoom - 1f) > 0.008f) {
-                                                pxPerBeatDp = (pxPerBeatDp * rawZoom.coerceIn(0.82f, 1.22f)).coerceIn(16f, 220f)
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                        if (pressedCount == 0) break
-                                    }
+                            .graphicsLayer {
+                                if (pinchPreviewScaleX != 1f || pinchPreviewScaleY != 1f) {
+                                    scaleX = pinchPreviewScaleX
+                                    scaleY = pinchPreviewScaleY
+                                    transformOrigin = TransformOrigin(pinchPreviewPivotX, pinchPreviewPivotY)
                                 }
                             }
+                            .timelinePinchZoom(
+                                totalBeats = totalBeats,
+                                laneCount = safeLanes.size,
+                                viewportWidthPx = viewportWidthPx,
+                                densityVal = density.density.coerceAtLeast(1f),
+                                hScrollState = hScrollState,
+                                vScrollState = vScrollState,
+                                cameraController = cameraController,
+                                getZoomX = { pxPerBeatDp },
+                                getZoomY = { laneHeightRawDp },
+                                onPreview = { sx, sy, px, py, lod ->
+                                    pinchPreviewScaleX = sx
+                                    pinchPreviewScaleY = sy
+                                    pinchPreviewPivotX = px
+                                    pinchPreviewPivotY = py
+                                    cameraLodTier = lod
+                                },
+                                onGestureActive = { active ->
+                                    cameraGestureActive = active
+                                    com.example.core.PerformanceScheduler.setHeavyGestureActive(active)
+                                },
+                                onCommit = { zx, zy, lod ->
+                                    pinchPreviewScaleX = 1f
+                                    pinchPreviewScaleY = 1f
+                                    pxPerBeatDp = zx
+                                    laneHeightRawDp = zy
+                                    cameraLodTier = lod
+                                }
+                            )
                             .pointerInput(beatWidthPx, laneHeightPx, snapMode, pxPerBeatDp) {
                                 detectTapGestures(
                                     onTap = { offset ->
@@ -1125,8 +1194,18 @@ fun TimelineView(
                             }
                         }
 
-                        // Render Audio Sample Clips
-                        tracks.filter { it.isLoaded }.forEach { track ->
+                        // Render Visible Audio Sample Clips (viewport-culled for 60-120fps scrolling & pinch)
+                        tracks.filter { track ->
+                            track.isLoaded && (
+                                selectedItem == SelectedTimelineItem.AudioClip(track.trackIndex) ||
+                                    isBeatRangeVisible(
+                                        track.startBeat,
+                                        effectiveAudioClipBeats(track, projectBpm),
+                                        viewStartBeat,
+                                        viewEndBeat
+                                    )
+                                )
+                        }.forEach { track ->
                             key(track.trackIndex) {
                                 val laneIdx = track.laneIndex.coerceIn(0, safeLanes.lastIndex)
                                 val laneColor = if (v.style == AppThemeStyle.LOGIC_PRO) Color(0xFF3B93E0) else laneAccentColor(safeLanes[laneIdx].colorIndex)
@@ -1411,8 +1490,11 @@ fun TimelineView(
                             }
                         }
 
-                        // Render Pattern Clips
-                        patternClips.forEach { clip ->
+                        // Render Visible Pattern Clips (viewport-culled)
+                        patternClips.filter { clip ->
+                            selectedItem == SelectedTimelineItem.PatternClip(clip.clipId) ||
+                                isBeatRangeVisible(clip.startBeat, clip.lengthBeats, viewStartBeat, viewEndBeat)
+                        }.forEach { clip ->
                             key(clip.clipId) {
                                 val laneIdx = clip.laneIndex.coerceIn(0, safeLanes.lastIndex)
                                 val laneColor = if (v.style == AppThemeStyle.LOGIC_PRO) Color(0xFF2EC46E) else laneAccentColor((safeLanes[laneIdx].colorIndex + 3) % 8)
@@ -1625,219 +1707,59 @@ fun TimelineView(
                             }
                         }
 
-                        // Render Automation Clips
-                        automationClips.forEach { clip ->
+                        // Render Visible Automation Clips (viewport-culled)
+                        automationClips.filter { clip ->
+                            selectedItem == SelectedTimelineItem.AutomationClip(clip.clipId) ||
+                                isBeatRangeVisible(clip.startBeat, clip.lengthBeats, viewStartBeat, viewEndBeat)
+                        }.forEach { clip ->
                             key(clip.clipId) {
-                                val laneIdx = clip.laneIndex.coerceIn(0, safeLanes.lastIndex)
-                                val clipColor = Color(clip.colorHex)
-                                val isSelected = selectedItem == SelectedTimelineItem.AutomationClip(clip.clipId)
-                                val isMultiSelected = "a:${clip.clipId}" in multiSelectedIds
-                                var dragOffsetX by remember { mutableFloatStateOf(0f) }
-                                var dragOffsetY by remember { mutableFloatStateOf(0f) }
-                                var resizeDeltaX by remember { mutableFloatStateOf(0f) }
-                                var isDragging by remember { mutableStateOf(false) }
-
-                                val currentClip by rememberUpdatedState(clip)
-                                val currentSnap by rememberUpdatedState(snapMode)
-                                val currentBeatPx by rememberUpdatedState(beatWidthPx)
-                                val currentLanePx by rememberUpdatedState(laneHeightPx)
-                                val currentPxPerBeatDp by rememberUpdatedState(pxPerBeatDp)
-                                val currentSliceTool by rememberUpdatedState(sliceToolActive)
-                                val currentMultiSelect by rememberUpdatedState(multiSelectMode)
-
-                                val displayBeats = (clip.lengthBeats + resizeDeltaX / beatWidthPx).coerceAtLeast(0.5f)
-                                val baseLeftDp = (clip.startBeat * pxPerBeatDp).dp
-                                val widthDp = max(48f, displayBeats * pxPerBeatDp).dp
-                                val baseTopDp = laneHeightDp * laneIdx + 2.dp
-                                val handleWidthDp = if (widthDp < 64.dp) 12.dp else 16.dp
-
-                                Box(
-                                    modifier = Modifier
-                                        .zIndex(if (isDragging) 10f else if (isSelected) 2f else 1f)
-                                        .offset(x = baseLeftDp, y = baseTopDp)
-                                        .graphicsLayer {
-                                            translationX = dragOffsetX
-                                            translationY = dragOffsetY
+                                TimelineAutomationClipItem(
+                                    clip = clip,
+                                    laneCount = safeLanes.size,
+                                    isSelected = selectedItem == SelectedTimelineItem.AutomationClip(clip.clipId),
+                                    isMultiSelected = "a:${clip.clipId}" in multiSelectedIds,
+                                    snapMode = snapMode,
+                                    pxPerBeatDp = pxPerBeatDp,
+                                    beatWidthPx = beatWidthPx,
+                                    laneHeightDp = laneHeightDp,
+                                    laneHeightPx = laneHeightPx,
+                                    sliceToolActive = sliceToolActive,
+                                    multiSelectMode = multiSelectMode,
+                                    cameraLodTier = cameraLodTier,
+                                    onTapSelect = { c, tapX ->
+                                        if (sliceToolActive) {
+                                            val rawSplit = c.startBeat + (tapX / beatWidthPx.coerceAtLeast(1f))
+                                            val splitBeat = if (snapMode == TimelineSnap.NONE) rawSplit else snapBeat(rawSplit, snapMode, pxPerBeatDp)
+                                            sliceAutomationDefault(c, splitBeat)
+                                        } else if (multiSelectMode) {
+                                            val keyId = "a:${c.clipId}"
+                                            multiSelectedIds = if (keyId in multiSelectedIds) multiSelectedIds - keyId else multiSelectedIds + keyId
+                                        } else {
+                                            selectedItem = SelectedTimelineItem.AutomationClip(c.clipId)
                                         }
-                                        .width(widthDp)
-                                        .height(laneHeightDp - 4.dp)
-                                        .clip(RoundedCornerShape(v.cornerRadiusDp))
-                                        .background(if (clip.mute) Color.DarkGray else clipColor.copy(alpha = 0.22f))
-                                        .border(
-                                            if (isSelected || isMultiSelected) 2.dp else 1.dp,
-                                            if (isMultiSelected) v.accentSecondary else if (isSelected) Color.White else if (sliceToolActive) v.accentRecord else clipColor,
-                                            RoundedCornerShape(v.cornerRadiusDp)
-                                        )
-                                        .pointerInput(clip.clipId) {
-                                            detectTapGestures(
-                                                onTap = { tapOffset ->
-                                                    val c = currentClip
-                                                    if (currentSliceTool) {
-                                                        val rawSplit = c.startBeat + (tapOffset.x / currentBeatPx.coerceAtLeast(1f))
-                                                        val splitBeat = if (currentSnap == TimelineSnap.NONE) rawSplit else snapBeat(rawSplit, currentSnap, currentPxPerBeatDp)
-                                                        sliceAutomationDefault(c, splitBeat)
-                                                    } else if (currentMultiSelect) {
-                                                        val key = "a:${c.clipId}"
-                                                        multiSelectedIds = if (key in multiSelectedIds) multiSelectedIds - key else multiSelectedIds + key
-                                                    } else {
-                                                        selectedItem = SelectedTimelineItem.AutomationClip(c.clipId)
-                                                    }
-                                                },
-                                                onDoubleTap = {
-                                                    selectedItem = SelectedTimelineItem.AutomationClip(currentClip.clipId)
-                                                },
-                                                onLongPress = {
-                                                    val c = currentClip
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    selectedItem = SelectedTimelineItem.AutomationClip(c.clipId)
-                                                    contextTarget = ClipContextTarget.Automation(c)
-                                                }
-                                            )
-                                        }
-                                        .pointerInput(clip.clipId) {
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    if (!currentSliceTool) {
-                                                        isDragging = true
-                                                        selectedItem = SelectedTimelineItem.AutomationClip(currentClip.clipId)
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    if (isDragging) {
-                                                        val c = currentClip
-                                                        val bPx = currentBeatPx.coerceAtLeast(1f)
-                                                        val lPx = currentLanePx.coerceAtLeast(1f)
-                                                        val newStart = snapBeat(c.startBeat + dragOffsetX / bPx, currentSnap, currentPxPerBeatDp)
-                                                        val newLane = (c.laneIndex + (dragOffsetY / lPx).roundToInt()).coerceIn(0, 7)
-                                                        dragOffsetX = 0f
-                                                        dragOffsetY = 0f
-                                                        isDragging = false
-                                                        onUpdateAutomationClip(c.copy(startBeat = newStart, laneIndex = newLane))
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    dragOffsetX = 0f
-                                                    dragOffsetY = 0f
-                                                    isDragging = false
-                                                }
-                                            ) { change, dragAmount ->
-                                                if (!currentSliceTool) {
-                                                    change.consume()
-                                                    dragOffsetX += dragAmount.x
-                                                    dragOffsetY += dragAmount.y
-                                                }
-                                            }
-                                        }
-                                        .testTag("timeline_auto_clip_${clip.clipId}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(20.dp)
-                                            .zIndex(3f)
-                                            .background(clipColor.copy(alpha = 0.92f))
-                                            .padding(start = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = if (clip.mute) "MUTE • ${clip.name}" else "AUTO: ${clip.name}",
-                                            fontFamily = HelveticaFontFamily,
-                                            color = Color.Black,
-                                            fontSize = 8.sp,
-                                            fontWeight = FontWeight.Black,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .width(26.dp)
-                                                .fillMaxHeight()
-                                                .registerPopupAnchor("timeline_auto_gear_${clip.clipId}")
-                                                .clickable {
-                                                    PopupAnchorRegistry.activateKey("timeline_auto_gear_${clip.clipId}")
-                                                    selectedItem = SelectedTimelineItem.AutomationClip(clip.clipId)
-                                                    contextTarget = ClipContextTarget.Automation(clip)
-                                                }
-                                                .testTag("timeline_auto_gear_${clip.clipId}"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Filled.Settings, contentDescription = "Automation Clip Options", tint = Color.Black, modifier = Modifier.size(12.dp))
-                                        }
-                                    }
-
-                                    // Envelope Curve Preview
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(top = 21.dp, bottom = 3.dp, start = 3.dp, end = handleWidthDp)
-                                    ) {
-                                        val pts = clip.points.sortedBy { it.beatOffset }
-                                        if (pts.isNotEmpty()) {
-                                            val lenB = clip.lengthBeats.coerceAtLeast(0.25f)
-                                            val w = size.width
-                                            val h = size.height
-                                            val stroke = Path()
-                                            val fill = Path()
-                                            val x0 = (pts.first().beatOffset / lenB).coerceIn(0f, 1f) * w
-                                            val y0 = (1f - pts.first().valueNorm) * h
-                                            stroke.moveTo(0f, y0)
-                                            stroke.lineTo(x0, y0)
-                                            fill.moveTo(0f, h)
-                                            fill.lineTo(0f, y0)
-                                            fill.lineTo(x0, y0)
-                                            pts.drop(1).forEach { pt ->
-                                                val px = (pt.beatOffset / lenB).coerceIn(0f, 1f) * w
-                                                val py = (1f - pt.valueNorm) * h
-                                                stroke.lineTo(px, py)
-                                                fill.lineTo(px, py)
-                                            }
-                                            val lastY = (1f - pts.last().valueNorm) * h
-                                            stroke.lineTo(w, lastY)
-                                            fill.lineTo(w, lastY)
-                                            fill.lineTo(w, h)
-                                            fill.close()
-                                            drawPath(fill, color = clipColor.copy(alpha = 0.28f))
-                                            drawPath(stroke, color = Color.White, style = Stroke(width = 1.8.dp.toPx()))
-                                        }
-                                    }
-
-                                    // Right-edge resize handle strictly BELOW header
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .zIndex(2f)
-                                            .width(handleWidthDp)
-                                            .height((laneHeightDp - 24.dp).coerceAtLeast(18.dp))
-                                            .background(Color.White.copy(alpha = 0.16f))
-                                            .pointerInput(clip.clipId) {
-                                                detectDragGestures(
-                                                    onDragStart = { selectedItem = SelectedTimelineItem.AutomationClip(currentClip.clipId) },
-                                                    onDragEnd = {
-                                                        val c = currentClip
-                                                        val bPx = currentBeatPx.coerceAtLeast(1f)
-                                                        val rawLen = c.lengthBeats + resizeDeltaX / bPx
-                                                        val snappedLen = max(0.5f, snapBeat(rawLen, currentSnap, currentPxPerBeatDp))
-                                                        val scale = (snappedLen / c.lengthBeats.coerceAtLeast(0.25f))
-                                                        val rescaledPts = c.points.map {
-                                                            it.copy(beatOffset = (it.beatOffset * scale).coerceIn(0f, snappedLen))
-                                                        }
-                                                        resizeDeltaX = 0f
-                                                        onUpdateAutomationClip(c.copy(lengthBeats = snappedLen, points = rescaledPts))
-                                                    },
-                                                    onDragCancel = { resizeDeltaX = 0f }
-                                                ) { change, dragAmount ->
-                                                    change.consume()
-                                                    resizeDeltaX += dragAmount.x
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("↔", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
+                                    },
+                                    onSelect = { selectedItem = SelectedTimelineItem.AutomationClip(it.clipId) },
+                                    onOpenContext = { c ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedItem = SelectedTimelineItem.AutomationClip(c.clipId)
+                                        contextTarget = ClipContextTarget.Automation(c)
+                                    },
+                                    onUpdateClip = onUpdateAutomationClip
+                                )
                             }
+                        }
+
+                        // Live Performance Recording Overlay (real-time MIDI notes & knob/fader automation curves)
+                        if (isRecording) {
+                            TimelineLiveRecordingOverlay(
+                                beatWidthPx = beatWidthPx,
+                                laneHeightDp = laneHeightDp,
+                                numLanes = safeLanes.size.coerceAtLeast(1),
+                                playheadBeat = playheadBeat,
+                                liveRecStartBeat = liveRecStartBeat,
+                                liveRecordedNotes = liveRecordedNotes,
+                                liveRecordedAutomations = liveRecordedAutomations
+                            )
                         }
 
                         // Live Playhead Vertical Line
@@ -1891,89 +1813,37 @@ fun TimelineView(
         }
     }
 
-    // Floating Ruler Range Selection Action Pop-Up (Duplicate / Delete / Clear / Merge)
-    val rsPop = rangeStartBeat
-    val rePop = rangeEndBeat
-    if (showRangePopup && rsPop != null && rePop != null && rePop - rsPop >= 0.25f) {
-        val clearSelection = {
+    TimelineRangePopupHost(
+        showRangePopup = showRangePopup,
+        rangeStartBeat = rangeStartBeat,
+        rangeEndBeat = rangeEndBeat,
+        tracks = tracks,
+        patternClips = patternClips,
+        automationClips = automationClips,
+        projectBpm = projectBpm,
+        onClearSelection = {
             rangeStartBeat = null
             rangeEndBeat = null
             showRangePopup = false
-        }
-        TimelineRangeActionPopup(
-            rangeStart = rsPop,
-            rangeEnd = rePop,
-            onDuplicate = {
-                val rangeLen = rePop - rsPop
-                patternClips.filter { patternOverlapsRange(it, rsPop, rePop) }.forEach { pc ->
-                    onAddPatternClip(pc.copy(clipId = UUID.randomUUID().toString(), startBeat = pc.startBeat + rangeLen))
-                }
-                automationClips.filter { automationOverlapsRange(it, rsPop, rePop) }.forEach { ac ->
-                    onAddAutomationClip(ac.copy(clipId = UUID.randomUUID().toString(), startBeat = ac.startBeat + rangeLen))
-                }
-                tracks.filter { audioOverlapsRange(it, projectBpm, rsPop, rePop) }.forEach { tr ->
-                    onCloneAudioTrack?.invoke(tr)
-                }
-                clearSelection()
-            },
-            onDelete = {
-                patternClips.filter { patternOverlapsRange(it, rsPop, rePop) }.forEach { onRemovePatternClip(it.clipId) }
-                automationClips.filter { automationOverlapsRange(it, rsPop, rePop) }.forEach { onRemoveAutomationClip(it.clipId) }
-                tracks.filter { audioOverlapsRange(it, projectBpm, rsPop, rePop) }.forEach { onRemoveTrack(it.trackIndex) }
-                selectedItem = null
-                clearSelection()
-            },
-            onClear = {
-                // Trim overlapping edges cleanly or remove clips completely inside the range
-                patternClips.filter { patternOverlapsRange(it, rsPop, rePop) }.forEach { pc ->
-                    val end = pc.startBeat + pc.lengthBeats
-                    when {
-                        pc.startBeat >= rsPop && end <= rePop -> onRemovePatternClip(pc.clipId)
-                        pc.startBeat < rsPop && end > rePop -> slicePatternDefault(pc, rsPop)
-                        pc.startBeat < rsPop -> onUpdatePatternClip(pc.copy(lengthBeats = (rsPop - pc.startBeat).coerceAtLeast(0.25f)))
-                        else -> onUpdatePatternClip(pc.copy(startBeat = rePop, lengthBeats = (end - rePop).coerceAtLeast(0.25f)))
-                    }
-                }
-                automationClips.filter { automationOverlapsRange(it, rsPop, rePop) }.forEach { ac ->
-                    val end = ac.startBeat + ac.lengthBeats
-                    when {
-                        ac.startBeat >= rsPop && end <= rePop -> onRemoveAutomationClip(ac.clipId)
-                        ac.startBeat < rsPop && end > rePop -> sliceAutomationDefault(ac, rsPop)
-                        ac.startBeat < rsPop -> onUpdateAutomationClip(ac.copy(lengthBeats = (rsPop - ac.startBeat).coerceAtLeast(0.25f)))
-                        else -> onUpdateAutomationClip(ac.copy(startBeat = rePop, lengthBeats = (end - rePop).coerceAtLeast(0.25f)))
-                    }
-                }
-                tracks.filter { audioOverlapsRange(it, projectBpm, rsPop, rePop) }.forEach { tr ->
-                    val end = tr.startBeat + effectiveAudioClipBeats(tr, projectBpm)
-                    if (tr.startBeat >= rsPop && end <= rePop) {
-                        onRemoveTrack(tr.trackIndex)
-                    } else if (tr.startBeat < rsPop) {
-                        val len = (rsPop - tr.startBeat).coerceAtLeast(0.25f)
-                        NativeEngine.setTimelineTrackParam(tr.trackIndex, NativeEngine.TIMELINE_PARAM_LENGTH_BEATS, len)
-                        onUpdateTrack(tr.copy(lengthBeats = len))
-                    } else {
-                        val len = (end - rePop).coerceAtLeast(0.25f)
-                        NativeEngine.setTimelineTrackParam(tr.trackIndex, NativeEngine.TIMELINE_PARAM_START_BEAT, rePop)
-                        NativeEngine.setTimelineTrackParam(tr.trackIndex, NativeEngine.TIMELINE_PARAM_LENGTH_BEATS, len)
-                        onUpdateTrack(tr.copy(startBeat = rePop, lengthBeats = len))
-                    }
-                }
-                clearSelection()
-            },
-            onMergeConsolidate = {
-                val patInRange = patternClips.firstOrNull { patternOverlapsRange(it, rsPop, rePop) }
-                if (patInRange != null && onConsolidatePatternClip != null) {
-                    onConsolidatePatternClip(patInRange)
-                }
-                clearSelection()
-            },
-            onDismiss = clearSelection,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 60.dp)
-                .zIndex(40f)
-        )
-    }
+        },
+        onClearSelectedItem = { selectedItem = null },
+        onAddPatternClip = onAddPatternClip,
+        onUpdatePatternClip = onUpdatePatternClip,
+        onRemovePatternClip = onRemovePatternClip,
+        onSlicePatternDefault = ::slicePatternDefault,
+        onAddAutomationClip = onAddAutomationClip,
+        onUpdateAutomationClip = onUpdateAutomationClip,
+        onRemoveAutomationClip = onRemoveAutomationClip,
+        onSliceAutomationDefault = ::sliceAutomationDefault,
+        onUpdateTrack = onUpdateTrack,
+        onRemoveTrack = onRemoveTrack,
+        onCloneAudioTrack = onCloneAudioTrack,
+        onConsolidatePatternClip = onConsolidatePatternClip,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 60.dp)
+            .zIndex(40f)
+    )
 
     // Floating Draggable & Resizable FL Studio Sampler Editor Overlay (Timeline stays visible underneath!)
     val activeAudioPopup = audioPopupTrackIndex?.let { idx -> tracks.firstOrNull { it.trackIndex == idx && it.isLoaded } }
@@ -1997,6 +1867,97 @@ fun TimelineView(
     }
     } // End root Timeline overlay Box
 
+    TimelineOverlayDialogs(
+        insertPrompt = insertPrompt,
+        onDismissInsertPrompt = { insertPrompt = null },
+        contextTarget = contextTarget,
+        onDismissContextTarget = { contextTarget = null },
+        renameTarget = renameTarget,
+        onSetRenameTarget = { renameTarget = it },
+        renamingLane = renamingLane,
+        onDismissRenamingLane = { renamingLane = null },
+        patternBank = patternBank,
+        activePatternIndex = activePatternIndex,
+        projectBpm = projectBpm,
+        selectedItem = selectedItem,
+        onSetSelectedItem = { selectedItem = it },
+        onSetAudioPopupTrackIndex = { audioPopupTrackIndex = it },
+        onAddPatternClip = onAddPatternClip,
+        onUpdatePatternClip = onUpdatePatternClip,
+        onRemovePatternClip = onRemovePatternClip,
+        onMakePatternClipUnique = onMakePatternClipUnique,
+        onConsolidatePatternClip = onConsolidatePatternClip,
+        onEditPatternInSequencer = onEditPatternInSequencer,
+        onOpenPatternPianoRoll = onOpenPatternPianoRoll,
+        onRequestAddAudio = onRequestAddAudio,
+        onRequestAddAudioAt = onRequestAddAudioAt,
+        onUpdateTrack = onUpdateTrack,
+        onRemoveTrack = onRemoveTrack,
+        onCloneAudioTrack = onCloneAudioTrack,
+        onMakeAudioTrackUnique = onMakeAudioTrackUnique,
+        onSliceAudioTrack = onSliceAudioTrack,
+        onAddAutomationClip = onAddAutomationClip,
+        onUpdateAutomationClip = onUpdateAutomationClip,
+        onRemoveAutomationClip = onRemoveAutomationClip,
+        onUpdateLane = onUpdateLane,
+        onAddQuickAutomation = { beat, laneIdx ->
+            addQuickAutomationClip(
+                label = "MASTER VOLUME",
+                targetType = AutomationTargetType.GLOBAL_PARAM,
+                targetParamId = NativeEngine.PARAM_MASTER_GAIN,
+                minVal = 0f,
+                maxVal = 1.5f,
+                defaultNorm = 0.65f,
+                colorHex = 0xFFFFB300L,
+                startBeat = beat,
+                laneIndex = laneIdx
+            )
+        },
+        onSlicePatternDefault = ::slicePatternDefault,
+        onSliceAutomationDefault = ::sliceAutomationDefault
+    )
+}
+
+@Composable
+private fun TimelineOverlayDialogs(
+    insertPrompt: Pair<Float, Int>?,
+    onDismissInsertPrompt: () -> Unit,
+    contextTarget: ClipContextTarget?,
+    onDismissContextTarget: () -> Unit,
+    renameTarget: RenameTarget?,
+    onSetRenameTarget: (RenameTarget?) -> Unit,
+    renamingLane: TimelineLaneConfig?,
+    onDismissRenamingLane: () -> Unit,
+    patternBank: List<PatternSlotConfig>,
+    activePatternIndex: Int,
+    projectBpm: Float,
+    selectedItem: SelectedTimelineItem?,
+    onSetSelectedItem: (SelectedTimelineItem?) -> Unit,
+    onSetAudioPopupTrackIndex: (Int?) -> Unit,
+    onAddPatternClip: (TimelinePatternClip) -> Unit,
+    onUpdatePatternClip: (TimelinePatternClip) -> Unit,
+    onRemovePatternClip: (String) -> Unit,
+    onMakePatternClipUnique: ((TimelinePatternClip) -> Unit)?,
+    onConsolidatePatternClip: ((TimelinePatternClip) -> Unit)?,
+    onEditPatternInSequencer: (Int) -> Unit,
+    onOpenPatternPianoRoll: (Int) -> Unit,
+    onRequestAddAudio: () -> Unit,
+    onRequestAddAudioAt: ((startBeat: Float, laneIndex: Int) -> Unit)?,
+    onUpdateTrack: (TimelineTrackConfig) -> Unit,
+    onRemoveTrack: (Int) -> Unit,
+    onCloneAudioTrack: ((TimelineTrackConfig) -> Unit)?,
+    onMakeAudioTrackUnique: ((TimelineTrackConfig) -> Unit)?,
+    onSliceAudioTrack: ((TimelineTrackConfig, Float) -> Unit)?,
+    onAddAutomationClip: (TimelineAutomationClip) -> Unit,
+    onUpdateAutomationClip: (TimelineAutomationClip) -> Unit,
+    onRemoveAutomationClip: (String) -> Unit,
+    onUpdateLane: (TimelineLaneConfig) -> Unit,
+    onAddQuickAutomation: (beat: Float, laneIdx: Int) -> Unit,
+    onSlicePatternDefault: (TimelinePatternClip, Float) -> Unit,
+    onSliceAutomationDefault: (TimelineAutomationClip, Float) -> Unit
+) {
+    val v = LocalPadForgeVisuals.current
+
     // Long-press on empty lane / timeline gear -> compact anchored floating pop-up
     insertPrompt?.let { (beat, laneIdx) ->
         AnchoredMiniPopup(
@@ -2005,7 +1966,7 @@ fun TimelineView(
             testTag = "timeline_insert_popup",
             minWidthDp = 192,
             maxWidthDp = 236,
-            onDismiss = { insertPrompt = null }
+            onDismiss = onDismissInsertPrompt
         ) {
             val slot = patternBank.getOrNull(activePatternIndex)
             val patBeats = ((slot?.lengthSteps ?: 16) / 4f).coerceAtLeast(1f)
@@ -2025,8 +1986,8 @@ fun TimelineView(
                             lengthBeats = patBeats
                         )
                         onAddPatternClip(newClip)
-                        selectedItem = SelectedTimelineItem.PatternClip(newClip.clipId)
-                        insertPrompt = null
+                        onSetSelectedItem(SelectedTimelineItem.PatternClip(newClip.clipId))
+                        onDismissInsertPrompt()
                     }
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2044,7 +2005,7 @@ fun TimelineView(
                     .background(v.accentPrimary.copy(alpha = 0.22f))
                     .border(1.dp, v.accentPrimary, RoundedCornerShape(v.cornerRadiusDp))
                     .clickable {
-                        insertPrompt = null
+                        onDismissInsertPrompt()
                         onRequestAddAudioAt?.invoke(beat, laneIdx) ?: onRequestAddAudio()
                     }
                     .padding(horizontal = 10.dp),
@@ -2060,28 +2021,18 @@ fun TimelineView(
                     .fillMaxWidth()
                     .sizeIn(minHeight = 48.dp)
                     .clip(RoundedCornerShape(v.cornerRadiusDp))
-                    .background(Color(0xFFFFB300).copy(alpha = 0.20f))
-                    .border(1.dp, Color(0xFFFFB300), RoundedCornerShape(v.cornerRadiusDp))
+                    .background(v.editorAccent.copy(alpha = 0.20f))
+                    .border(1.dp, v.editorAccent, RoundedCornerShape(v.cornerRadiusDp))
                     .clickable {
-                        addQuickAutomationClip(
-                            label = "MASTER VOLUME",
-                            targetType = AutomationTargetType.GLOBAL_PARAM,
-                            targetParamId = NativeEngine.PARAM_MASTER_GAIN,
-                            minVal = 0f,
-                            maxVal = 1.5f,
-                            defaultNorm = 0.65f,
-                            colorHex = 0xFFFFB300L,
-                            startBeat = beat,
-                            laneIndex = laneIdx
-                        )
-                        insertPrompt = null
+                        onAddQuickAutomation(beat, laneIdx)
+                        onDismissInsertPrompt()
                     }
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.ShowChart, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(16.dp))
-                Text("AUTO CLIPE", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = "Add Automation Clip", tint = v.editorAccent, modifier = Modifier.size(16.dp))
+                Text("AUTO CLIP", fontFamily = v.bodyFont, color = v.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -2095,7 +2046,7 @@ fun TimelineView(
         }
         DarkGlassPopupDialog(
             title = popupTitle,
-            onDismiss = { contextTarget = null },
+            onDismiss = onDismissContextTarget,
             testTag = "tl_clip_glass_popup"
         ) {
             when (target) {
@@ -2108,7 +2059,7 @@ fun TimelineView(
                         tint = v.editorAccent,
                         testTag = "tl_ctx_clone",
                         onClick = {
-                            contextTarget = null
+                            onDismissContextTarget()
                             if (onMakePatternClipUnique != null) {
                                 onMakePatternClipUnique(clip)
                             } else {
@@ -2128,7 +2079,7 @@ fun TimelineView(
                             tint = Color(0xFF7BE07A),
                             testTag = "tl_ctx_consolidate"
                         ) {
-                            contextTarget = null
+                            onDismissContextTarget()
                             onConsolidatePatternClip(clip)
                         }
                     }
@@ -2138,8 +2089,8 @@ fun TimelineView(
                         tint = v.accentPrimary,
                         testTag = "tl_ctx_rename"
                     ) {
-                        contextTarget = null
-                        renameTarget = RenameTarget.Pattern(clip)
+                        onDismissContextTarget()
+                        onSetRenameTarget(RenameTarget.Pattern(clip))
                     }
                     DarkGlassActionRow(
                         label = "CUT / SLICE",
@@ -2147,8 +2098,8 @@ fun TimelineView(
                         tint = Color(0xFFFFB300),
                         testTag = "tl_ctx_cut"
                     ) {
-                        contextTarget = null
-                        slicePatternDefault(clip, clip.startBeat + clip.lengthBeats * 0.5f)
+                        onDismissContextTarget()
+                        onSlicePatternDefault(clip, clip.startBeat + clip.lengthBeats * 0.5f)
                     }
                     DarkGlassActionRow(
                         label = if (hasNotes) "EDIT (PIANO ROLL)" else "EDIT (SEQUENCER)",
@@ -2156,17 +2107,17 @@ fun TimelineView(
                         tint = v.accentSecondary,
                         testTag = "tl_ctx_edit"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         if (hasNotes) onOpenPatternPianoRoll(clip.patternIndex)
                         else onEditPatternInSequencer(clip.patternIndex)
                     }
                     DarkGlassActionRow(
                         label = if (clip.mute) "UNMUTE" else "MUTE",
-                        icon = Icons.Filled.VolumeOff,
+                        icon = Icons.AutoMirrored.Filled.VolumeOff,
                         tint = v.textSecondary,
                         testTag = "tl_ctx_mute"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         onUpdatePatternClip(clip.copy(mute = !clip.mute))
                     }
                     DarkGlassActionRow(
@@ -2175,8 +2126,8 @@ fun TimelineView(
                         tint = v.accentRecord,
                         testTag = "tl_ctx_delete"
                     ) {
-                        contextTarget = null
-                        if (selectedItem == SelectedTimelineItem.PatternClip(clip.clipId)) selectedItem = null
+                        onDismissContextTarget()
+                        if (selectedItem == SelectedTimelineItem.PatternClip(clip.clipId)) onSetSelectedItem(null)
                         onRemovePatternClip(clip.clipId)
                     }
                 }
@@ -2186,10 +2137,10 @@ fun TimelineView(
                     DarkGlassActionRow(
                         label = "MAKE UNIQUE",
                         icon = Icons.Filled.ContentCopy,
-                        tint = Color(0xFF4FC3F7),
+                        tint = v.accentSecondary,
                         testTag = "tl_ctx_make_unique"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         onMakeAudioTrackUnique?.invoke(track) ?: onCloneAudioTrack?.invoke(track)
                     }
                     DarkGlassActionRow(
@@ -2198,7 +2149,7 @@ fun TimelineView(
                         tint = v.editorAccent,
                         testTag = "tl_ctx_clone"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         onCloneAudioTrack?.invoke(track)
                     }
                     DarkGlassActionRow(
@@ -2207,16 +2158,16 @@ fun TimelineView(
                         tint = v.accentPrimary,
                         testTag = "tl_ctx_rename"
                     ) {
-                        contextTarget = null
-                        renameTarget = RenameTarget.Audio(track)
+                        onDismissContextTarget()
+                        onSetRenameTarget(RenameTarget.Audio(track))
                     }
                     DarkGlassActionRow(
                         label = "CUT / SLICE",
                         icon = Icons.Filled.ContentCut,
-                        tint = Color(0xFFFFB300),
+                        tint = v.editorAccent,
                         testTag = "tl_ctx_cut"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         onSliceAudioTrack?.invoke(track, track.startBeat + clipBeats * 0.5f)
                     }
                     DarkGlassActionRow(
@@ -2225,17 +2176,17 @@ fun TimelineView(
                         tint = v.accentSecondary,
                         testTag = "tl_ctx_edit"
                     ) {
-                        contextTarget = null
-                        selectedItem = SelectedTimelineItem.AudioClip(track.trackIndex)
-                        audioPopupTrackIndex = track.trackIndex
+                        onDismissContextTarget()
+                        onSetSelectedItem(SelectedTimelineItem.AudioClip(track.trackIndex))
+                        onSetAudioPopupTrackIndex(track.trackIndex)
                     }
                     DarkGlassActionRow(
                         label = if (track.mute) "UNMUTE" else "MUTE",
-                        icon = Icons.Filled.VolumeOff,
+                        icon = Icons.AutoMirrored.Filled.VolumeOff,
                         tint = v.textSecondary,
                         testTag = "tl_ctx_mute"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         val nextMute = !track.mute
                         NativeEngine.setTimelineTrackParam(track.trackIndex, NativeEngine.TIMELINE_PARAM_MUTE, if (nextMute) 1f else 0f)
                         onUpdateTrack(track.copy(mute = nextMute))
@@ -2246,8 +2197,8 @@ fun TimelineView(
                         tint = v.accentRecord,
                         testTag = "tl_ctx_delete"
                     ) {
-                        contextTarget = null
-                        if (selectedItem == SelectedTimelineItem.AudioClip(track.trackIndex)) selectedItem = null
+                        onDismissContextTarget()
+                        if (selectedItem == SelectedTimelineItem.AudioClip(track.trackIndex)) onSetSelectedItem(null)
                         onRemoveTrack(track.trackIndex)
                     }
                 }
@@ -2259,7 +2210,7 @@ fun TimelineView(
                         tint = v.editorAccent,
                         testTag = "tl_ctx_clone"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         onAddAutomationClip(
                             clip.copy(
                                 clipId = UUID.randomUUID().toString(),
@@ -2273,34 +2224,34 @@ fun TimelineView(
                         tint = v.accentPrimary,
                         testTag = "tl_ctx_rename"
                     ) {
-                        contextTarget = null
-                        renameTarget = RenameTarget.Automation(clip)
+                        onDismissContextTarget()
+                        onSetRenameTarget(RenameTarget.Automation(clip))
                     }
                     DarkGlassActionRow(
                         label = "CUT / SLICE",
                         icon = Icons.Filled.ContentCut,
-                        tint = Color(0xFFFFB300),
+                        tint = v.editorAccent,
                         testTag = "tl_ctx_cut"
                     ) {
-                        contextTarget = null
-                        sliceAutomationDefault(clip, clip.startBeat + clip.lengthBeats * 0.5f)
+                        onDismissContextTarget()
+                        onSliceAutomationDefault(clip, clip.startBeat + clip.lengthBeats * 0.5f)
                     }
                     DarkGlassActionRow(
                         label = "EDIT CURVE",
-                        icon = Icons.Filled.ShowChart,
+                        icon = Icons.AutoMirrored.Filled.ShowChart,
                         tint = Color(clip.colorHex),
                         testTag = "tl_ctx_edit"
                     ) {
-                        contextTarget = null
-                        selectedItem = SelectedTimelineItem.AutomationClip(clip.clipId)
+                        onDismissContextTarget()
+                        onSetSelectedItem(SelectedTimelineItem.AutomationClip(clip.clipId))
                     }
                     DarkGlassActionRow(
                         label = if (clip.mute) "UNMUTE" else "MUTE",
-                        icon = Icons.Filled.VolumeOff,
+                        icon = Icons.AutoMirrored.Filled.VolumeOff,
                         tint = v.textSecondary,
                         testTag = "tl_ctx_mute"
                     ) {
-                        contextTarget = null
+                        onDismissContextTarget()
                         onUpdateAutomationClip(clip.copy(mute = !clip.mute))
                     }
                     DarkGlassActionRow(
@@ -2309,8 +2260,8 @@ fun TimelineView(
                         tint = v.accentRecord,
                         testTag = "tl_ctx_delete"
                     ) {
-                        contextTarget = null
-                        if (selectedItem == SelectedTimelineItem.AutomationClip(clip.clipId)) selectedItem = null
+                        onDismissContextTarget()
+                        if (selectedItem == SelectedTimelineItem.AutomationClip(clip.clipId)) onSetSelectedItem(null)
                         onRemoveAutomationClip(clip.clipId)
                     }
                 }
@@ -2333,9 +2284,9 @@ fun TimelineView(
                     is RenameTarget.Pattern -> onUpdatePatternClip(rt.clip.copy(customName = newName))
                     is RenameTarget.Automation -> onUpdateAutomationClip(rt.clip.copy(name = newName.ifBlank { rt.clip.name }))
                 }
-                renameTarget = null
+                onSetRenameTarget(null)
             },
-            onDismiss = { renameTarget = null }
+            onDismiss = { onSetRenameTarget(null) }
         )
     }
 
@@ -2344,9 +2295,536 @@ fun TimelineView(
             lane = lane,
             onConfirm = { newName ->
                 onUpdateLane(lane.copy(name = newName))
-                renamingLane = null
+                onDismissRenamingLane()
             },
-            onDismiss = { renamingLane = null }
+            onDismiss = onDismissRenamingLane
         )
     }
+}
+
+@Composable
+private fun TimelineStopAllButton(onStopAll: () -> Unit) {
+    val v = LocalPadForgeVisuals.current
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(v.cornerRadiusDp))
+            .background(v.bgSurface)
+            .border(1.dp, v.accentRecord.copy(alpha = 0.75f), RoundedCornerShape(v.cornerRadiusDp))
+            .clickable { onStopAll() }
+            .testTag("timeline_stop_all_btn"),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Stop,
+            contentDescription = "Stop All Audio",
+            tint = v.accentRecord,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+private fun Modifier.timelinePinchZoom(
+    totalBeats: Int,
+    laneCount: Int,
+    viewportWidthPx: Int,
+    densityVal: Float,
+    hScrollState: androidx.compose.foundation.ScrollState,
+    vScrollState: androidx.compose.foundation.ScrollState,
+    cameraController: ViewportCameraController,
+    getZoomX: () -> Float,
+    getZoomY: () -> Float,
+    onPreview: (scaleX: Float, scaleY: Float, pivotX: Float, pivotY: Float, lod: Int) -> Unit,
+    onGestureActive: (Boolean) -> Unit,
+    onCommit: (zoomX: Float, zoomY: Float, lod: Int) -> Unit
+): Modifier = pointerInput(totalBeats, viewportWidthPx, laneCount) {
+    awaitEachGesture {
+        var didPinch = false
+        val startZoomX = getZoomX()
+        val startZoomY = getZoomY()
+        val startScrollX = hScrollState.value.toFloat()
+        val startScrollY = vScrollState.value.toFloat()
+        var targetZoomX = startZoomX
+        var targetZoomY = startZoomY
+        var anchorBeat = 0f
+        var anchorLocalX = 0f
+        var pivotX = 0.5f
+        var pivotY = 0.5f
+        var lastTsNanos = System.nanoTime()
+        cameraController.syncFromExternal(
+            zoomX = startZoomX,
+            zoomY = startZoomY,
+            panX = startScrollX,
+            panY = startScrollY
+        )
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressedCount = event.changes.count { it.pressed }
+            if (pressedCount >= 2) {
+                val rawZoom = event.calculateZoom()
+                val panDelta = event.calculatePan()
+                val centroid = event.calculateCentroid(useCurrent = true)
+                if (kotlin.math.abs(rawZoom - 1f) > 0.004f || kotlin.math.abs(panDelta.x) > 0.5f) {
+                    if (!didPinch) {
+                        didPinch = true
+                        onGestureActive(true)
+                        val gridW = (totalBeats * startZoomX * densityVal).coerceAtLeast(1f)
+                        val gridH = (laneCount * startZoomY * densityVal).coerceAtLeast(1f)
+                        anchorBeat = (centroid.x / (startZoomX * densityVal).coerceAtLeast(1f)).coerceAtLeast(0f)
+                        anchorLocalX = (centroid.x - startScrollX).coerceAtLeast(0f)
+                        pivotX = (centroid.x / gridW).coerceIn(0f, 1f)
+                        pivotY = (centroid.y / gridH).coerceIn(0f, 1f)
+                    }
+                    val nowNanos = System.nanoTime()
+                    val dt = ((nowNanos - lastTsNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    lastTsNanos = nowNanos
+                    val vw = viewportWidthPx.toFloat().coerceAtLeast(1f)
+                    val maxPanX = (totalBeats * targetZoomX * densityVal - vw).coerceAtLeast(0f)
+                    val maxPanY = (laneCount * targetZoomY * densityVal - 100f).coerceAtLeast(0f)
+                    cameraController.accumulator.onPinchMove(
+                        scaleDelta = rawZoom.coerceIn(0.84f, 1.20f),
+                        focalX = centroid.x - startScrollX,
+                        focalY = centroid.y - startScrollY,
+                        viewportW = vw,
+                        viewportH = (size.height.toFloat()).coerceAtLeast(1f)
+                    )
+                    cameraController.accumulator.onPanMove(panDelta.x, 0f)
+                    val snap = cameraController.publishFrame(dt, vw, maxPanX, maxPanY, densityVal)
+                    targetZoomX = snap.zoomX
+                    targetZoomY = snap.zoomY
+                    onPreview(
+                        (targetZoomX / startZoomX.coerceAtLeast(1f)).coerceIn(0.25f, 4f),
+                        (targetZoomY / startZoomY.coerceAtLeast(1f)).coerceIn(0.55f, 2.2f),
+                        pivotX,
+                        pivotY,
+                        snap.lodTier
+                    )
+                    event.changes.forEach { it.consume() }
+                }
+            }
+            if (pressedCount == 0) {
+                if (didPinch) {
+                    val nextScrollX = (anchorBeat * targetZoomX * densityVal - anchorLocalX)
+                        .coerceIn(0f, (totalBeats * targetZoomX * densityVal).coerceAtLeast(0f))
+                    val deltaPan = nextScrollX - hScrollState.value.toFloat()
+                    if (kotlin.math.abs(deltaPan) > 0.5f) {
+                        hScrollState.dispatchRawDelta(deltaPan)
+                    }
+                    cameraController.clearGestureActive()
+                    onCommit(targetZoomX, targetZoomY, cameraController.current().lodTier)
+                    onGestureActive(false)
+                }
+                break
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineAutomationClipItem(
+    clip: TimelineAutomationClip,
+    laneCount: Int,
+    isSelected: Boolean,
+    isMultiSelected: Boolean,
+    snapMode: TimelineSnap,
+    pxPerBeatDp: Float,
+    beatWidthPx: Float,
+    laneHeightDp: Dp,
+    laneHeightPx: Float,
+    sliceToolActive: Boolean,
+    multiSelectMode: Boolean,
+    cameraLodTier: Int,
+    onTapSelect: (TimelineAutomationClip, Float) -> Unit,
+    onSelect: (TimelineAutomationClip) -> Unit,
+    onOpenContext: (TimelineAutomationClip) -> Unit,
+    onUpdateClip: (TimelineAutomationClip) -> Unit
+) {
+    val v = LocalPadForgeVisuals.current
+    val laneIdx = clip.laneIndex.coerceIn(0, (laneCount - 1).coerceAtLeast(0))
+    val clipColor = Color(clip.colorHex)
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var resizeDeltaX by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    val currentClip by rememberUpdatedState(clip)
+    val currentSnap by rememberUpdatedState(snapMode)
+    val currentBeatPx by rememberUpdatedState(beatWidthPx)
+    val currentLanePx by rememberUpdatedState(laneHeightPx)
+    val currentPxPerBeatDp by rememberUpdatedState(pxPerBeatDp)
+    val currentSliceTool by rememberUpdatedState(sliceToolActive)
+
+    val displayBeats = (clip.lengthBeats + resizeDeltaX / beatWidthPx.coerceAtLeast(1f)).coerceAtLeast(0.5f)
+    val baseLeftDp = (clip.startBeat * pxPerBeatDp).dp
+    val widthDp = max(48f, displayBeats * pxPerBeatDp).dp
+    val baseTopDp = laneHeightDp * laneIdx + 2.dp
+    val handleWidthDp = if (widthDp < 64.dp) 12.dp else 16.dp
+
+    Box(
+        modifier = Modifier
+            .zIndex(if (isDragging) 10f else if (isSelected) 2f else 1f)
+            .offset(x = baseLeftDp, y = baseTopDp)
+            .graphicsLayer {
+                translationX = dragOffsetX
+                translationY = dragOffsetY
+            }
+            .width(widthDp)
+            .height(laneHeightDp - 4.dp)
+            .clip(RoundedCornerShape(v.cornerRadiusDp))
+            .background(if (clip.mute) Color.DarkGray else clipColor.copy(alpha = 0.22f))
+            .border(
+                if (isSelected || isMultiSelected) 2.dp else 1.dp,
+                if (isMultiSelected) v.accentSecondary else if (isSelected) Color.White else if (sliceToolActive) v.accentRecord else clipColor,
+                RoundedCornerShape(v.cornerRadiusDp)
+            )
+            .pointerInput(clip.clipId) {
+                detectTapGestures(
+                    onTap = { tapOffset -> onTapSelect(currentClip, tapOffset.x) },
+                    onDoubleTap = { onSelect(currentClip) },
+                    onLongPress = { onOpenContext(currentClip) }
+                )
+            }
+            .pointerInput(clip.clipId) {
+                detectDragGestures(
+                    onDragStart = {
+                        if (!currentSliceTool) {
+                            isDragging = true
+                            onSelect(currentClip)
+                        }
+                    },
+                    onDragEnd = {
+                        if (isDragging) {
+                            val c = currentClip
+                            val bPx = currentBeatPx.coerceAtLeast(1f)
+                            val lPx = currentLanePx.coerceAtLeast(1f)
+                            val newStart = snapBeat(c.startBeat + dragOffsetX / bPx, currentSnap, currentPxPerBeatDp)
+                            val newLane = (c.laneIndex + (dragOffsetY / lPx).roundToInt()).coerceIn(0, 7)
+                            dragOffsetX = 0f
+                            dragOffsetY = 0f
+                            isDragging = false
+                            onUpdateClip(c.copy(startBeat = newStart, laneIndex = newLane))
+                        }
+                    },
+                    onDragCancel = {
+                        dragOffsetX = 0f
+                        dragOffsetY = 0f
+                        isDragging = false
+                    }
+                ) { change, dragAmount ->
+                    if (!currentSliceTool) {
+                        change.consume()
+                        dragOffsetX += dragAmount.x
+                        dragOffsetY += dragAmount.y
+                    }
+                }
+            }
+            .testTag("timeline_auto_clip_${clip.clipId}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp)
+                .zIndex(3f)
+                .background(clipColor.copy(alpha = 0.92f))
+                .padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (clip.mute) "MUTE • ${clip.name}" else "AUTO: ${clip.name}",
+                fontFamily = HelveticaFontFamily,
+                color = Color.Black,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .width(26.dp)
+                    .fillMaxHeight()
+                    .registerPopupAnchor("timeline_auto_gear_${clip.clipId}")
+                    .clickable {
+                        PopupAnchorRegistry.activateKey("timeline_auto_gear_${clip.clipId}")
+                        onOpenContext(clip)
+                    }
+                    .testTag("timeline_auto_gear_${clip.clipId}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Settings, contentDescription = "Automation Clip Options", tint = Color.Black, modifier = Modifier.size(12.dp))
+            }
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 21.dp, bottom = 3.dp, start = 3.dp, end = handleWidthDp)
+        ) {
+            val pts = if (cameraLodTier == ViewportCameraController.LOD_MACRO && !isSelected) {
+                emptyList()
+            } else {
+                clip.points.sortedBy { it.beatOffset }
+            }
+            if (pts.isNotEmpty()) {
+                val lenB = clip.lengthBeats.coerceAtLeast(0.25f)
+                val w = size.width
+                val h = size.height
+                val stroke = Path()
+                val fill = Path()
+                val x0 = (pts.first().beatOffset / lenB).coerceIn(0f, 1f) * w
+                val y0 = (1f - pts.first().valueNorm) * h
+                stroke.moveTo(0f, y0)
+                stroke.lineTo(x0, y0)
+                fill.moveTo(0f, h)
+                fill.lineTo(0f, y0)
+                fill.lineTo(x0, y0)
+                pts.drop(1).forEach { pt ->
+                    val px = (pt.beatOffset / lenB).coerceIn(0f, 1f) * w
+                    val py = (1f - pt.valueNorm) * h
+                    stroke.lineTo(px, py)
+                    fill.lineTo(px, py)
+                }
+                val lastY = (1f - pts.last().valueNorm) * h
+                stroke.lineTo(w, lastY)
+                fill.lineTo(w, lastY)
+                fill.lineTo(w, h)
+                fill.close()
+                drawPath(fill, color = clipColor.copy(alpha = 0.28f))
+                drawPath(stroke, color = Color.White, style = Stroke(width = 1.8.dp.toPx()))
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .zIndex(2f)
+                .width(handleWidthDp)
+                .height((laneHeightDp - 24.dp).coerceAtLeast(18.dp))
+                .background(Color.White.copy(alpha = 0.16f))
+                .pointerInput(clip.clipId) {
+                    detectDragGestures(
+                        onDragStart = { onSelect(currentClip) },
+                        onDragEnd = {
+                            val c = currentClip
+                            val bPx = currentBeatPx.coerceAtLeast(1f)
+                            val rawLen = c.lengthBeats + resizeDeltaX / bPx
+                            val snappedLen = max(0.5f, snapBeat(rawLen, currentSnap, currentPxPerBeatDp))
+                            val scale = (snappedLen / c.lengthBeats.coerceAtLeast(0.25f))
+                            val rescaledPts = c.points.map {
+                                it.copy(beatOffset = (it.beatOffset * scale).coerceIn(0f, snappedLen))
+                            }
+                            resizeDeltaX = 0f
+                            onUpdateClip(c.copy(lengthBeats = snappedLen, points = rescaledPts))
+                        },
+                        onDragCancel = { resizeDeltaX = 0f }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        resizeDeltaX += dragAmount.x
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("↔", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun TimelineLiveRecordingOverlay(
+    beatWidthPx: Float,
+    laneHeightDp: Dp,
+    numLanes: Int,
+    playheadBeat: Float,
+    liveRecStartBeat: Float,
+    liveRecordedNotes: List<CapturedPadEvent>,
+    liveRecordedAutomations: List<CapturedAutomationEvent>
+) {
+    val v = LocalPadForgeVisuals.current
+    val density = LocalDensity.current
+    val recAccent = v.accentRecord
+    val midiColor = v.accentPrimary
+    val autoColor = v.accentSecondary
+    val laneH = with(density) { laneHeightDp.toPx() }
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(5f)
+    ) {
+        val startX = liveRecStartBeat.coerceAtLeast(0f) * beatWidthPx
+        val curX = (max(playheadBeat, liveRecStartBeat + 0.25f) * beatWidthPx).coerceAtLeast(startX + 12f)
+        val spanW = (curX - startX).coerceAtLeast(12f)
+
+        drawRect(
+            color = recAccent.copy(alpha = 0.16f),
+            topLeft = Offset(startX, 2f),
+            size = Size(spanW, (laneH - 4f).coerceAtLeast(16f))
+        )
+        drawRect(
+            color = recAccent,
+            topLeft = Offset(startX, 2f),
+            size = Size(spanW, 3f)
+        )
+
+        if (liveRecordedNotes.isNotEmpty()) {
+            val usableH = (laneH - 14f).coerceAtLeast(12f)
+            liveRecordedNotes.forEach { ev ->
+                val nx = ev.beatPos * beatWidthPx
+                val pitchRow = (ev.padIndex + (ev.pitchOffset * 0.25f).toInt()).coerceIn(0, 15)
+                val ny = 8f + (1f - pitchRow / 15f) * usableH
+                val nw = (0.22f * beatWidthPx).coerceAtLeast(6f)
+                val barCol = if (ev.isMidiEvent) midiColor else v.textPrimary
+                drawRect(
+                    color = barCol.copy(alpha = (0.55f + ev.velocity * 0.45f).coerceIn(0.55f, 1f)),
+                    topLeft = Offset(nx, ny),
+                    size = Size(nw, 5f)
+                )
+            }
+        }
+
+        if (liveRecordedAutomations.isNotEmpty()) {
+            val autoLaneTop = (numLanes - 1) * laneH + 2f
+            val autoLaneH = (laneH - 4f).coerceAtLeast(18f)
+            drawRect(
+                color = autoColor.copy(alpha = 0.14f),
+                topLeft = Offset(startX, autoLaneTop),
+                size = Size(spanW, autoLaneH)
+            )
+            val grouped = liveRecordedAutomations.groupBy {
+                it.spec.targetType.ordinal * 10000 + it.spec.targetId * 100 + it.spec.targetParamId
+            }
+            grouped.values.forEach { evs ->
+                val sorted = evs.sortedBy { it.beatPos }
+                if (sorted.size >= 2) {
+                    val path = Path()
+                    val first = sorted.first()
+                    path.moveTo(
+                        first.beatPos * beatWidthPx,
+                        autoLaneTop + 4f + (1f - first.valueNorm) * (autoLaneH - 8f)
+                    )
+                    for (i in 1 until sorted.size) {
+                        val e = sorted[i]
+                        path.lineTo(
+                            e.beatPos * beatWidthPx,
+                            autoLaneTop + 4f + (1f - e.valueNorm) * (autoLaneH - 8f)
+                        )
+                    }
+                    drawPath(
+                        path = path,
+                        color = autoColor,
+                        style = Stroke(width = 2.2.dp.toPx())
+                    )
+                } else if (sorted.size == 1) {
+                    val e = sorted.first()
+                    drawCircle(
+                        color = autoColor,
+                        radius = 4f,
+                        center = Offset(
+                            e.beatPos * beatWidthPx,
+                            autoLaneTop + 4f + (1f - e.valueNorm) * (autoLaneH - 8f)
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineRangePopupHost(
+    showRangePopup: Boolean,
+    rangeStartBeat: Float?,
+    rangeEndBeat: Float?,
+    tracks: List<TimelineTrackConfig>,
+    patternClips: List<TimelinePatternClip>,
+    automationClips: List<TimelineAutomationClip>,
+    projectBpm: Float,
+    onClearSelection: () -> Unit,
+    onClearSelectedItem: () -> Unit,
+    onAddPatternClip: (TimelinePatternClip) -> Unit,
+    onUpdatePatternClip: (TimelinePatternClip) -> Unit,
+    onRemovePatternClip: (String) -> Unit,
+    onSlicePatternDefault: (TimelinePatternClip, Float) -> Unit,
+    onAddAutomationClip: (TimelineAutomationClip) -> Unit,
+    onUpdateAutomationClip: (TimelineAutomationClip) -> Unit,
+    onRemoveAutomationClip: (String) -> Unit,
+    onSliceAutomationDefault: (TimelineAutomationClip, Float) -> Unit,
+    onUpdateTrack: (TimelineTrackConfig) -> Unit,
+    onRemoveTrack: (Int) -> Unit,
+    onCloneAudioTrack: ((TimelineTrackConfig) -> Unit)?,
+    onConsolidatePatternClip: ((TimelinePatternClip) -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    if (!showRangePopup || rangeStartBeat == null || rangeEndBeat == null || rangeEndBeat - rangeStartBeat < 0.25f) return
+    val rsPop = rangeStartBeat
+    val rePop = rangeEndBeat
+    TimelineRangeActionPopup(
+        rangeStart = rsPop,
+        rangeEnd = rePop,
+        onDuplicate = {
+            val rangeLen = rePop - rsPop
+            patternClips.filter { patternOverlapsRange(it, rsPop, rePop) }.forEach { pc ->
+                onAddPatternClip(pc.copy(clipId = UUID.randomUUID().toString(), startBeat = pc.startBeat + rangeLen))
+            }
+            automationClips.filter { automationOverlapsRange(it, rsPop, rePop) }.forEach { ac ->
+                onAddAutomationClip(ac.copy(clipId = UUID.randomUUID().toString(), startBeat = ac.startBeat + rangeLen))
+            }
+            tracks.filter { audioOverlapsRange(it, projectBpm, rsPop, rePop) }.forEach { tr ->
+                onCloneAudioTrack?.invoke(tr)
+            }
+            onClearSelection()
+        },
+        onDelete = {
+            patternClips.filter { patternOverlapsRange(it, rsPop, rePop) }.forEach { onRemovePatternClip(it.clipId) }
+            automationClips.filter { automationOverlapsRange(it, rsPop, rePop) }.forEach { onRemoveAutomationClip(it.clipId) }
+            tracks.filter { audioOverlapsRange(it, projectBpm, rsPop, rePop) }.forEach { onRemoveTrack(it.trackIndex) }
+            onClearSelectedItem()
+            onClearSelection()
+        },
+        onClear = {
+            patternClips.filter { patternOverlapsRange(it, rsPop, rePop) }.forEach { pc ->
+                val end = pc.startBeat + pc.lengthBeats
+                when {
+                    pc.startBeat >= rsPop && end <= rePop -> onRemovePatternClip(pc.clipId)
+                    pc.startBeat < rsPop && end > rePop -> onSlicePatternDefault(pc, rsPop)
+                    pc.startBeat < rsPop -> onUpdatePatternClip(pc.copy(lengthBeats = (rsPop - pc.startBeat).coerceAtLeast(0.25f)))
+                    else -> onUpdatePatternClip(pc.copy(startBeat = rePop, lengthBeats = (end - rePop).coerceAtLeast(0.25f)))
+                }
+            }
+            automationClips.filter { automationOverlapsRange(it, rsPop, rePop) }.forEach { ac ->
+                val end = ac.startBeat + ac.lengthBeats
+                when {
+                    ac.startBeat >= rsPop && end <= rePop -> onRemoveAutomationClip(ac.clipId)
+                    ac.startBeat < rsPop && end > rePop -> onSliceAutomationDefault(ac, rsPop)
+                    ac.startBeat < rsPop -> onUpdateAutomationClip(ac.copy(lengthBeats = (rsPop - ac.startBeat).coerceAtLeast(0.25f)))
+                    else -> onUpdateAutomationClip(ac.copy(startBeat = rePop, lengthBeats = (end - rePop).coerceAtLeast(0.25f)))
+                }
+            }
+            tracks.filter { audioOverlapsRange(it, projectBpm, rsPop, rePop) }.forEach { tr ->
+                val end = tr.startBeat + effectiveAudioClipBeats(tr, projectBpm)
+                if (tr.startBeat >= rsPop && end <= rePop) {
+                    onRemoveTrack(tr.trackIndex)
+                } else if (tr.startBeat < rsPop) {
+                    val len = (rsPop - tr.startBeat).coerceAtLeast(0.25f)
+                    NativeEngine.setTimelineTrackParam(tr.trackIndex, NativeEngine.TIMELINE_PARAM_LENGTH_BEATS, len)
+                    onUpdateTrack(tr.copy(lengthBeats = len))
+                } else {
+                    val len = (end - rePop).coerceAtLeast(0.25f)
+                    NativeEngine.setTimelineTrackParam(tr.trackIndex, NativeEngine.TIMELINE_PARAM_START_BEAT, rePop)
+                    NativeEngine.setTimelineTrackParam(tr.trackIndex, NativeEngine.TIMELINE_PARAM_LENGTH_BEATS, len)
+                    onUpdateTrack(tr.copy(startBeat = rePop, lengthBeats = len))
+                }
+            }
+            onClearSelection()
+        },
+        onMergeConsolidate = {
+            val patInRange = patternClips.firstOrNull { patternOverlapsRange(it, rsPop, rePop) }
+            if (patInRange != null && onConsolidatePatternClip != null) {
+                onConsolidatePatternClip(patInRange)
+            }
+            onClearSelection()
+        },
+        onDismiss = onClearSelection,
+        modifier = modifier
+    )
 }

@@ -90,25 +90,101 @@ class MasterPerformanceCaptureSession {
     @Volatile
     var config: MasterRecorderConfig = MasterRecorderConfig()
         private set
+    @Volatile
+    var liveVersion: Int = 0
+        private set
+    @Volatile
+    var recordingStartBeat: Float = 0f
+        private set
     private var startTimeNs: Long = 0L
     private var bpm: Float = 120f
+    private var beatSupplier: (() -> Float)? = null
+    // Pre-allocated primitive decimation table (zero Long/Float boxing during 120 Hz knob drags)
+    private val autoCacheUsed = BooleanArray(AUTO_CACHE_CAP)
+    private val autoCacheKeys = LongArray(AUTO_CACHE_CAP)
+    private val autoCacheBeats = FloatArray(AUTO_CACHE_CAP)
+    private val autoCacheVals = FloatArray(AUTO_CACHE_CAP)
+    private var autoCacheCursor: Int = 0
     private val noteEvents = mutableListOf<CapturedPadEvent>()
     private val automationEvents = mutableListOf<CapturedAutomationEvent>()
 
-    fun start(cfg: MasterRecorderConfig, projectBpm: Float) {
+    private fun clearAutoCacheLocked() {
+        autoCacheUsed.fill(false)
+        autoCacheCursor = 0
+    }
+
+    private fun findAutoCacheSlotLocked(key: Long): Int {
+        for (i in 0 until AUTO_CACHE_CAP) {
+            if (autoCacheUsed[i] && autoCacheKeys[i] == key) return i
+        }
+        return -1
+    }
+
+    private fun putAutoCacheLocked(slot: Int, key: Long, beat: Float, norm: Float) {
+        val target = if (slot >= 0) slot else {
+            var freeIdx = -1
+            for (i in 0 until AUTO_CACHE_CAP) {
+                if (!autoCacheUsed[i]) {
+                    freeIdx = i
+                    break
+                }
+            }
+            if (freeIdx >= 0) freeIdx else {
+                val evict = autoCacheCursor
+                autoCacheCursor = (autoCacheCursor + 1) % AUTO_CACHE_CAP
+                evict
+            }
+        }
+        autoCacheUsed[target] = true
+        autoCacheKeys[target] = key
+        autoCacheBeats[target] = beat
+        autoCacheVals[target] = norm
+    }
+
+    fun start(
+        cfg: MasterRecorderConfig,
+        projectBpm: Float,
+        startBeat: Float = 0f,
+        playheadBeatSupplier: (() -> Float)? = null
+    ) {
         synchronized(lock) {
             config = cfg
             bpm = projectBpm.coerceIn(40f, 300f)
             startTimeNs = System.nanoTime()
+            recordingStartBeat = startBeat.coerceAtLeast(0f)
+            beatSupplier = playheadBeatSupplier
+            clearAutoCacheLocked()
             noteEvents.clear()
             automationEvents.clear()
+            liveVersion++
             isRecording = true
         }
     }
 
-    private fun currentElapsedBeatsLocked(): Float {
+    fun updateBpm(projectBpm: Float) {
+        synchronized(lock) {
+            bpm = projectBpm.coerceIn(40f, 300f)
+        }
+    }
+
+    private fun currentBeatLocked(): Float {
         val elapsedSec = ((System.nanoTime() - startTimeNs).coerceAtLeast(0L)) / 1_000_000_000.0
-        return (elapsedSec * (bpm / 60.0)).toFloat().coerceAtLeast(0f)
+        val wallBeat = recordingStartBeat + (elapsedSec * (bpm / 60.0)).toFloat().coerceAtLeast(0f)
+        val supplied = beatSupplier?.invoke()
+        // Prefer real Timeline playhead when available and valid; otherwise fall back to wall clock from startBeat
+        return if (supplied != null && supplied >= 0f && supplied.isFinite()) {
+            max(recordingStartBeat, supplied)
+        } else {
+            wallBeat
+        }
+    }
+
+    private fun specHashKey(spec: AutomationTargetSpec): Long {
+        var h = spec.targetType.ordinal.toLong()
+        h = h * 31L + (spec.targetId + 17)
+        h = h * 31L + (spec.targetSubId + 31)
+        h = h * 31L + (spec.targetParamId + 53)
+        return h
     }
 
     fun recordTrigger(
@@ -124,16 +200,17 @@ class MasterPerformanceCaptureSession {
         if (!allowed) return
         synchronized(lock) {
             if (!isRecording) return
-            val beat = beatOverride ?: currentElapsedBeatsLocked()
+            val beat = (beatOverride ?: currentBeatLocked()).coerceAtLeast(0f)
             noteEvents.add(
                 CapturedPadEvent(
                     padIndex = padIndex.coerceIn(0, NativeEngine.NUM_PADS - 1),
                     velocity = velocity.coerceIn(0.05f, 1.0f),
                     pitchOffset = pitchOffset.coerceIn(-36f, 36f),
-                    beatPos = beat.coerceAtLeast(0f),
+                    beatPos = beat,
                     isMidiEvent = isMidiSource
                 )
             )
+            liveVersion++
         }
     }
 
@@ -141,20 +218,44 @@ class MasterPerformanceCaptureSession {
         if (!isRecording || !config.recordAutomationLanes) return
         synchronized(lock) {
             if (!isRecording) return
-            val beat = beatOverride ?: currentElapsedBeatsLocked()
+            val beat = (beatOverride ?: currentBeatLocked()).coerceAtLeast(0f)
+            val norm = spec.currentNormalized().coerceIn(0f, 1f)
+            val key = specHashKey(spec)
+            val slot = findAutoCacheSlotLocked(key)
+            if (slot >= 0 &&
+                kotlin.math.abs(beat - autoCacheBeats[slot]) < 0.02f &&
+                kotlin.math.abs(norm - autoCacheVals[slot]) < 0.005f
+            ) {
+                return
+            }
+            putAutoCacheLocked(slot, key, beat, norm)
             automationEvents.add(
                 CapturedAutomationEvent(
                     spec = spec,
-                    beatPos = beat.coerceAtLeast(0f),
-                    valueNorm = spec.currentNormalized()
+                    beatPos = beat,
+                    valueNorm = norm
                 )
+            )
+            liveVersion++
+        }
+    }
+
+    fun liveSnapshot(): MasterEventLog {
+        synchronized(lock) {
+            val endBeat = currentBeatLocked()
+            val dur = (endBeat - recordingStartBeat).coerceAtLeast(0.25f)
+            return MasterEventLog(
+                noteEvents = noteEvents.toList(),
+                automationEvents = automationEvents.toList(),
+                durationBeats = dur
             )
         }
     }
 
     fun stop(durationBeatsOverride: Float? = null): MasterEventLog {
         synchronized(lock) {
-            val dur = durationBeatsOverride ?: currentElapsedBeatsLocked()
+            val endBeat = currentBeatLocked()
+            val dur = durationBeatsOverride ?: (endBeat - recordingStartBeat).coerceAtLeast(0.25f)
             isRecording = false
             val out = MasterEventLog(
                 noteEvents = noteEvents.toList(),
@@ -163,6 +264,9 @@ class MasterPerformanceCaptureSession {
             )
             noteEvents.clear()
             automationEvents.clear()
+            clearAutoCacheLocked()
+            beatSupplier = null
+            liveVersion++
             return out
         }
     }
@@ -172,7 +276,14 @@ class MasterPerformanceCaptureSession {
             isRecording = false
             noteEvents.clear()
             automationEvents.clear()
+            clearAutoCacheLocked()
+            beatSupplier = null
+            liveVersion++
         }
+    }
+
+    companion object {
+        private const val AUTO_CACHE_CAP = 64
     }
 }
 
@@ -208,11 +319,13 @@ object MasterTimelineCommitter {
         timelineAutomationClips: List<TimelineAutomationClip>,
         timelineLanes: List<TimelineLaneConfig>,
         log: MasterEventLog,
-        autoQuantize: Boolean
+        autoQuantize: Boolean,
+        originBeat: Float? = null
     ): MasterCommitResult {
         var newBank = patternBank
         var committedPatIdx: Int? = null
         var newPatClips = timelinePatternClips
+        val baseBeat = originBeat?.coerceAtLeast(0f)
 
         if (log.noteEvents.isNotEmpty()) {
             val targetIdx = if (patternBank.getOrNull(preferredPatternIndex)?.notes?.isEmpty() == true) {
@@ -221,7 +334,12 @@ object MasterTimelineCommitter {
                 PatternBankUtils.findNextEmptySlotIndex(patternBank, preferredPatternIndex)
                     ?: preferredPatternIndex.coerceIn(0, (patternBank.size - 1).coerceAtLeast(0))
             }
-            val maxBeat = max(log.durationBeats, (log.noteEvents.maxOfOrNull { it.beatPos } ?: 0f) + 0.5f)
+            val relNotes = if (baseBeat != null) {
+                log.noteEvents.map { it.copy(beatPos = (it.beatPos - baseBeat).coerceAtLeast(0f)) }
+            } else {
+                log.noteEvents
+            }
+            val maxBeat = max(log.durationBeats, (relNotes.maxOfOrNull { it.beatPos } ?: 0f) + 0.5f)
             val neededSteps = (ceil(maxBeat * 4f).toInt()).coerceIn(16, PatternBankUtils.MAX_STEPS)
             val normalizedLen = when {
                 neededSteps <= 16 -> 16
@@ -230,7 +348,7 @@ object MasterTimelineCommitter {
                 else -> 128
             }
             val maxTicks = normalizedLen * 2
-            val convertedNotes = log.noteEvents.map { ev ->
+            val convertedNotes = relNotes.map { ev ->
                 val rawFloatStep = ev.beatPos * 4f
                 val (tick, shift) = if (autoQuantize) {
                     val quantizedStep = rawFloatStep.roundToInt().coerceIn(0, normalizedLen - 1)
@@ -257,12 +375,14 @@ object MasterTimelineCommitter {
 
             val laneIdx = timelineLanes.firstOrNull { !it.mute }?.laneIndex ?: 0
             val clipBeats = (normalizedLen / 4f).coerceAtLeast(1f)
-            val clipStart = (timelinePatternClips.maxOfOrNull { it.startBeat + it.lengthBeats } ?: 0f)
+            val clipStart = baseBeat
+                ?: if (timelinePatternClips.isEmpty()) 0f
+                else (timelinePatternClips.maxOfOrNull { it.startBeat + it.lengthBeats } ?: 0f)
             newPatClips = timelinePatternClips + TimelinePatternClip(
                 clipId = UUID.randomUUID().toString(),
                 patternIndex = targetIdx,
                 laneIndex = laneIdx,
-                startBeat = if (timelinePatternClips.isEmpty()) 0f else clipStart,
+                startBeat = clipStart,
                 lengthBeats = clipBeats
             )
         }
@@ -278,8 +398,13 @@ object MasterTimelineCommitter {
                 )
             }
             val autoLaneIdx = timelineLanes.lastOrNull()?.laneIndex ?: 0
-            val clipsToAdd = grouped.values.map { events ->
-                val spec = events.first().spec
+            val clipsToAdd = grouped.values.map { rawEvents ->
+                val spec = rawEvents.first().spec
+                val events = if (baseBeat != null) {
+                    rawEvents.map { it.copy(beatPos = (it.beatPos - baseBeat).coerceAtLeast(0f)) }
+                } else {
+                    rawEvents
+                }
                 val rawLen = max(log.durationBeats, (events.maxOfOrNull { it.beatPos } ?: 0f) + 0.25f)
                 val clipLen = (ceil(rawLen * 4f) / 4f).coerceAtLeast(1f)
                 val pts = events.map { ev ->
@@ -302,7 +427,7 @@ object MasterTimelineCommitter {
                     clipId = UUID.randomUUID().toString(),
                     name = spec.label,
                     laneIndex = autoLaneIdx,
-                    startBeat = 0f,
+                    startBeat = baseBeat ?: 0f,
                     lengthBeats = clipLen,
                     targetType = spec.targetType,
                     targetId = spec.targetId,

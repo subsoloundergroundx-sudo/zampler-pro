@@ -48,6 +48,8 @@ fun AppSettingsDialog(
     onSelectBgScaleMode: (BgScaleMode) -> Unit = {},
     onChangeBgDimAlpha: (Float) -> Unit = {},
     onClearWallpaper: () -> Unit = {},
+    uiScaleDpi: Float = 1.0f,
+    onChangeUiScaleDpi: (Float) -> Unit = {},
     isEngineRunning: Boolean = false,
     onOpenProjectMenu: () -> Unit = {},
     onPanicStop: () -> Unit = {},
@@ -295,6 +297,15 @@ fun AppSettingsDialog(
                         onClick = { onSelectTheme(AppThemeStyle.EIGHT_BIT_LITE) }
                     )
 
+                    // 7. Studio Light (White / Daylight)
+                    ThemeOptionTile(
+                        style = AppThemeStyle.STUDIO_LIGHT,
+                        selected = currentTheme == AppThemeStyle.STUDIO_LIGHT,
+                        previewColor = Color(0xFF0078D7),
+                        testTagName = "theme_option_studio_light",
+                        onClick = { onSelectTheme(AppThemeStyle.STUDIO_LIGHT) }
+                    )
+
                     if (currentTheme == AppThemeStyle.WINDOWS_PHONE_8) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -362,17 +373,73 @@ fun AppSettingsDialog(
                             }
                             Box(
                                 modifier = Modifier
-                                    .background(if (liveTilesEnabled) v.accentPrimary else Color(0xFF2B2B2B))
+                                    .background(if (liveTilesEnabled) v.accentPrimary else v.bgPanelElevated)
+                                    .border(1.dp, if (liveTilesEnabled) v.accentPrimary else v.borderColor)
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = if (liveTilesEnabled) "ON" else "OFF",
-                                    color = Color.White,
+                                    color = if (liveTilesEnabled) v.onTileLoaded else v.textPrimary,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = v.bodyFont
                                 )
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "SIZE DPI (ESCALA DA INTERFACE): ${(uiScaleDpi * 100).toInt()}%",
+                        color = v.accentPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = v.titleFont
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(v.bgSurface)
+                            .border(1.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0.85f to "85%", 1.0f to "100%", 1.15f to "115%", 1.30f to "130%").forEach { (preset, label) ->
+                                val selected = kotlin.math.abs(uiScaleDpi - preset) < 0.03f
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                        .background(if (selected) v.accentPrimary else v.bgPanel)
+                                        .border(1.dp, if (selected) v.accentPrimary else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                        .clickable { onChangeUiScaleDpi(preset) }
+                                        .testTag("settings_dpi_preset_${(preset * 100).toInt()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else v.textPrimary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = v.bodyFont
+                                    )
+                                }
+                            }
+                        }
+                        Slider(
+                            value = uiScaleDpi,
+                            onValueChange = onChangeUiScaleDpi,
+                            valueRange = 0.80f..1.35f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_dpi_slider")
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -601,6 +668,7 @@ private fun ThemeOptionTile(
                         AppThemeStyle.DARK_HARDWARE_SYNTH -> Color(0xFF0A0D12)
                         AppThemeStyle.LOGIC_PRO -> Color(0xFF282A2E)
                         AppThemeStyle.EIGHT_BIT_LITE -> Color(0xFF101418)
+                        AppThemeStyle.STUDIO_LIGHT -> Color(0xFFF3F5F8)
                     }
                 )
                 .border(1.5.dp, previewColor),

@@ -90,12 +90,14 @@ object TimelineArrangementSync {
         val maxVals = FloatArray(count)
         val mutes = IntArray(count)
         val pointCounts = IntArray(count)
+        val patternIndices = IntArray(count) { -1 }
 
         val flatBeatsList = ArrayList<Float>(count * 8)
         val flatValsList = ArrayList<Float>(count * 8)
 
         capped.forEachIndexed { idx, clip ->
-            val laneEnabled = laneActiveMap[clip.laneIndex] ?: true
+            val patIdx = clip.patternIndex
+            val laneEnabled = if (patIdx != null) true else (laneActiveMap[clip.laneIndex] ?: true)
             targetTypes[idx] = clip.targetType.nativeId
             targetIds[idx] = clip.targetId
             targetSubIds[idx] = clip.targetSubId
@@ -105,6 +107,7 @@ object TimelineArrangementSync {
             minVals[idx] = clip.minValue
             maxVals[idx] = clip.maxValue
             mutes[idx] = if (clip.mute || !laneEnabled) 1 else 0
+            patternIndices[idx] = patIdx ?: -1
 
             val sortedPts = clip.points
                 .sortedBy { it.beatOffset }
@@ -128,7 +131,8 @@ object TimelineArrangementSync {
             mutes = mutes,
             pointCounts = pointCounts,
             flatPointBeats = flatBeatsList.toFloatArray(),
-            flatPointValues = flatValsList.toFloatArray()
+            flatPointValues = flatValsList.toFloatArray(),
+            patternIndices = patternIndices
         )
     }
 }

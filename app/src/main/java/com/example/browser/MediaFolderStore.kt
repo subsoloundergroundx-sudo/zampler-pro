@@ -15,6 +15,7 @@ enum class BrowserFileType(val badge: String) {
     MIDI("MID"),
     KIT_ZIP("KIT"),
     PROJECT_JSON("PRJ"),
+    PLUGIN_SYNTH("SYNTH"),
     OTHER("FILE")
 }
 
@@ -37,9 +38,20 @@ data class BrowserEntry(
     val treeUri: Uri? = null
 )
 
+data class BrowserPersistedState(
+    val selectedRootId: String?,
+    val filterName: String,
+    val localStackPaths: List<String>,
+    val safStack: List<Pair<String, String>>
+)
+
 object MediaFolderStore {
     private const val PREFS_NAME = "padforge_media_folders"
     private const val KEY_ROOTS = "saved_roots_json"
+    private const val KEY_LAST_ROOT_ID = "last_selected_root_id"
+    private const val KEY_LAST_FILTER = "last_browser_filter"
+    private const val KEY_LAST_LOCAL_STACK = "last_local_stack_json"
+    private const val KEY_LAST_SAF_STACK = "last_saf_stack_json"
 
     private val AUDIO_EXTS = setOf(
         "wav", "mp3", "ogg", "oga", "flac", "m4a", "aac", "opus",
@@ -48,6 +60,12 @@ object MediaFolderStore {
     private val MIDI_EXTS = setOf("mid", "midi", "smf", "kar")
     private val ZIP_EXTS = setOf("zip", "koala")
 
+    fun getKitsDir(context: Context): File {
+        val dir = File(context.filesDir, "kits")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
     fun getExportsDir(context: Context): File {
         val dir = File(context.filesDir, "exports")
         if (!dir.exists()) dir.mkdirs()
@@ -55,18 +73,29 @@ object MediaFolderStore {
     }
 
     fun getBuiltInRoots(context: Context): List<SavedMediaRoot> {
-        val exports = getExportsDir(context)
+        val kits = getKitsDir(context)
         val projects = File(context.filesDir, "projects").also { if (!it.exists()) it.mkdirs() }
+        val exports = getExportsDir(context)
         return listOf(
-            SavedMediaRoot(id = "builtin_exports", label = "Exports", treeUriString = null, localPath = exports.absolutePath),
-            SavedMediaRoot(id = "builtin_projects", label = "Projects", treeUriString = null, localPath = projects.absolutePath)
+            SavedMediaRoot(id = "builtin_kits", label = "Kits", treeUriString = null, localPath = kits.absolutePath),
+            SavedMediaRoot(id = "builtin_projects", label = "Projects", treeUriString = null, localPath = projects.absolutePath),
+            SavedMediaRoot(id = "builtin_exports", label = "Exports", treeUriString = null, localPath = exports.absolutePath)
         )
     }
 
+    /**
+     * User-added folders (Recents) ALWAYS appear FIRST in order of most recent use/addition,
+     * followed by built-in directories so manually added kits never get buried or reset.
+     */
     fun loadAllRoots(context: Context): List<SavedMediaRoot> {
         val builtIns = getBuiltInRoots(context)
+        val userList = loadUserRoots(context)
+        return userList + builtIns
+    }
+
+    private fun loadUserRoots(context: Context): List<SavedMediaRoot> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_ROOTS, null) ?: return builtIns
+        val raw = prefs.getString(KEY_ROOTS, null) ?: return emptyList()
         val userList = mutableListOf<SavedMediaRoot>()
         try {
             val arr = JSONArray(raw)
@@ -81,7 +110,7 @@ object MediaFolderStore {
             }
         } catch (_: Throwable) {
         }
-        return builtIns + userList
+        return userList
     }
 
     fun addUserFolderRoot(context: Context, treeUri: Uri): SavedMediaRoot {
@@ -92,14 +121,104 @@ object MediaFolderStore {
             label = friendlyName,
             treeUriString = treeUri.toString()
         )
-        val existing = loadAllRoots(context).filter { it.treeUriString != null && it.treeUriString != newRoot.treeUriString }
-        saveUserRoots(context, existing + newRoot)
+        // Put newly added folder FIRST in Recents!
+        val existing = loadUserRoots(context).filter { it.treeUriString != newRoot.treeUriString }
+        saveUserRoots(context, listOf(newRoot) + existing)
+        // Immediately persist this folder as the active Browser location with ALL files visible
+        saveLastBrowserState(
+            context = context,
+            selectedRootId = newRoot.id,
+            filterName = "ALL",
+            localStackPaths = emptyList(),
+            safStack = emptyList()
+        )
         return newRoot
     }
 
+    /**
+     * Moves a user-added folder to the front of Recents when opened.
+     */
+    fun touchUserFolderRoot(context: Context, rootId: String) {
+        val userRoots = loadUserRoots(context)
+        val target = userRoots.firstOrNull { it.id == rootId } ?: return
+        if (userRoots.firstOrNull()?.id == rootId) return
+        val rest = userRoots.filterNot { it.id == rootId }
+        saveUserRoots(context, listOf(target) + rest)
+    }
+
     fun removeUserFolderRoot(context: Context, rootId: String) {
-        val remaining = loadAllRoots(context).filter { it.treeUriString != null && it.id != rootId }
+        val remaining = loadUserRoots(context).filter { it.id != rootId }
         saveUserRoots(context, remaining)
+        val state = loadLastBrowserState(context)
+        if (state.selectedRootId == rootId) {
+            val nextId = remaining.firstOrNull()?.id ?: "builtin_kits"
+            saveLastBrowserState(context, nextId, state.filterName, emptyList(), emptyList())
+        }
+    }
+
+    fun resolveInitialRootId(context: Context, roots: List<SavedMediaRoot>): String {
+        val saved = loadLastBrowserState(context).selectedRootId
+        if (saved != null && roots.any { it.id == saved }) return saved
+        return roots.firstOrNull { it.treeUriString != null }?.id
+            ?: roots.firstOrNull()?.id
+            ?: "builtin_kits"
+    }
+
+    fun saveLastBrowserState(
+        context: Context,
+        selectedRootId: String,
+        filterName: String,
+        localStackPaths: List<String>,
+        safStack: List<Pair<String, String>>
+    ) {
+        val localArr = JSONArray().apply { localStackPaths.forEach { put(it) } }
+        val safArr = JSONArray().apply {
+            safStack.forEach { (docId, name) ->
+                put(JSONObject().apply {
+                    put("docId", docId)
+                    put("name", name)
+                })
+            }
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_ROOT_ID, selectedRootId)
+            .putString(KEY_LAST_FILTER, filterName)
+            .putString(KEY_LAST_LOCAL_STACK, localArr.toString())
+            .putString(KEY_LAST_SAF_STACK, safArr.toString())
+            .apply()
+    }
+
+    fun loadLastBrowserState(context: Context): BrowserPersistedState {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastRoot = prefs.getString(KEY_LAST_ROOT_ID, null)
+        val lastFilter = prefs.getString(KEY_LAST_FILTER, "ALL") ?: "ALL"
+        val localPaths = mutableListOf<String>()
+        try {
+            val arr = JSONArray(prefs.getString(KEY_LAST_LOCAL_STACK, "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i)
+                if (p.isNotEmpty() && File(p).exists()) localPaths.add(p)
+            }
+        } catch (_: Throwable) {
+        }
+        val safStack = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONArray(prefs.getString(KEY_LAST_SAF_STACK, "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val d = obj.optString("docId")
+                val n = obj.optString("name")
+                if (d.isNotEmpty()) safStack.add(d to n.ifEmpty { "Folder" })
+            }
+        } catch (_: Throwable) {
+        }
+        return BrowserPersistedState(
+            selectedRootId = lastRoot,
+            filterName = lastFilter,
+            localStackPaths = localPaths,
+            safStack = safStack
+        )
     }
 
     private fun saveUserRoots(context: Context, userRoots: List<SavedMediaRoot>) {

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.BusState
+import com.example.ui.theme.LocalPadForgeVisuals
 import com.example.ui.theme.HelveticaFontFamily
 import com.example.ui.theme.PastelBlue
 import com.example.ui.theme.PastelMint
@@ -87,19 +88,20 @@ fun MixerPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val visuals = LocalPadForgeVisuals.current
                 Text(
                     text = "MULTI-BUS MASTERING MIXER",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
-                    color = PastelPink
+                    color = visuals.accentPrimary
                 )
-                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.testTag("mixer_panel_close_btn")) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close Mixer",
-                        tint = RetroTextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        tint = visuals.textSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

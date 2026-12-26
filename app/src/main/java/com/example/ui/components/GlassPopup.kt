@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,12 +52,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
-import com.example.ui.theme.HelveticaFontFamily
+import com.example.ui.theme.LocalPadForgeVisuals
 import kotlin.math.roundToInt
-
-private val MattePopupBg = Color(0xF5161619)
-private val MattePopupBorder = Color(0xFF34343C)
-private val MatteRowBg = Color(0xFF212127)
 
 /**
  * Tracks the screen/window position of the last tapped trigger so every pop-up
@@ -146,16 +144,18 @@ fun computeAnchoredPopupOffset(
 @Composable
 fun GlassPopupSurface(
     modifier: Modifier = Modifier,
-    accentColor: Color = Color(0xFF00E5FF),
+    accentColor: Color = LocalPadForgeVisuals.current.accentPrimary,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
+    val shape = RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp))
     Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(MattePopupBg)
-            .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(8.dp)),
-        color = MattePopupBg,
-        shadowElevation = 10.dp
+        modifier = modifier,
+        shape = shape,
+        color = visuals.bgPopup,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier.padding(6.dp),
@@ -173,7 +173,7 @@ fun GlassPopupSurface(
 fun AnchoredMiniPopup(
     title: String,
     subtitle: String? = null,
-    accentColor: Color = Color(0xFF00E5FF),
+    accentColor: Color = LocalPadForgeVisuals.current.accentPrimary,
     testTag: String,
     anchorRect: IntRect? = PopupAnchorRegistry.activeAnchor,
     minWidthDp: Int = 184,
@@ -182,16 +182,17 @@ fun AnchoredMiniPopup(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     val density = LocalDensity.current
     val gapPx = with(density) { 6.dp.roundToPx() }
     val marginPx = with(density) { 8.dp.roundToPx() }
     var isMinimized by remember(testTag, initialMinimized) { mutableStateOf(initialMinimized) }
-    var dragOffsetX by remember(testTag) { mutableStateOf(0f) }
-    var dragOffsetY by remember(testTag) { mutableStateOf(0f) }
+    var dragOffsetXPx by remember(testTag) { mutableIntStateOf(0) }
+    var dragOffsetYPx by remember(testTag) { mutableIntStateOf(0) }
 
     val capturedAnchor = remember(testTag, anchorRect) { anchorRect ?: PopupAnchorRegistry.activeAnchor }
 
-    val positionProvider = remember(capturedAnchor, dragOffsetX, dragOffsetY, gapPx, marginPx) {
+    val positionProvider = remember(capturedAnchor, dragOffsetXPx, dragOffsetYPx, gapPx, marginPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -209,8 +210,8 @@ fun AnchoredMiniPopup(
                 val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
                 val maxY = (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx)
                 return IntOffset(
-                    (base.x + dragOffsetX.roundToInt()).coerceIn(marginPx, maxX),
-                    (base.y + dragOffsetY.roundToInt()).coerceIn(marginPx, maxY)
+                    (base.x + dragOffsetXPx).coerceIn(marginPx, maxX),
+                    (base.y + dragOffsetYPx).coerceIn(marginPx, maxY)
                 )
             }
         }
@@ -236,10 +237,16 @@ fun AnchoredMiniPopup(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(Unit) {
+                        var rawX = dragOffsetXPx.toFloat()
+                        var rawY = dragOffsetYPx.toFloat()
                         detectDragGestures { change, dragAmount ->
                             change.consume()
-                            dragOffsetX += dragAmount.x
-                            dragOffsetY += dragAmount.y
+                            rawX += dragAmount.x
+                            rawY += dragAmount.y
+                            val nextX = (rawX / 2f).roundToInt() * 2
+                            val nextY = (rawY / 2f).roundToInt() * 2
+                            if (nextX != dragOffsetXPx) dragOffsetXPx = nextX
+                            if (nextY != dragOffsetYPx) dragOffsetYPx = nextY
                         }
                     }
                     .padding(horizontal = 4.dp, vertical = 1.dp),
@@ -252,7 +259,7 @@ fun AnchoredMiniPopup(
                 ) {
                     Text(
                         text = title,
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.titleFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp,
                         color = accentColor,
@@ -262,9 +269,9 @@ fun AnchoredMiniPopup(
                     if (!isMinimized && !subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = visuals.bodyFont,
                             fontSize = 8.sp,
-                            color = Color(0xFF9CA3AF),
+                            color = visuals.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -283,7 +290,7 @@ fun AnchoredMiniPopup(
                         Icon(
                             imageVector = if (isMinimized) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
                             contentDescription = if (isMinimized) "Expand popup" else "Minimize popup",
-                            tint = Color(0xFFD1D5DB),
+                            tint = visuals.textPrimary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -299,7 +306,7 @@ fun AnchoredMiniPopup(
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Close popup",
-                            tint = Color(0xFFD1D5DB),
+                            tint = visuals.textPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -316,7 +323,7 @@ fun AnchoredMiniPopup(
 fun DarkGlassPopupDialog(
     title: String,
     subtitle: String? = null,
-    accentColor: Color = Color(0xFF00E5FF),
+    accentColor: Color = LocalPadForgeVisuals.current.accentPrimary,
     testTag: String,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
@@ -341,13 +348,15 @@ fun DarkGlassActionRow(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
+    val rowShape = RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp))
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .sizeIn(minHeight = 48.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(MatteRowBg)
-            .border(1.dp, MattePopupBorder, RoundedCornerShape(5.dp))
+            .clip(rowShape)
+            .background(visuals.bgPanelElevated)
+            .border(1.dp, visuals.borderColor, rowShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp)
             .testTag(testTag),
@@ -357,10 +366,10 @@ fun DarkGlassActionRow(
         Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = visuals.bodyFont,
             fontWeight = FontWeight.SemiBold,
             fontSize = 11.sp,
-            color = Color(0xFFF3F4F6),
+            color = visuals.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

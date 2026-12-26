@@ -1,0 +1,9 @@
+[package]
+name = "engine-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "engine_abi"
+path = "src/lib.rs"

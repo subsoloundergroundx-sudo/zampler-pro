@@ -1124,4 +1124,730 @@ class ExampleUnitTest {
         ps.telemetryIntervalMs(com.example.core.ActiveWorkspace.MIXER, isPlaying = true, lowPower = false)
     )
   }
+
+  @Test
+  fun testMixerSlotDragSwapCopyAndTrashZone() {
+    val srcSlots = listOf(
+      com.example.project.MixerSlotConfig(slotIndex = 0, pluginType = 14, bypassed = false, params = listOf(0.75f, 0.5f)),
+      com.example.project.MixerSlotConfig(slotIndex = 1, pluginType = 12, bypassed = true, params = listOf(0.4f))
+    )
+    val dstSlots = listOf(
+      com.example.project.MixerSlotConfig(slotIndex = 0, pluginType = 0)
+    )
+
+    // Single-slot deep clone preserves pluginType, bypass & params with new slot index
+    val clonedSlot = com.example.ui.components.cloneMixerSlot(srcSlots[0], targetSlotIndex = 3)
+    assertEquals(3, clonedSlot.slotIndex)
+    assertEquals(14, clonedSlot.pluginType)
+    assertEquals(0.75f, clonedSlot.params[0], 0.001f)
+
+    // Cross-channel drag-out/drag-in onto empty slot moves plugin cleanly
+    val (afterSrc, afterDst) = com.example.ui.components.swapSlotsAcrossChannels(srcSlots, 0, dstSlots, 0)
+    assertEquals(0, afterSrc[0].pluginType)
+    assertEquals(14, afterDst[0].pluginType)
+    assertEquals(0.75f, afterDst[0].params[0], 0.001f)
+
+    // Cross-channel drag onto occupied slot swaps both plugins
+    val (swappedA, swappedB) = com.example.ui.components.swapSlotsAcrossChannels(afterSrc, 1, afterDst, 0)
+    assertEquals(14, swappedA[1].pluginType)
+    assertEquals(12, swappedB[0].pluginType)
+    assertTrue(swappedB[0].bypassed)
+
+    // Drop target hit-testing gives trash zone priority over underlying slots
+    val slotBounds = mapOf(
+      (0 to 0) to androidx.compose.ui.geometry.Rect(0f, 0f, 100f, 50f),
+      (1 to 0) to androidx.compose.ui.geometry.Rect(110f, 0f, 210f, 50f)
+    )
+    val trashBounds = androidx.compose.ui.geometry.Rect(80f, 40f, 220f, 100f)
+    assertEquals(
+      com.example.ui.components.SlotDropResult.None,
+      com.example.ui.components.resolveSlotDropTarget(slotBounds, trashBounds, androidx.compose.ui.geometry.Offset(50f, 20f), 0 to 0)
+    )
+    assertEquals(
+      com.example.ui.components.SlotDropResult.MoveToSlot(1, 0),
+      com.example.ui.components.resolveSlotDropTarget(slotBounds, trashBounds, androidx.compose.ui.geometry.Offset(150f, 10f), 0 to 0)
+    )
+    assertEquals(
+      com.example.ui.components.SlotDropResult.DeleteToTrash,
+      com.example.ui.components.resolveSlotDropTarget(slotBounds, trashBounds, androidx.compose.ui.geometry.Offset(150f, 45f), 0 to 0)
+    )
+  }
+
+  @Test
+  fun testChannelGlobalFxBypassHelpers() {
+    val emptySlots = List(10) { idx -> com.example.project.MixerSlotConfig(slotIndex = idx) }
+    assertFalse(com.example.ui.components.hasLoadedSlots(emptySlots))
+    assertFalse(com.example.ui.components.allLoadedSlotsBypassed(emptySlots))
+
+    val mixed = emptySlots.toMutableList()
+    mixed[0] = com.example.project.MixerSlotConfig(slotIndex = 0, pluginType = 1, bypassed = false)
+    mixed[2] = com.example.project.MixerSlotConfig(slotIndex = 2, pluginType = 12, bypassed = true)
+    assertTrue(com.example.ui.components.hasLoadedSlots(mixed))
+    assertFalse(com.example.ui.components.allLoadedSlotsBypassed(mixed))
+
+    val allByp = com.example.ui.components.setAllSlotsBypass(mixed, true)
+    assertTrue(com.example.ui.components.allLoadedSlotsBypassed(allByp))
+    assertFalse(allByp[1].bypassed) // empty slots stay untouched
+
+    val allOn = com.example.ui.components.setAllSlotsBypass(allByp, false)
+    assertFalse(com.example.ui.components.allLoadedSlotsBypassed(allOn))
+    assertFalse(allOn[0].bypassed)
+    assertFalse(allOn[2].bypassed)
+  }
+
+  @Test
+  fun testFocalZoomScrollAnchorsCentroid() {
+    // Centroid at content x=500, screen x=300 (scroll=200). Zoom 1.0 -> 2.0 => scaled centroid=1000, new scroll=700
+    val centered = com.example.ui.components.computeFocalZoomScroll(
+      oldScrollPx = 200,
+      centroidContentPx = 500f,
+      oldZoom = 1.0f,
+      newZoom = 2.0f,
+      maxScrollPx = 2000
+    )
+    assertEquals(700, centered)
+
+    // Zooming at top-left corner (centroid=0, scroll=0) stays anchored at 0
+    val corner = com.example.ui.components.computeFocalZoomScroll(
+      oldScrollPx = 0,
+      centroidContentPx = 0f,
+      oldZoom = 1.0f,
+      newZoom = 2.5f,
+      maxScrollPx = 2000
+    )
+    assertEquals(0, corner)
+
+    // Zooming out clamps cleanly to >= 0
+    val clampedLow = com.example.ui.components.computeFocalZoomScroll(
+      oldScrollPx = 100,
+      centroidContentPx = 120f,
+      oldZoom = 2.0f,
+      newZoom = 0.5f,
+      maxScrollPx = 1000
+    )
+    assertEquals(10, clampedLow)
+  }
+
+  @Test
+  fun testModularLayoutSnapPresetsAndDpiClamp() {
+    assertEquals(16f, com.example.ui.components.snapDpToGrid(13f, gridDp = 8f, enabled = true), 0.001f)
+    assertEquals(13f, com.example.ui.components.snapDpToGrid(13f, gridDp = 8f, enabled = false), 0.001f)
+
+    val initial = com.example.ui.components.ModularLayoutState()
+    assertFalse(initial.padsOnTop)
+    val swapped = com.example.ui.components.toggleModularPanelOrder(initial)
+    assertTrue(swapped.padsOnTop)
+
+    val grown = com.example.ui.components.adjustModularPanelHeightWeight(
+      swapped,
+      com.example.ui.components.ModularPanelId.PADS,
+      +0.15f
+    )
+    assertEquals(1.15f, grown.specFor(com.example.ui.components.ModularPanelId.PADS).heightWeight, 0.001f)
+
+    val nudged = com.example.ui.components.nudgeModularPanelOffset(
+      grown,
+      com.example.ui.components.ModularPanelId.EDITOR,
+      dxDp = 11f,
+      dyDp = -5f
+    )
+    assertEquals(8f, nudged.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetX, 0.001f)
+    assertEquals(-8f, nudged.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetY, 0.001f)
+
+    val livePreset = com.example.ui.components.applyModularLayoutPreset(
+      com.example.ui.components.ModularLayoutPreset.LIVE_PADS
+    )
+    assertTrue(livePreset.padsOnTop)
+    assertEquals(1.25f, livePreset.specFor(com.example.ui.components.ModularPanelId.PADS).heightWeight, 0.001f)
+
+    assertEquals(0.80f, com.example.ui.theme.clampUiScaleDpi(0.4f), 0.001f)
+    assertEquals(1.15f, com.example.ui.theme.clampUiScaleDpi(1.15f), 0.001f)
+    assertEquals(1.35f, com.example.ui.theme.clampUiScaleDpi(2.0f), 0.001f)
+  }
+
+  @Test
+  fun testSmartStretchAutoBeatSuggestion() {
+    // At 120 BPM, 2.0 sec = 4 beats (1 bar)
+    assertEquals(4f, com.example.ui.components.suggestSmartStretchBeats(2.0f, 120f), 0.001f)
+    // At 120 BPM, 4.1 sec ~ 8 beats (2 bars)
+    assertEquals(8f, com.example.ui.components.suggestSmartStretchBeats(4.1f, 120f), 0.001f)
+    assertEquals(4, com.example.ui.components.SmartStretchMode.entries.size)
+  }
+
+  @Test
+  fun testSidechainProModesGoodhertzPluginsAndAdsrMath() {
+    // Sidechain Pro modes: DUCK, SOOTHE, GULLFOSS
+    assertEquals("DUCK", com.example.ui.components.sidechainModeLabel(0.0f))
+    assertEquals("SOOTHE", com.example.ui.components.sidechainModeLabel(0.5f))
+    assertEquals("GULLFOSS", com.example.ui.components.sidechainModeLabel(1.0f))
+    assertTrue(com.example.ui.components.sidechainModeSubtitle(0.5f).contains("Soothe", ignoreCase = true))
+    assertTrue(com.example.ui.components.sidechainModeSubtitle(1.0f).contains("Adaptive EQ", ignoreCase = true))
+
+    // Pro EQ 4V defaults RES to 0% (flat on Master/inserts)
+    assertEquals(0.0f, com.example.ui.components.MixerPluginId.PRO_EQ_4V.params[20].defaultNorm, 0.001f)
+
+    // New Goodhertz-inspired plugins registered in catalog
+    val vulf = com.example.ui.components.MixerPluginId.VULF_COMP
+    val tape = com.example.ui.components.MixerPluginId.GHZ_TAPE
+    val tupe = com.example.ui.components.MixerPluginId.GHZ_TUPE
+    assertEquals(15, vulf.id)
+    assertEquals(16, tape.id)
+    assertEquals(17, tupe.id)
+    val selectable = com.example.ui.components.MixerPluginId.selectablePlugins
+    assertTrue(selectable.contains(vulf))
+    assertTrue(selectable.contains(tape))
+    assertTrue(selectable.contains(tupe))
+
+    // Tape speed labels
+    assertEquals("7.5 IPS", com.example.ui.components.ghzSpeedLabel(0.0f))
+    assertEquals("15 IPS", com.example.ui.components.ghzSpeedLabel(0.5f))
+    assertEquals("30 IPS", com.example.ui.components.ghzSpeedLabel(1.0f))
+
+    // Tupe mode labels & transfer curve sanity
+    assertEquals("OPTO", com.example.ui.components.ghzTupeModeLabel(0.0f))
+    assertEquals("TRIODE", com.example.ui.components.ghzTupeModeLabel(1f / 3f))
+    assertEquals("TAPE", com.example.ui.components.ghzTupeModeLabel(2f / 3f))
+    assertEquals("BOTH", com.example.ui.components.ghzTupeModeLabel(1.0f))
+    val yPos = com.example.ui.components.evaluateGhzTupeCurve(0.8f, 0.5f, 0.6f, 0.4f, 0.52f, 3)
+    val yNeg = com.example.ui.components.evaluateGhzTupeCurve(-0.8f, 0.5f, 0.6f, 0.4f, 0.52f, 3)
+    assertTrue(yPos > 0f && yNeg < 0f && kotlin.math.abs(yPos) <= 1.25f)
+
+    // Vulf compressor compresses louder signals more than quiet ones
+    val quietOut = com.example.ui.components.evaluateVulfCompGainDb(-36f, 0.7f)
+    val loudOut = com.example.ui.components.evaluateVulfCompGainDb(-4f, 0.7f)
+    assertEquals(-36f, quietOut, 1.0f)
+    assertTrue("Expected heavy GR at -4dB, got $loudOut", loudOut < -8f)
+
+    // Retro ADSR & Filter math round-trips
+    val msIn = 250f
+    val msOut = com.example.ui.components.adsrNormToMs(
+      com.example.ui.components.adsrMsToNorm(msIn, 3000f),
+      3000f
+    )
+    assertEquals(msIn, msOut, 1.0f)
+    val fIn = 1200f
+    val fOut = com.example.ui.components.filterNormToCutoff(
+      com.example.ui.components.filterCutoffToNorm(fIn)
+    )
+    assertEquals(fIn, fOut, 5.0f)
+    val passBand = com.example.ui.components.evaluateRetroLpDb(100f, 1000f, 0.0f)
+    val stopBand = com.example.ui.components.evaluateRetroLpDb(8000f, 1000f, 0.0f)
+    assertEquals(0f, passBand, 0.5f)
+    assertTrue("Expected strong LP attenuation at 8kHz (cut=1kHz), got $stopBand", stopBand < -18f)
+  }
+
+  @Test
+  fun testStudioLightThemeAndAutoClipRouting() {
+    val light = com.example.ui.theme.resolveVisualTokens(
+      style = com.example.ui.theme.AppThemeStyle.STUDIO_LIGHT,
+      wp8Accent = com.example.ui.theme.Wp8Accent.COBALT,
+      liveTilesEnabled = false
+    )
+    assertTrue(light.isLight)
+    assertTrue("Studio Light background should have high luminance", light.bgPrimary.red > 0.85f && light.bgPrimary.green > 0.85f)
+    assertTrue("Studio Light text should be dark", light.textPrimary.red < 0.25f)
+    assertTrue("Popup should differ from background for subtle contrast", light.bgPopup != light.bgPrimary)
+
+    val dark = com.example.ui.theme.resolveVisualTokens(
+      style = com.example.ui.theme.AppThemeStyle.LOGIC_PRO,
+      wp8Accent = com.example.ui.theme.Wp8Accent.COBALT,
+      liveTilesEnabled = false
+    )
+    assertTrue(!dark.isLight)
+
+    // Auto clip snapping
+    assertEquals(1.37f, com.example.ui.components.snapAutoClipBeat(1.37f, 0f, 4f), 0.001f)
+    assertEquals(1.25f, com.example.ui.components.snapAutoClipBeat(1.33f, 0.25f, 4f), 0.001f)
+    assertEquals(1.50f, com.example.ui.components.snapAutoClipBeat(1.33f, 0.5f, 4f), 0.001f)
+    assertEquals(1.00f, com.example.ui.components.snapAutoClipBeat(1.33f, 1.0f, 4f), 0.001f)
+    assertEquals(4.00f, com.example.ui.components.snapAutoClipBeat(5.5f, 0.5f, 4f), 0.001f)
+
+    // Pattern-Exclusive vs Global Auto Clip evaluation
+    val globalClip = com.example.project.TimelineAutomationClip(
+      clipId = "g1",
+      name = "GLOBAL VOL",
+      laneIndex = 0,
+      startBeat = 0f,
+      lengthBeats = 4f,
+      targetType = com.example.project.AutomationTargetType.GLOBAL_PARAM,
+      targetParamId = 0,
+      minValue = 0f,
+      maxValue = 1f,
+      patternIndex = null,
+      points = listOf(
+        com.example.project.AutomationPoint(0f, 0f),
+        com.example.project.AutomationPoint(4f, 1f)
+      )
+    )
+    val patClip = com.example.project.TimelineAutomationClip(
+      clipId = "p2",
+      name = "PAT2 FILTER",
+      laneIndex = 0,
+      startBeat = 0f,
+      lengthBeats = 4f,
+      targetType = com.example.project.AutomationTargetType.MIXER_SLOT_PARAM,
+      targetId = 0,
+      targetSubId = 0,
+      targetParamId = 1,
+      minValue = 0f,
+      maxValue = 100f,
+      patternIndex = 1,
+      points = listOf(
+        com.example.project.AutomationPoint(0f, 0.2f),
+        com.example.project.AutomationPoint(4f, 0.8f)
+      )
+    )
+    val clips = listOf(globalClip, patClip)
+
+    // Song mode: only global clip evaluates
+    val songMap = com.example.ui.components.evaluateAutomationClipsMap(clips, beat = 2f, activePatternIndex = 1, isSongMode = true, patternLengthBeats = 4f)
+    assertEquals(1, songMap.size)
+    assertEquals(0.5f, songMap.values.first(), 0.01f)
+
+    // Pattern mode on wrong pattern (0 != 1): only global clip evaluates
+    val pat0Map = com.example.ui.components.evaluateAutomationClipsMap(clips, beat = 2f, activePatternIndex = 0, isSongMode = false, patternLengthBeats = 4f)
+    assertEquals(1, pat0Map.size)
+
+    // Pattern mode on matching pattern (1 == 1): both evaluate with wrapped beat
+    val pat1Map = com.example.ui.components.evaluateAutomationClipsMap(clips, beat = 2f, activePatternIndex = 1, isSongMode = false, patternLengthBeats = 4f)
+    assertEquals(2, pat1Map.size)
+    val patKey = com.example.ui.components.AutomationParamKey(com.example.project.AutomationTargetType.MIXER_SLOT_PARAM, 0, 0, 1)
+    assertEquals(50f, pat1Map[patKey] ?: -1f, 0.5f)
+  }
+
+  @Test
+  fun testSmartBpmVocalAndLiveTimelineRecording() {
+    // 1. Vocal filename heuristic + octave match for acapellas
+    assertTrue(com.example.audio.SmartBpmAnalyzer.isVocalFileName("MC_Acapella_130bpm.wav"))
+    assertTrue(com.example.audio.SmartBpmAnalyzer.isVocalFileName("voz_principal_final.mp3"))
+    assertTrue(!com.example.audio.SmartBpmAnalyzer.isVocalFileName("808_kick_heavy.wav"))
+    assertEquals(140.0f, com.example.audio.SmartBpmAnalyzer.bestOctaveMatch(70.0f, 140.0f), 0.1f)
+    assertEquals(70.0f, com.example.audio.SmartBpmAnalyzer.bestOctaveMatch(140.0f, 72.0f), 0.1f)
+
+    // 2. Synthetic vocal-band (650 Hz formant) acapella at 96 BPM with silence gaps
+    val sr = 16000
+    val durSec = 8
+    val mono = FloatArray(sr * durSec)
+    val beatSamples = (sr * 60.0 / 96.0).toInt()
+    for (i in mono.indices) {
+      val posInBeat = i % beatSamples
+      val beatNum = i / beatSamples
+      // Gentle syllable pulse inside mid-band (~650 Hz), skip beat 7 to mimic phrase pause
+      if (beatNum % 8 != 7 && posInBeat < (beatSamples * 0.48f).toInt()) {
+        val t = posInBeat.toDouble() / sr
+        val env = kotlin.math.sin(kotlin.math.PI * posInBeat / (beatSamples * 0.48f)).toFloat()
+        mono[i] = env * (0.6f * kotlin.math.sin(2.0 * kotlin.math.PI * 650.0 * t).toFloat())
+      }
+    }
+    val vocalRes = com.example.audio.SmartBpmAnalyzer.analyzeMonoSamples(mono, sr, hintIsVocal = true)
+    assertTrue("Expected vocal classification", vocalRes.isVocalLike)
+    assertEquals(96.0f, vocalRes.bpm, 4.0f)
+
+    // 3. Live Timeline recording session captures notes + automations synced to playhead & commits at originBeat
+    var fakePlayhead = 8.0f
+    val session = com.example.audio.MasterPerformanceCaptureSession()
+    session.start(
+      cfg = com.example.audio.MasterRecorderConfig(
+        recordMasterBus = false,
+        recordPadTriggers = true,
+        recordMidiEvents = true,
+        recordAutomationLanes = true,
+        autoQuantizeEvents = true
+      ),
+      projectBpm = 120f,
+      startBeat = 8.0f,
+      playheadBeatSupplier = { fakePlayhead }
+    )
+    session.recordTrigger(padIndex = 0, velocity = 0.9f, pitchOffset = 0f, isMidiSource = false)
+    fakePlayhead = 8.5f
+    session.recordTrigger(padIndex = 3, velocity = 0.8f, pitchOffset = 5f, isMidiSource = true)
+    val spec = com.example.ui.components.AutomationTargetSpec(
+      label = "CH1 VOL",
+      targetType = com.example.project.AutomationTargetType.MIXER_CH_VOL,
+      targetId = 0,
+      minValue = 0f,
+      maxValue = 1.25f,
+      currentValue = 0.5f,
+      colorHex = 0xFF26C6DAL
+    )
+    session.recordAutomation(spec.copy(currentValue = 0.25f))
+    fakePlayhead = 9.0f
+    session.recordAutomation(spec.copy(currentValue = 1.0f))
+
+    val live = session.liveSnapshot()
+    assertEquals(2, live.noteEvents.size)
+    assertEquals(2, live.automationEvents.size)
+    assertEquals(8.0f, live.noteEvents[0].beatPos, 0.01f)
+    assertEquals(8.5f, live.noteEvents[1].beatPos, 0.01f)
+
+    val stopped = session.stop()
+    val committed = com.example.audio.MasterTimelineCommitter.commitEventsToTimeline(
+      patternBank = com.example.ui.components.PatternBankUtils.emptyPatternBank(),
+      preferredPatternIndex = 0,
+      timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(),
+      timelineLanes = com.example.project.defaultTimelineLanes(),
+      log = stopped,
+      autoQuantize = true,
+      originBeat = 8.0f
+    )
+    assertEquals(1, committed.updatedPatternClips.size)
+    assertEquals(8.0f, committed.updatedPatternClips.first().startBeat, 0.01f)
+    assertEquals(1, committed.updatedAutomationClips.size)
+    assertEquals(8.0f, committed.updatedAutomationClips.first().startBeat, 0.01f)
+    assertEquals(0.5f, committed.updatedAutomationClips.first().points.first().beatOffset, 0.01f)
+    assertEquals(1.0f, committed.updatedAutomationClips.first().points.last().beatOffset, 0.01f)
+
+    // 4. Browser Recents-first & persistence (no reset to built-in "Kits"!)
+    val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val fakeUri1 = android.net.Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AKitAlpha")
+    val fakeUri2 = android.net.Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AKitBeta")
+    val added1 = com.example.browser.MediaFolderStore.addUserFolderRoot(ctx, fakeUri1)
+    val added2 = com.example.browser.MediaFolderStore.addUserFolderRoot(ctx, fakeUri2)
+    val rootsAfterAdd = com.example.browser.MediaFolderStore.loadAllRoots(ctx)
+    assertEquals("Most recently added folder must appear FIRST", added2.id, rootsAfterAdd.first().id)
+    assertEquals("Second recent folder must appear SECOND", added1.id, rootsAfterAdd[1].id)
+    assertEquals("Initial root must restore last added folder", added2.id, com.example.browser.MediaFolderStore.resolveInitialRootId(ctx, rootsAfterAdd))
+    assertEquals("ALL", com.example.browser.MediaFolderStore.loadLastBrowserState(ctx).filterName)
+
+    // Opening KitAlpha promotes it back to Recents #1 and remembers it
+    com.example.browser.MediaFolderStore.touchUserFolderRoot(ctx, added1.id)
+    com.example.browser.MediaFolderStore.saveLastBrowserState(ctx, added1.id, "AUDIO", emptyList(), listOf("doc_drums" to "Drums"))
+    val reordered = com.example.browser.MediaFolderStore.loadAllRoots(ctx)
+    assertEquals(added1.id, reordered.first().id)
+    val persisted = com.example.browser.MediaFolderStore.loadLastBrowserState(ctx)
+    assertEquals(added1.id, persisted.selectedRootId)
+    assertEquals("AUDIO", persisted.filterName)
+    assertEquals(1, persisted.safStack.size)
+  }
+
+  @Test
+  fun testSmartBpmCacheAndZeroBoxAutomationDecimation() {
+    val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    com.example.audio.SmartBpmCache.clear(ctx)
+
+    // 1. Deterministic SHA-256 asset key + disk-backed cache hit/miss
+    val bufA = java.nio.ByteBuffer.allocateDirect(48000 * 2 * 4).order(java.nio.ByteOrder.nativeOrder())
+    val bufB = java.nio.ByteBuffer.allocateDirect(48000 * 2 * 4).order(java.nio.ByteOrder.nativeOrder())
+    for (i in 0 until 48000 * 2) {
+      val sample = kotlin.math.sin(i * 0.025).toFloat() * 0.5f
+      bufA.putFloat(sample)
+      bufB.putFloat(sample)
+    }
+    bufA.rewind()
+    bufB.rewind()
+
+    val keyA = com.example.audio.SmartBpmCache.computeKeyFromBuffer(bufA, 48000, 48000, hintIsVocal = true)
+    val keyB = com.example.audio.SmartBpmCache.computeKeyFromBuffer(bufB, 48000, 48000, hintIsVocal = true)
+    val keyBeat = com.example.audio.SmartBpmCache.computeKeyFromBuffer(bufA, 48000, 48000, hintIsVocal = false)
+    assertEquals("Identical buffers must hash identically", keyA, keyB)
+    assertNotEquals("Hint flag must differentiate hash keys", keyA, keyBeat)
+    assertNull(com.example.audio.SmartBpmCache.get(keyA, ctx))
+
+    val res = com.example.audio.BpmAnalysisResult(
+      bpm = 96.0f,
+      confidence = 0.88f,
+      isVocalLike = true,
+      halfTimeBpm = 48.0f,
+      doubleTimeBpm = 192.0f,
+      modeLabel = "VOCAL / ACAPELLA"
+    )
+    com.example.audio.SmartBpmCache.put(keyA, res, ctx)
+    val cached = com.example.audio.SmartBpmCache.get(keyB, ctx)
+    assertNotNull("Cache hit must return stored vocal BPM result", cached)
+    assertEquals(96.0f, cached!!.bpm, 0.01f)
+    assertTrue(cached.isVocalLike)
+    assertEquals(1, com.example.audio.SmartBpmCache.size())
+
+    // 2. Primitive decimation table filters duplicate knob jitter while tracking distinct params independently
+    val session = com.example.audio.MasterPerformanceCaptureSession()
+    session.start(
+      cfg = com.example.audio.MasterRecorderConfig(recordAutomationLanes = true),
+      projectBpm = 120f,
+      startBeat = 0f,
+      playheadBeatSupplier = { 1.0f }
+    )
+    val specGain = com.example.ui.components.AutomationTargetSpec(
+      label = "CH 1 Gain",
+      targetType = com.example.project.AutomationTargetType.MIXER_CH_VOL,
+      targetId = 0,
+      targetSubId = 0,
+      targetParamId = 0,
+      minValue = 0f,
+      maxValue = 1f,
+      currentValue = 0.50f,
+      colorHex = 0xFFE95A42L
+    )
+    val specPan = specGain.copy(label = "CH 1 Pan", targetParamId = 1, currentValue = 0.50f)
+
+    // Initial write + tiny duplicate jitter on same beat -> should keep only 1 event for Gain
+    session.recordAutomation(specGain, beatOverride = 1.0f)
+    session.recordAutomation(specGain.copy(currentValue = 0.501f), beatOverride = 1.005f)
+    // Distinct param at same beat -> must NOT be dropped
+    session.recordAutomation(specPan, beatOverride = 1.0f)
+    // Meaningful move -> recorded
+    session.recordAutomation(specGain.copy(currentValue = 0.80f), beatOverride = 1.05f)
+
+    val out = session.stop()
+    assertEquals("Expected 3 decimated automation points (2 gain + 1 pan)", 3, out.automationEvents.size)
+  }
+
+  @Test
+  fun testEditModeLayoutHelpersAndFlatMipmapStore() {
+    val initial = com.example.ui.components.ModularLayoutState()
+
+    // 1. Clamp grid size bounds
+    assertEquals(com.example.ui.components.MIN_PAD_SIZE_SCALE, com.example.ui.components.clampGridSize(0.2f), 0.001f)
+    assertEquals(com.example.ui.components.MAX_PAD_SIZE_SCALE, com.example.ui.components.clampGridSize(3.0f), 0.001f)
+    val resized = com.example.ui.components.resizePadInLayout(initial, padIndex = 2, newScale = 1.32f)
+    assertEquals(1.32f, resized.padSizeFor(2), 0.001f)
+    val resetOne = com.example.ui.components.resizePadInLayout(resized, padIndex = 2, newScale = 1.0f)
+    assertEquals(1.0f, resetOne.padSizeFor(2), 0.001f)
+
+    // 2. Magnetic non-overlapping pad reorder within a bank
+    val padMoved = com.example.ui.components.reorderPadMagneticSlot(resized, bankOffset = 0, srcPadIndex = 0, targetVisualSlotInBank = 3)
+    assertEquals(3, padMoved.padSlotOrder.indexOf(0))
+    assertEquals(16, padMoved.padSlotOrder.subList(0, 16).toSet().size)
+    // Other banks untouched
+    assertEquals(16, padMoved.padSlotOrder[16])
+
+    // 3. Magnetic sequencer block reorder & tab reorder
+    val seqMoved = com.example.ui.components.reorderSequencerBlock(padMoved, srcBlockIndex = 1, targetVisualPos = 5)
+    assertEquals(5, seqMoved.sequencerBlockOrder.indexOf(1))
+    assertEquals(24, seqMoved.sequencerBlockOrder.toSet().size)
+
+    val tabMoved = com.example.ui.components.reorderTabBar(seqMoved, tabId = 4, targetVisualIndex = 0)
+    assertEquals(4, tabMoved.tabOrder.first())
+    assertEquals(com.example.ui.components.DEFAULT_TAB_ORDER.size, tabMoved.tabOrder.toSet().size)
+
+    // 4. Persistence round-trip via ModularLayoutStore
+    val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val store = com.example.ui.components.ModularLayoutStore(ctx)
+    store.save(tabMoved)
+    val loaded = store.load()
+    assertEquals(tabMoved.tabOrder, loaded.tabOrder)
+    assertEquals(tabMoved.padSlotOrder, loaded.padSlotOrder)
+    assertEquals(tabMoved.sequencerBlockOrder, loaded.sequencerBlockOrder)
+    assertEquals(1.32f, loaded.padSizeFor(2), 0.001f)
+
+    // 4b. Direct module pinch/corner sizing clamps, snaps to 5%, and clears legacy overlap offsets
+    val sized = com.example.ui.components.setModularPanelSize(
+      state = loaded.copy(snapEnabled = true),
+      id = com.example.ui.components.ModularPanelId.MIX_STRIPS,
+      widthScale = 0.77f,
+      heightWeight = 2.40f
+    )
+    val mixSpec = sized.specFor(com.example.ui.components.ModularPanelId.MIX_STRIPS)
+    assertEquals(0.75f, mixSpec.widthScale, 0.001f)
+    assertEquals(com.example.ui.components.MAX_PANEL_HEIGHT_WEIGHT, mixSpec.heightWeight, 0.001f)
+    assertEquals(0f, mixSpec.offsetX, 0.001f)
+    assertEquals(0f, mixSpec.offsetY, 0.001f)
+    val minSized = com.example.ui.components.setModularPanelSize(
+      state = sized.copy(snapEnabled = true),
+      id = com.example.ui.components.ModularPanelId.EDITOR,
+      widthScale = 0.10f,
+      heightWeight = 0.10f
+    )
+    val edSpec = minSized.specFor(com.example.ui.components.ModularPanelId.EDITOR)
+    assertEquals(com.example.ui.components.MIN_PANEL_WIDTH_SCALE, edSpec.widthScale, 0.001f)
+    assertEquals(com.example.ui.components.MIN_PANEL_HEIGHT_WEIGHT, edSpec.heightWeight, 0.001f)
+
+    // 4c. TopBar item reorder (PLAY to left corner index 0, STOP to right corner) & TOP/BOTTOM dock persistence
+    val playLeft = com.example.ui.components.reorderTopBarItem(
+      minSized,
+      itemId = com.example.ui.components.TopBarItemId.PLAY.id,
+      targetVisualIndex = 0
+    )
+    assertEquals(com.example.ui.components.TopBarItemId.PLAY.id, playLeft.topBarOrder.first())
+    assertEquals(com.example.ui.components.DEFAULT_TOP_BAR_ORDER.size, playLeft.topBarOrder.toSet().size)
+    val dockedBottom = com.example.ui.components.setTopBarOnBottom(playLeft, onBottom = true)
+    assertTrue(dockedBottom.topBarOnBottom)
+    store.save(dockedBottom)
+    val reloadedBar = store.load()
+    assertEquals(dockedBottom.topBarOrder, reloadedBar.topBarOrder)
+    assertTrue(reloadedBar.topBarOnBottom)
+
+    // 4d. Free-floating 2D corner placement, pinch-shrink clamping, magnetic edge snap & reset
+    val floated = com.example.ui.components.setTopBarFreePlacement(
+      state = reloadedBar.copy(snapEnabled = true),
+      floating = true,
+      xFrac = 0.98f, // snaps cleanly to right edge 1.0f
+      yFrac = 0.97f, // snaps cleanly to bottom edge 1.0f
+      widthFrac = 0.12f, // clamps to MIN_TOP_BAR_WIDTH_FRAC
+      scale = 0.30f      // clamps to MIN_TOP_BAR_SCALE
+    )
+    assertTrue(floated.topBarFloating)
+    assertEquals(1.0f, floated.topBarPosXFrac, 0.001f)
+    assertEquals(1.0f, floated.topBarPosYFrac, 0.001f)
+    assertEquals(com.example.ui.components.MIN_TOP_BAR_WIDTH_FRAC, floated.topBarWidthFrac, 0.001f)
+    assertEquals(com.example.ui.components.MIN_TOP_BAR_SCALE, floated.topBarScale, 0.001f)
+    store.save(floated)
+    val reloadedFloat = store.load()
+    assertTrue(reloadedFloat.topBarFloating)
+    assertEquals(1.0f, reloadedFloat.topBarPosXFrac, 0.001f)
+    assertEquals(com.example.ui.components.MIN_TOP_BAR_WIDTH_FRAC, reloadedFloat.topBarWidthFrac, 0.001f)
+    assertEquals(com.example.ui.components.MIN_TOP_BAR_SCALE, reloadedFloat.topBarScale, 0.001f)
+
+    val resetBar = com.example.ui.components.resetTopBarFreePlacement(reloadedFloat)
+    assertFalse(resetBar.topBarFloating)
+    assertFalse(resetBar.topBarOnBottom)
+    assertEquals(1.0f, resetBar.topBarWidthFrac, 0.001f)
+    assertEquals(1.0f, resetBar.topBarScale, 0.001f)
+    assertEquals(com.example.ui.components.DEFAULT_TOP_BAR_ORDER, resetBar.topBarOrder)
+
+    // 4e. Magnetic TopBar dock zones + persistent 2D SAMPLE workspace X/Y drops
+    assertEquals(
+      com.example.ui.components.TopBarDropZone.DOCK_BOTTOM,
+      com.example.ui.components.resolveTopBarDropZone(0.05f, 0.92f, 0.95f, 1.0f, snapEnabled = true)
+    )
+    assertEquals(
+      com.example.ui.components.TopBarDropZone.DOCK_TOP,
+      com.example.ui.components.resolveTopBarDropZone(0.02f, 0.05f, 0.85f, 1.0f, snapEnabled = true)
+    )
+    assertEquals(
+      com.example.ui.components.TopBarDropZone.FLOATING,
+      com.example.ui.components.resolveTopBarDropZone(0.85f, 0.92f, 0.45f, 0.65f, snapEnabled = true)
+    )
+    val sampleRight = com.example.ui.components.applySampleModuleDrop(
+      state = resetBar,
+      draggedPanel = com.example.ui.components.ModularPanelId.PADS,
+      dxPx = 120f,
+      dyPx = 12f,
+      thresholdPx = 40f
+    )
+    assertTrue(sampleRight.sampleSideBySide)
+    assertEquals(1, sampleRight.specFor(com.example.ui.components.ModularPanelId.PADS).order)
+    assertEquals(0, sampleRight.specFor(com.example.ui.components.ModularPanelId.EDITOR).order)
+    store.save(sampleRight)
+    val reloadedSample = store.load()
+    assertTrue(reloadedSample.sampleSideBySide)
+    val sampleStacked = com.example.ui.components.applySampleModuleDrop(
+      state = reloadedSample,
+      draggedPanel = com.example.ui.components.ModularPanelId.PADS,
+      dxPx = 4f,
+      dyPx = -120f,
+      thresholdPx = 40f
+    )
+    assertFalse(sampleStacked.sampleSideBySide)
+    assertTrue(sampleStacked.padsOnTop)
+
+    // 4f. FREE mode exact X/Y offset persistence + SNAP clears offsets + Global/Pattern automation priority
+    val freeState = sampleStacked.copy(snapEnabled = false)
+    val movedFree = com.example.ui.components.setModularPanelFreeOffset(
+      state = freeState,
+      id = com.example.ui.components.ModularPanelId.EDITOR,
+      offsetXDp = 42.5f,
+      offsetYDp = -88.25f
+    )
+    val resizedFree = com.example.ui.components.setModularPanelSize(
+      state = movedFree,
+      id = com.example.ui.components.ModularPanelId.EDITOR,
+      widthScale = 0.78f,
+      heightWeight = 1.12f
+    )
+    assertEquals(42.5f, resizedFree.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetX, 0.001f)
+    assertEquals(-88.25f, resizedFree.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetY, 0.001f)
+    store.save(resizedFree)
+    val reloadedFree = store.load()
+    assertEquals(42.5f, reloadedFree.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetX, 0.001f)
+    assertEquals(-88.25f, reloadedFree.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetY, 0.001f)
+    val snappedAgain = com.example.ui.components.setModularPanelFreeOffset(
+      state = reloadedFree.copy(snapEnabled = true),
+      id = com.example.ui.components.ModularPanelId.EDITOR,
+      offsetXDp = 42.5f,
+      offsetYDp = -88.25f
+    )
+    assertEquals(0f, snappedAgain.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetX, 0.001f)
+    assertEquals(0f, snappedAgain.specFor(com.example.ui.components.ModularPanelId.EDITOR).offsetY, 0.001f)
+
+    // Verify Global automation evaluates in both Song & Pattern modes, and Pattern-Exclusive overrides Global in Pattern mode
+    val globalAuto = com.example.project.TimelineAutomationClip(
+      clipId = "g1",
+      name = "Global Vol",
+      laneIndex = 0,
+      startBeat = 0f,
+      lengthBeats = 4f,
+      targetType = com.example.project.AutomationTargetType.MIXER_CH_VOL,
+      targetId = 0,
+      minValue = 0f,
+      maxValue = 1f,
+      patternIndex = null,
+      points = listOf(com.example.project.AutomationPoint(0f, 0.25f), com.example.project.AutomationPoint(4f, 0.25f))
+    )
+    val patAuto = globalAuto.copy(
+      clipId = "p1",
+      name = "Pat Vol",
+      patternIndex = 2,
+      points = listOf(com.example.project.AutomationPoint(0f, 0.80f), com.example.project.AutomationPoint(4f, 0.80f))
+    )
+    val autoKey = com.example.ui.components.AutomationParamKey(
+      targetType = com.example.project.AutomationTargetType.MIXER_CH_VOL,
+      targetId = 0
+    )
+    // Pass pattern clip first to verify global-first / pattern-second pass ordering
+    val patModeMap = com.example.ui.components.evaluateAutomationClipsMap(
+      clips = listOf(patAuto, globalAuto),
+      beat = 1.0f,
+      activePatternIndex = 2,
+      isSongMode = false,
+      patternLengthBeats = 4f
+    )
+    assertEquals(0.80f, patModeMap[autoKey] ?: -1f, 0.001f)
+    val otherPatMap = com.example.ui.components.evaluateAutomationClipsMap(
+      clips = listOf(patAuto, globalAuto),
+      beat = 1.0f,
+      activePatternIndex = 0,
+      isSongMode = false,
+      patternLengthBeats = 4f
+    )
+    assertEquals(0.25f, otherPatMap[autoKey] ?: -1f, 0.001f)
+    val songModeMap = com.example.ui.components.evaluateAutomationClipsMap(
+      clips = listOf(patAuto, globalAuto),
+      beat = 1.0f,
+      activePatternIndex = 2,
+      isSongMode = true,
+      patternLengthBeats = 4f
+    )
+    assertEquals(0.25f, songModeMap[autoKey] ?: -1f, 0.001f)
+
+    // 5. Synchronous flat mipmap bucket commit [64, 256, 1024]
+    val p64 = FloatArray(64) { if (it == 10) 0.85f else 0.1f }
+    val p256 = FloatArray(256) { if (it == 40) 0.90f else 0.1f }
+    val p1024 = FloatArray(1024) { if (it == 160) 0.95f else 0.1f }
+    val mip = com.example.audio.WaveformMipmapEngine.storeMipmapFromFlatBuckets(
+      sampleId = "pad_0",
+      totalFrames = 65536,
+      peaks64 = p64,
+      peaks256 = p256,
+      peaks1024 = p1024
+    )
+    assertEquals(3, mip.levels.size)
+    assertEquals(65536, mip.totalFrames)
+    assertEquals(0.95f, mip.levels.first().maxPeaks[160], 0.001f)
+    assertEquals(-0.85f, mip.levels.last().minPeaks[10], 0.001f)
+  }
+
+  @Test
+  fun testPadActionsPositionPersistence() {
+    val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val store = com.example.ui.components.ModularLayoutStore(ctx)
+    val initial = com.example.ui.components.ModularLayoutState()
+    assertEquals(0.50f, initial.padActionsPosXFrac, 0.001f)
+    assertEquals(0.08f, initial.padActionsPosYFrac, 0.001f)
+
+    // Clamping bounds
+    val clamped = com.example.ui.components.setPadActionsPosition(initial, -0.4f, 1.9f)
+    assertEquals(0f, clamped.padActionsPosXFrac, 0.001f)
+    assertEquals(1f, clamped.padActionsPosYFrac, 0.001f)
+
+    // Round-trip persistence
+    val moved = com.example.ui.components.setPadActionsPosition(initial, 0.18f, 0.72f)
+    store.save(moved)
+    val reloaded = store.load()
+    assertEquals(0.18f, reloaded.padActionsPosXFrac, 0.001f)
+    assertEquals(0.72f, reloaded.padActionsPosYFrac, 0.001f)
+  }
 }
+
+
+

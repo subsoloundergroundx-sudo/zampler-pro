@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zampler-control",
+    "crates/zampler-sampler",
+    "crates/zampler-dsp",
+    "crates/zampler-ffi",
+    "crates/engine-abi",
+    "crates/engine-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Proprietary"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

@@ -47,15 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.NativeEngine
 import com.example.project.AutomationTargetType
-import com.example.ui.theme.HelveticaFontFamily
-import com.example.ui.theme.PastelMint
-import com.example.ui.theme.PastelPink
-import com.example.ui.theme.RetroBorder
-import com.example.ui.theme.RetroDarkBg
-import com.example.ui.theme.RetroGlassSurface
-import com.example.ui.theme.RetroPanelBg
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
+import com.example.ui.theme.LocalPadForgeVisuals
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -67,16 +59,18 @@ fun ParamSlider(
     initial: Float,
     defaultValue: Float = initial,
     displayFormatter: (Float) -> String = { "%.0f%%".format(it * 100f) },
-    accentColor: Color = PastelPink,
+    accentColor: Color = LocalPadForgeVisuals.current.accentPrimary,
     steps: Int = 0,
     modifier: Modifier = Modifier,
     automationSpec: AutomationTargetSpec? = null,
     onValueChangeFinished: ((Float) -> Unit)? = null,
     onCustomChange: ((Float) -> Unit)? = null
 ) {
+    val visuals = LocalPadForgeVisuals.current
     var localValue by remember(initial) { mutableFloatStateOf(initial.coerceIn(valueRange.start, valueRange.endInclusive)) }
     val autoCreator = LocalAutomationCreator.current
     val autoRecorder = LocalAutomationRecorder.current
+    val xyzLauncher = LocalXyzPadLauncher.current
     val liveAuto = LocalLiveAutomationValues.current
     var showContextMenu by remember { mutableStateOf(false) }
 
@@ -123,14 +117,14 @@ fun ParamSlider(
             ) {
                 Text(
                     text = label,
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontSize = 8.sp,
-                    color = RetroTextSecondary,
+                    color = visuals.textSecondary,
                     letterSpacing = 0.5.sp
                 )
                 Text(
                     text = displayFormatter(displayValue),
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.sp,
                     color = accentColor
@@ -157,7 +151,7 @@ fun ParamSlider(
                 colors = SliderDefaults.colors(
                     thumbColor = accentColor,
                     activeTrackColor = accentColor,
-                    inactiveTrackColor = RetroBorder
+                    inactiveTrackColor = visuals.borderColor
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -169,14 +163,14 @@ fun ParamSlider(
         DropdownMenu(
             expanded = showContextMenu,
             onDismissRequest = { showContextMenu = false },
-            containerColor = RetroPanelBg
+            containerColor = visuals.bgPopup
         ) {
             if (resolvedSpec != null && autoCreator != null) {
                 DropdownMenuItem(
                     text = {
                         Text(
                             "CRIAR AUTO CLIPE: $label",
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = visuals.bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
                             color = accentColor
@@ -188,13 +182,30 @@ fun ParamSlider(
                     }
                 )
             }
+            if (resolvedSpec != null && xyzLauncher != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "XYZ DYNAMIC PAD: $label",
+                            fontFamily = visuals.bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = visuals.accentSecondary
+                        )
+                    },
+                    onClick = {
+                        showContextMenu = false
+                        xyzLauncher(resolvedSpec.copy(currentValue = localValue))
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = {
                     Text(
                         "RESETAR PADRAO",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 11.sp,
-                        color = RetroTextPrimary
+                        color = visuals.textPrimary
                     )
                 },
                 onClick = {
@@ -217,13 +228,14 @@ fun ParamKnob(
     initial: Float,
     defaultValue: Float = initial,
     displayFormatter: (Float) -> String = { "%.0f%%".format(it * 100f) },
-    accentColor: Color = PastelMint,
+    accentColor: Color = LocalPadForgeVisuals.current.accentSecondary,
     sizeDp: Dp = 54.dp,
     modifier: Modifier = Modifier,
     automationSpec: AutomationTargetSpec? = null,
     onValueChangeFinished: ((Float) -> Unit)? = null,
     onCustomChange: ((Float) -> Unit)? = null
 ) {
+    val visuals = LocalPadForgeVisuals.current
     var localValue by remember(initial) { mutableFloatStateOf(initial.coerceIn(valueRange.start, valueRange.endInclusive)) }
     val dragValueHolder = remember { floatArrayOf(localValue) }
     SideEffect {
@@ -232,6 +244,7 @@ fun ParamKnob(
     val density = LocalDensity.current
     val autoCreator = LocalAutomationCreator.current
     val autoRecorder = LocalAutomationRecorder.current
+    val xyzLauncher = LocalXyzPadLauncher.current
     val liveAuto = LocalLiveAutomationValues.current
     var showContextMenu by remember { mutableStateOf(false) }
 
@@ -259,9 +272,9 @@ fun ParamKnob(
         ) {
             Text(
                 text = label,
-                fontFamily = HelveticaFontFamily,
+                fontFamily = visuals.bodyFont,
                 fontSize = 7.sp,
-                color = RetroTextSecondary,
+                color = visuals.textSecondary,
                 maxLines = 1
             )
 
@@ -340,8 +353,8 @@ fun ParamKnob(
                     modifier = Modifier
                         .size(sizeDp)
                         .clip(CircleShape)
-                        .background(RetroDarkBg)
-                        .border(1.dp, RetroBorder, CircleShape),
+                        .background(visuals.bgPrimary)
+                        .border(1.dp, visuals.borderColor, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.size(sizeDp)) {
@@ -354,7 +367,7 @@ fun ParamKnob(
                         val activeSweep = normalized * sweepAngleTotal
 
                         drawArc(
-                            color = RetroBorder,
+                            color = visuals.borderColor,
                             startAngle = startAngle,
                             sweepAngle = sweepAngleTotal,
                             useCenter = false,
@@ -377,12 +390,12 @@ fun ParamKnob(
 
                         val innerRadius = radius * 0.72f
                         drawCircle(
-                            color = RetroGlassSurface,
+                            color = visuals.bgSurface,
                             radius = innerRadius,
                             center = center
                         )
                         drawCircle(
-                            color = RetroBorder,
+                            color = visuals.borderColor,
                             radius = innerRadius,
                             center = center,
                             style = Stroke(width = 1.dp.toPx())
@@ -409,7 +422,7 @@ fun ParamKnob(
 
             Text(
                 text = displayFormatter(displayValue),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = visuals.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
                 color = accentColor
@@ -419,14 +432,14 @@ fun ParamKnob(
         DropdownMenu(
             expanded = showContextMenu,
             onDismissRequest = { showContextMenu = false },
-            containerColor = RetroPanelBg
+            containerColor = visuals.bgPopup
         ) {
             if (resolvedSpec != null && autoCreator != null) {
                 DropdownMenuItem(
                     text = {
                         Text(
                             "CRIAR AUTO CLIPE: $label",
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = visuals.bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
                             color = accentColor
@@ -438,13 +451,30 @@ fun ParamKnob(
                     }
                 )
             }
+            if (resolvedSpec != null && xyzLauncher != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "XYZ DYNAMIC PAD: $label",
+                            fontFamily = visuals.bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = visuals.accentSecondary
+                        )
+                    },
+                    onClick = {
+                        showContextMenu = false
+                        xyzLauncher(resolvedSpec.copy(currentValue = dragValueHolder[0]))
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = {
                     Text(
                         "RESETAR PADRAO",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 11.sp,
-                        color = RetroTextPrimary
+                        color = visuals.textPrimary
                     )
                 },
                 onClick = {

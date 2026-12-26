@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +33,7 @@ import com.example.NativeEngine
 import com.example.audio.ConsolidationMode
 import com.example.audio.MasterTimelineCommitter
 import com.example.browser.MediaFolderStore
+import com.example.notifications.RenderNotificationHelper
 import com.example.project.ProjectManager
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.BgScaleMode
@@ -118,6 +123,11 @@ fun StudioMixdownTab(
     var targetSampleRate by remember { mutableIntStateOf(48000) }
     var interpolationMode by remember { mutableIntStateOf(NativeEngine.INTERP_SINC512) }
     var oversampleFactor by remember { mutableIntStateOf(2) }
+    var renderElapsedSec by remember { mutableIntStateOf(0) }
+    var activeRenderFileName by remember { mutableStateOf("") }
+    val mixdownNotifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
     var tailMode by remember { mutableIntStateOf(NativeEngine.TAIL_LEAVE) }
     var tailSeconds by remember { mutableFloatStateOf(2.0f) }
     var repeatCount by remember { mutableIntStateOf(1) }
@@ -164,6 +174,30 @@ fun StudioMixdownTab(
     val ext = when (format) {
         NativeEngine.RENDER_FMT_MP3_320, NativeEngine.RENDER_FMT_MP3_192, NativeEngine.RENDER_FMT_MP3_128 -> "mp3"
         else -> "wav"
+    }
+    if (isRendering) {
+        val activeFormatLabel = when (format) {
+            NativeEngine.RENDER_FMT_WAV24 -> "WAV 24-bit"
+            NativeEngine.RENDER_FMT_WAV32F -> "WAV 32-bit Float"
+            NativeEngine.RENDER_FMT_MP3_320 -> "MP3 320 kbps"
+            NativeEngine.RENDER_FMT_MP3_192 -> "MP3 192 kbps"
+            NativeEngine.RENDER_FMT_MP3_128 -> "MP3 128 kbps"
+            else -> "WAV 16-bit"
+        }
+        val stageText = when {
+            renderProgress < 0.78f -> "Mixando master e plugins (${targetSampleRate / 1000.0} kHz • ${oversampleFactor}x OS)..."
+            renderProgress < 0.85f -> "Normalizando true-peak e headroom..."
+            ext == "mp3" -> "Codificando MP3 em alta fidelidade..."
+            else -> "Gravando master WAV..."
+        }
+        WindowsRenderProgressDialog(
+            fileName = activeRenderFileName.ifBlank { "$fileBaseName.$ext" },
+            formatLabel = activeFormatLabel,
+            stageLabel = stageText,
+            progress = renderProgress,
+            elapsedSeconds = renderElapsedSec,
+            onCancel = { NativeEngine.cancelOfflineRender() }
+        )
     }
     val mimeType = if (ext == "mp3") "audio/mpeg" else "audio/wav"
 
@@ -699,11 +733,33 @@ fun StudioMixdownTab(
                                             safeName
                                         }
                                         val target = File(exportsDir, "${outBase}_$stamp.$ext")
+                                        val formatLabel = when (format) {
+                                            NativeEngine.RENDER_FMT_WAV24 -> "WAV 24-bit"
+                                            NativeEngine.RENDER_FMT_WAV32F -> "WAV 32-bit Float"
+                                            NativeEngine.RENDER_FMT_MP3_320 -> "MP3 320 kbps"
+                                            NativeEngine.RENDER_FMT_MP3_192 -> "MP3 192 kbps"
+                                            NativeEngine.RENDER_FMT_MP3_128 -> "MP3 128 kbps"
+                                            else -> "WAV 16-bit"
+                                        }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            !RenderNotificationHelper.hasNotificationPermission(context)
+                                        ) {
+                                            mixdownNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        activeRenderFileName = target.name
+                                        renderElapsedSec = 0
                                         lastRenderedFile = null
                                         isRendering = true
                                         renderProgress = 0f
                                         statusMessage = ""
                                         scope.launch {
+                                            val startMs = System.currentTimeMillis()
+                                            val timerJob = launch {
+                                                while (isRendering) {
+                                                    renderElapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
+                                                    delay(250)
+                                                }
+                                            }
                                             val ok = withContext(Dispatchers.IO) {
                                                 NativeEngine.enableMaxPluginQuality(maxPluginsQuality)
                                                 if (renderMode == NativeEngine.RENDER_MODE_PATTERN) {
@@ -739,10 +795,18 @@ fun StudioMixdownTab(
                                                     )
                                                 }
                                             }
+                                            timerJob.cancel()
                                             isRendering = false
                                             if (ok && target.exists()) {
                                                 lastRenderedFile = target
-                                                statusMessage = "Rendered Exports/${target.name} (${MediaFolderStore.formatSize(target.length())})"
+                                                val sizeStr = MediaFolderStore.formatSize(target.length())
+                                                statusMessage = "Rendered Exports/${target.name} ($sizeStr)"
+                                                RenderNotificationHelper.postRenderComplete(
+                                                    context = context,
+                                                    fileName = target.name,
+                                                    sizeLabel = sizeStr,
+                                                    formatLabel = formatLabel
+                                                )
                                                 recentExports = exportsDir.listFiles()
                                                     ?.filter { it.isFile && (it.extension.equals("wav", true) || it.extension.equals("mp3", true)) }
                                                     ?.sortedByDescending { it.lastModified() }
@@ -1015,6 +1079,14 @@ fun StudioMixdownTab(
                             accent = Color(0xFF2CE68A),
                             modifier = Modifier.weight(1f).testTag("daw_theme_8bit_lite"),
                             onClick = { onSelectTheme(AppThemeStyle.EIGHT_BIT_LITE) }
+                        )
+                        DawChipTile(
+                            title = "LIGHT",
+                            selected = currentTheme == AppThemeStyle.STUDIO_LIGHT,
+                            enabled = true,
+                            accent = Color(0xFF0078D7),
+                            modifier = Modifier.weight(1f).testTag("daw_theme_studio_light"),
+                            onClick = { onSelectTheme(AppThemeStyle.STUDIO_LIGHT) }
                         )
                     }
 

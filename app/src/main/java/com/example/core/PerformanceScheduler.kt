@@ -19,11 +19,10 @@ enum class ActiveWorkspace {
 }
 
 /**
- * Dynamic CPU & rendering throttle scheduler.
- * Keeps audio DSP untouched on its own C++ real-time thread while reducing
- * off-screen metering, FFT polling, and animated background overhead when
- * the user is inside heavy gesture editors (Piano Roll, Sequencer, Timeline)
- * or using the lightweight 8-bit theme mode.
+ * Dynamic CPU & rendering priority scheduler.
+ * Keeps audio DSP untouched on its own C++ real-time thread while giving full
+ * UI/telemetry priority ONLY to the active tab (plus open floating popups),
+ * aggressively throttling background tabs to free CPU/GPU on mid-range phones.
  */
 object PerformanceScheduler {
     private val _workspace = MutableStateFlow(ActiveWorkspace.PADS)
@@ -31,6 +30,20 @@ object PerformanceScheduler {
 
     private val _lowPowerTheme = MutableStateFlow(false)
     val lowPowerTheme: StateFlow<Boolean> = _lowPowerTheme.asStateFlow()
+
+    private val _popupBoostActive = MutableStateFlow(false)
+    val popupBoostActive: StateFlow<Boolean> = _popupBoostActive.asStateFlow()
+
+    private val _heavyGestureActive = MutableStateFlow(false)
+    val heavyGestureActive: StateFlow<Boolean> = _heavyGestureActive.asStateFlow()
+
+    fun setHeavyGestureActive(active: Boolean) {
+        if (_heavyGestureActive.value != active) {
+            _heavyGestureActive.value = active
+        }
+    }
+
+    fun isHeavyGestureActive(): Boolean = _heavyGestureActive.value
 
     fun setWorkspace(workspace: ActiveWorkspace) {
         if (_workspace.value != workspace) {
@@ -44,26 +57,71 @@ object PerformanceScheduler {
         }
     }
 
+    fun setPopupBoostActive(active: Boolean) {
+        if (_popupBoostActive.value != active) {
+            _popupBoostActive.value = active
+        }
+    }
+
+    /**
+     * Returns true when the given [target] workspace is currently focused (or boosted by a popup).
+     */
+    fun isPriorityWorkspace(target: ActiveWorkspace): Boolean =
+        _workspace.value == target || _popupBoostActive.value
+
+    /**
+     * Per-subsystem polling gates so inactive tabs suspend high-rate metering immediately.
+     */
+    fun shouldPollMixMeters(): Boolean =
+        _workspace.value == ActiveWorkspace.MIXER || _popupBoostActive.value
+
+    fun shouldPollPadEq(): Boolean =
+        _workspace.value == ActiveWorkspace.PADS || _popupBoostActive.value
+
+    fun shouldPollTimeline(): Boolean =
+        _workspace.value == ActiveWorkspace.TIMELINE || _workspace.value == ActiveWorkspace.SEQUENCER
+
+    fun shouldThrottleBackground(): Boolean =
+        _lowPowerTheme.value || _workspace.value == ActiveWorkspace.BROWSER || _workspace.value == ActiveWorkspace.MIXDOWN
+
     /**
      * Returns the optimal JNI telemetry polling interval (ms) for the active workspace.
-     * Heavy touch/gesture canvases prioritize 60fps UI responsiveness over background metering.
+     * Active tabs run crisply; inactive background tabs throttle aggressively.
      */
     fun telemetryIntervalMs(
         workspace: ActiveWorkspace = _workspace.value,
         isPlaying: Boolean,
         lowPower: Boolean = _lowPowerTheme.value
     ): Long {
-        if (!isPlaying) return if (lowPower) 180L else 110L
+        if (_heavyGestureActive.value) return 120L
+        if (_popupBoostActive.value && isPlaying) return 32L
+        if (!isPlaying) return if (lowPower) 220L else 140L
         val base = when (workspace) {
-            ActiveWorkspace.PIANO_ROLL -> 64L
-            ActiveWorkspace.SEQUENCER -> 56L
-            ActiveWorkspace.TIMELINE -> 50L
-            ActiveWorkspace.BROWSER -> 140L
-            ActiveWorkspace.MIXDOWN -> 80L
-            ActiveWorkspace.MIXER -> 33L
-            ActiveWorkspace.PADS -> 33L
+            ActiveWorkspace.PIANO_ROLL -> 52L
+            ActiveWorkspace.SEQUENCER -> 40L
+            ActiveWorkspace.TIMELINE -> 33L
+            ActiveWorkspace.BROWSER -> 240L
+            ActiveWorkspace.MIXDOWN -> 140L
+            ActiveWorkspace.MIXER -> 36L
+            ActiveWorkspace.PADS -> 36L
         }
-        return if (lowPower) (base * 1.45f).toLong().coerceAtMost(200L) else base
+        return if (lowPower) (base * 1.45f).toLong().coerceAtMost(260L) else base
+    }
+
+    /**
+     * Subsystem-specific interval helper: full rate when active, deep sleep when hidden.
+     */
+    fun subsystemIntervalMs(
+        subsystem: ActiveWorkspace,
+        isPlaying: Boolean
+    ): Long {
+        if (_popupBoostActive.value && isPlaying) return 24L
+        return if (_workspace.value == subsystem) {
+            telemetryIntervalMs(subsystem, isPlaying)
+        } else {
+            // Background tab: drastically throttled
+            if (isPlaying) 280L else 500L
+        }
     }
 
     /**

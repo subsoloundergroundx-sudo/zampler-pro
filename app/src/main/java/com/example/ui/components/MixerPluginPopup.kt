@@ -24,6 +24,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -65,21 +67,7 @@ import com.example.PadUiModel
 import com.example.core.PerformanceScheduler
 import com.example.project.AutomationTargetType
 import com.example.project.MixerSlotConfig
-import com.example.ui.theme.HelveticaFontFamily
-import com.example.ui.theme.KoalaCoral
-import com.example.ui.theme.KoalaCyan
-import com.example.ui.theme.KoalaMixerBorder
-import com.example.ui.theme.KoalaPopupBg
-import com.example.ui.theme.KoalaPopupHeaderBg
-import com.example.ui.theme.RetroBorder
-import com.example.ui.theme.RetroDarkBg
-import com.example.ui.theme.RetroGlassSurface
-import com.example.ui.theme.RetroLedGreen
-import com.example.ui.theme.RetroPanelBg
-import com.example.ui.theme.RetroRecordRed
-import com.example.ui.theme.RetroTextDisabled
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
+import com.example.ui.theme.LocalPadForgeVisuals
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -105,11 +93,15 @@ fun MixerPluginPopup(
     onOpenSwapPicker: () -> Unit,
     onRemovePlugin: () -> Unit,
     onDismiss: () -> Unit,
-    onMoveSlot: ((Int) -> Unit)? = null
+    onMoveSlot: ((Int) -> Unit)? = null,
+    hasCopiedSlot: Boolean = false,
+    onCopySlot: (() -> Unit)? = null,
+    onPasteSlot: (() -> Unit)? = null
 ) {
     val plugin = MixerPluginId.fromId(slot.pluginType)
     if (plugin == MixerPluginId.NONE) return
 
+    val v = LocalPadForgeVisuals.current
     var isExpanded by remember { mutableStateOf(false) }
 
     Dialog(
@@ -130,31 +122,45 @@ fun MixerPluginPopup(
                 isExpanded -> (maxWidth - 4.dp).coerceAtMost(580.dp)
                 plugin == MixerPluginId.PRO_EQ_4V && isLargeScreen -> 540.dp
                 plugin == MixerPluginId.PRO_EQ_4V -> (maxWidth - 8.dp).coerceIn(308.dp, 460.dp)
-                plugin == MixerPluginId.OTT && isLargeScreen -> 500.dp
-                plugin == MixerPluginId.OTT -> (maxWidth - 8.dp).coerceIn(308.dp, 444.dp)
+                (plugin == MixerPluginId.OTT ||
+                        plugin == MixerPluginId.SIDECHAIN ||
+                        plugin == MixerPluginId.VULF_COMP ||
+                        plugin == MixerPluginId.GHZ_TAPE ||
+                        plugin == MixerPluginId.GHZ_TUPE ||
+                        plugin == MixerPluginId.PUNCHER ||
+                        plugin == MixerPluginId.TRANSIENT_STEREO ||
+                        plugin == MixerPluginId.KARBURATOR) && isLargeScreen -> 500.dp
+                (plugin == MixerPluginId.OTT ||
+                        plugin == MixerPluginId.SIDECHAIN ||
+                        plugin == MixerPluginId.VULF_COMP ||
+                        plugin == MixerPluginId.GHZ_TAPE ||
+                        plugin == MixerPluginId.GHZ_TUPE ||
+                        plugin == MixerPluginId.PUNCHER ||
+                        plugin == MixerPluginId.TRANSIENT_STEREO ||
+                        plugin == MixerPluginId.KARBURATOR) -> (maxWidth - 8.dp).coerceIn(308.dp, 444.dp)
                 isLargeScreen -> 460.dp
                 else -> (maxWidth - 12.dp).coerceIn(288.dp, 420.dp)
             }
             val maxPopupHeight = (maxHeight - 16.dp).coerceAtLeast(240.dp)
 
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = KoalaPopupBg,
+                shape = RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(8.dp)),
+                color = v.bgPopup,
                 shadowElevation = 18.dp,
                 modifier = Modifier
                     .width(targetWidth)
                     .sizeIn(maxHeight = maxPopupHeight)
-                    .border(1.5.dp, KoalaMixerBorder, RoundedCornerShape(10.dp))
+                    .border(1.5.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(8.dp)))
                     .testTag("mixer_plugin_popup")
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Koala Window Title Bar: [LED Power] [PLUGIN TITLE] [SWAP] [EXPAND] [X]
+                    // Window Title Bar: [LED Power] [PLUGIN TITLE] [SWAP] [EXPAND] [X]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(KoalaPopupHeaderBg)
+                            .background(v.bgPanelDeep)
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -173,13 +179,21 @@ fun MixerPluginPopup(
                                     .clip(CircleShape)
                                     .background(
                                         when {
-                                            slot.bypassed -> RetroTextDisabled
-                                            plugin == MixerPluginId.SIDECHAIN -> KoalaCoral
-                                            plugin == MixerPluginId.FREE_CLIP || plugin == MixerPluginId.PRO_EQ_4V || plugin == MixerPluginId.OTT -> plugin.accentColor
-                                            else -> RetroLedGreen
+                                            slot.bypassed -> v.textSecondary.copy(alpha = 0.4f)
+                                            plugin == MixerPluginId.SIDECHAIN -> v.accentSecondary
+                                            plugin == MixerPluginId.FREE_CLIP ||
+                                                plugin == MixerPluginId.PRO_EQ_4V ||
+                                                plugin == MixerPluginId.OTT ||
+                                                plugin == MixerPluginId.VULF_COMP ||
+                                                plugin == MixerPluginId.GHZ_TAPE ||
+                                                plugin == MixerPluginId.GHZ_TUPE ||
+                                                plugin == MixerPluginId.PUNCHER ||
+                                                plugin == MixerPluginId.TRANSIENT_STEREO ||
+                                                plugin == MixerPluginId.KARBURATOR -> plugin.accentColor
+                                            else -> v.statusPositive
                                         }
                                     )
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                                    .border(1.5.dp, v.textPrimary.copy(alpha = 0.7f), CircleShape)
                             )
                         }
 
@@ -190,10 +204,10 @@ fun MixerPluginPopup(
                         ) {
                             Text(
                                 text = plugin.shortName,
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = v.titleFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
-                                color = if (slot.bypassed) RetroTextDisabled else Color.White,
+                                color = if (slot.bypassed) v.textSecondary.copy(alpha = 0.45f) else v.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -203,7 +217,7 @@ fun MixerPluginPopup(
                                 } else {
                                     "CH ${channelIndex + 1} • SLOT ${slotIndex + 1}"
                                 },
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = v.bodyFont,
                                 fontSize = 8.sp,
                                 color = plugin.accentColor,
                                 maxLines = 1
@@ -221,7 +235,7 @@ fun MixerPluginPopup(
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowUp,
                                     contentDescription = "Move Slot Up",
-                                    tint = if (slotIndex > 0) RetroTextPrimary else RetroTextDisabled,
+                                    tint = if (slotIndex > 0) v.textPrimary else v.textSecondary.copy(alpha = 0.35f),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -235,7 +249,7 @@ fun MixerPluginPopup(
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
                                     contentDescription = "Move Slot Down",
-                                    tint = if (slotIndex < NativeEngine.NUM_MIXER_SLOTS - 1) RetroTextPrimary else RetroTextDisabled,
+                                    tint = if (slotIndex < NativeEngine.NUM_MIXER_SLOTS - 1) v.textPrimary else v.textSecondary.copy(alpha = 0.35f),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -251,7 +265,7 @@ fun MixerPluginPopup(
                             Icon(
                                 imageVector = Icons.Default.SwapHoriz,
                                 contentDescription = "Swap Plugin",
-                                tint = KoalaCyan,
+                                tint = v.accentPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -266,7 +280,7 @@ fun MixerPluginPopup(
                             Icon(
                                 imageVector = Icons.Default.OpenInFull,
                                 contentDescription = if (isExpanded) "Compact Window" else "Expand Window",
-                                tint = if (isExpanded) KoalaCoral else RetroTextSecondary,
+                                tint = if (isExpanded) v.accentSecondary else v.textSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -281,7 +295,7 @@ fun MixerPluginPopup(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Close Window",
-                                tint = RetroTextPrimary,
+                                tint = v.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -292,7 +306,7 @@ fun MixerPluginPopup(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.dp)
-                            .background(KoalaMixerBorder.copy(alpha = 0.5f))
+                            .background(v.borderColor.copy(alpha = 0.6f))
                     )
 
                     // Scrollable Content Area (adapts to compact height screens without clipping)
@@ -304,8 +318,8 @@ fun MixerPluginPopup(
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (plugin == MixerPluginId.SIDECHAIN) {
-                            SidechainPopupBody(
+                        when (plugin) {
+                            MixerPluginId.SIDECHAIN -> SidechainProPopupBody(
                                 channelIndex = channelIndex,
                                 slotIndex = slotIndex,
                                 slot = slot,
@@ -316,8 +330,7 @@ fun MixerPluginPopup(
                                 onParamDrag = onParamDrag,
                                 onParamCommit = onParamCommit
                             )
-                        } else if (plugin == MixerPluginId.FREE_CLIP) {
-                            FreeClipPopupBody(
+                            MixerPluginId.FREE_CLIP -> FreeClipPopupBody(
                                 channelIndex = channelIndex,
                                 slotIndex = slotIndex,
                                 slot = slot,
@@ -327,8 +340,7 @@ fun MixerPluginPopup(
                                 onParamDrag = onParamDrag,
                                 onParamCommit = onParamCommit
                             )
-                        } else if (plugin == MixerPluginId.PRO_EQ_4V) {
-                            ProEq4vPopupBody(
+                            MixerPluginId.PRO_EQ_4V -> ProEq4vPopupBody(
                                 channelIndex = channelIndex,
                                 slotIndex = slotIndex,
                                 slot = slot,
@@ -338,8 +350,7 @@ fun MixerPluginPopup(
                                 onParamDrag = onParamDrag,
                                 onParamCommit = onParamCommit
                             )
-                        } else if (plugin == MixerPluginId.OTT) {
-                            OttPopupBody(
+                            MixerPluginId.OTT -> OttPopupBody(
                                 channelIndex = channelIndex,
                                 slotIndex = slotIndex,
                                 slot = slot,
@@ -349,8 +360,61 @@ fun MixerPluginPopup(
                                 onParamDrag = onParamDrag,
                                 onParamCommit = onParamCommit
                             )
-                        } else {
-                            GenericPluginPopupBody(
+                            MixerPluginId.VULF_COMP -> VulfCompPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.GHZ_TAPE -> GhzTapePopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.GHZ_TUPE -> GhzTupePopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.PUNCHER -> PuncherPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.TRANSIENT_STEREO -> TransientStereoPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.KARBURATOR -> KarburatorPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            else -> GenericPluginPopupBody(
                                 channelIndex = channelIndex,
                                 slotIndex = slotIndex,
                                 plugin = plugin,
@@ -362,38 +426,106 @@ fun MixerPluginPopup(
                             )
                         }
 
-                        // Footer Actions Bar: [RESET] [REMOVE]
+                        // Footer Actions Bar: [RESET] [COPY] [PASTE] [REMOVE]
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .sizeIn(minWidth = 72.dp, minHeight = 48.dp)
+                                    .sizeIn(minWidth = 58.dp, minHeight = 48.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(RetroGlassSurface)
-                                    .border(1.dp, RetroBorder, RoundedCornerShape(6.dp))
+                                    .background(v.bgPanelElevated)
+                                    .border(1.dp, v.borderColor, RoundedCornerShape(6.dp))
                                     .clickable { onResetParams() }
-                                    .padding(horizontal = 12.dp)
+                                    .padding(horizontal = 8.dp)
                                     .testTag("popup_reset_btn"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "RESET",
-                                    fontFamily = HelveticaFontFamily,
+                                    fontFamily = v.bodyFont,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp,
-                                    color = RetroTextPrimary
+                                    fontSize = 9.sp,
+                                    color = v.textPrimary
                                 )
                             }
+
+                            if (onCopySlot != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 54.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(v.bgPanelElevated)
+                                        .border(1.dp, v.accentPrimary.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                        .clickable { onCopySlot() }
+                                        .padding(horizontal = 8.dp)
+                                        .testTag("popup_copy_slot_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy Plugin",
+                                            tint = v.accentPrimary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "COPY",
+                                            fontFamily = v.bodyFont,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp,
+                                            color = v.accentPrimary
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (onPasteSlot != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 54.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (hasCopiedSlot) v.accentPrimary.copy(alpha = 0.2f) else v.bgPanelElevated)
+                                        .border(
+                                            1.dp,
+                                            if (hasCopiedSlot) v.accentPrimary else v.borderColor,
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable(enabled = hasCopiedSlot) { onPasteSlot() }
+                                        .padding(horizontal = 8.dp)
+                                        .testTag("popup_paste_slot_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentPaste,
+                                            contentDescription = "Paste Plugin",
+                                            tint = if (hasCopiedSlot) v.textPrimary else v.textSecondary.copy(alpha = 0.4f),
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "PASTE",
+                                            fontFamily = v.bodyFont,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp,
+                                            color = if (hasCopiedSlot) v.textPrimary else v.textSecondary.copy(alpha = 0.4f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
 
                             Box(
                                 modifier = Modifier
                                     .sizeIn(minWidth = 84.dp, minHeight = 48.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(RetroRecordRed.copy(alpha = 0.16f))
-                                    .border(1.dp, RetroRecordRed.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                    .background(v.accentRecord.copy(alpha = 0.16f))
+                                    .border(1.dp, v.accentRecord.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                                     .clickable { onRemovePlugin() }
                                     .padding(horizontal = 12.dp)
                                     .testTag("popup_remove_btn"),
@@ -403,472 +535,21 @@ fun MixerPluginPopup(
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
                                         contentDescription = "Remove Plugin",
-                                        tint = RetroRecordRed,
+                                        tint = v.accentRecord,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "REMOVE",
-                                        fontFamily = HelveticaFontFamily,
+                                        fontFamily = v.bodyFont,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 10.sp,
-                                        color = RetroRecordRed
+                                        color = v.accentRecord
                                     )
                                 }
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SidechainPopupBody(
-    channelIndex: Int,
-    slotIndex: Int,
-    slot: MixerSlotConfig,
-    pads: Map<Int, PadUiModel>,
-    isEngineRunning: Boolean,
-    isNarrow: Boolean,
-    isExpanded: Boolean,
-    onParamDrag: (Int, Float) -> Unit,
-    onParamCommit: (Int, Float) -> Unit
-) {
-    val plugin = MixerPluginId.SIDECHAIN
-    val pSens = slot.params.getOrElse(0) { plugin.params[0].defaultNorm }
-    val pDepth = slot.params.getOrElse(1) { plugin.params[1].defaultNorm }
-    val pAtt = slot.params.getOrElse(2) { plugin.params[2].defaultNorm }
-    val pRel = slot.params.getOrElse(3) { plugin.params[3].defaultNorm }
-    val pMode = slot.params.getOrElse(4) { plugin.params[4].defaultNorm }
-    val pSource = slot.params.getOrElse(5) { plugin.params[5].defaultNorm }
-
-    var localMode by remember(channelIndex, slotIndex, pMode) { mutableFloatStateOf(pMode) }
-    var localSourceCode by remember(channelIndex, slotIndex, pSource) {
-        mutableIntStateOf(sidechainSourceCodeFromNorm(pSource))
-    }
-    var showSourceMenu by remember { mutableStateOf(false) }
-
-    // Poll 5 meter channels [broad, low, lmid, hmid, high] at 30fps for live visualizer
-    val grMeters = remember { FloatArray(5) }
-    var meterTick by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(channelIndex, slotIndex, isEngineRunning, slot.bypassed) {
-        while (isActive) {
-            if (isEngineRunning && !slot.bypassed && NativeEngine.isAvailable) {
-                val polled = NativeEngine.getMixerSlotMeters(channelIndex, slotIndex)
-                for (i in 0 until 5) {
-                    grMeters[i] = polled.getOrElse(i) { 0f }
-                }
-            } else {
-                for (i in 0 until 5) {
-                    grMeters[i] = grMeters[i] * 0.78f
-                }
-            }
-            meterTick++
-            delay(PerformanceScheduler.telemetryIntervalMs(isPlaying = isEngineRunning && !slot.bypassed))
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("popup_sidechain_body"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Mode Tabs: [DUCK] [MASK] [DUAL]
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val modes = listOf(
-                Triple("DUCK", 0.0f, "popup_sc_mode_duck"),
-                Triple("MASK", 0.5f, "popup_sc_mode_mask"),
-                Triple("DUAL", 1.0f, "popup_sc_mode_dual")
-            )
-            modes.forEach { (label, normVal, tag) ->
-                val isSelected = sidechainModeLabel(localMode) == label
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isSelected) KoalaCyan else RetroDarkBg)
-                        .border(
-                            1.dp,
-                            if (isSelected) KoalaCyan else KoalaMixerBorder,
-                            RoundedCornerShape(6.dp)
-                        )
-                        .clickable {
-                            localMode = normVal
-                            onParamDrag(4, normVal)
-                            onParamCommit(4, normVal)
-                        }
-                        .testTag(tag),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        fontFamily = HelveticaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        color = if (isSelected) Color.Black else RetroTextPrimary
-                    )
-                }
-            }
-        }
-
-        var keyBankFilter by remember(localSourceCode) {
-            mutableIntStateOf(if (localSourceCode in 11..74) ((localSourceCode - 11) / 16).coerceIn(0, 3) else 0)
-        }
-
-        // Key Input Source Selector ("Chilorex-style external sidechain key")
-        Box(modifier = Modifier.fillMaxWidth()) {
-            val padHint = if (localSourceCode in 11..74) {
-                val p = pads[localSourceCode - 11]
-                if (p != null && p.isLoaded) " • ${p.name}" else ""
-            } else ""
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .sizeIn(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(RetroDarkBg)
-                    .border(
-                        1.dp,
-                        if (localSourceCode > 0) KoalaCoral else RetroBorder,
-                        RoundedCornerShape(6.dp)
-                    )
-                    .clickable { showSourceMenu = true }
-                    .padding(horizontal = 10.dp)
-                    .testTag("popup_sc_source_btn"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "KEY IN: ${sidechainSourceLabel(localSourceCode)}$padHint",
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    color = if (localSourceCode > 0) KoalaCyan else RetroTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = Icons.Default.ArrowDropDown,
-                    contentDescription = "Select Sidechain Key Source",
-                    tint = KoalaCyan,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            DropdownMenu(
-                expanded = showSourceMenu,
-                onDismissRequest = { showSourceMenu = false },
-                containerColor = RetroPanelBg
-            ) {
-                // PlayStation Bank Quick Filter Row inside Source Menu (□ × ○ △)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    for (bank in 0 until 4) {
-                        val isSel = keyBankFilter == bank
-                        val accent = padBankColor(bank)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(if (isSel) accent.copy(alpha = 0.25f) else RetroDarkBg)
-                                .border(1.dp, if (isSel) accent else RetroBorder, RoundedCornerShape(4.dp))
-                                .clickable { keyBankFilter = bank },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            PlayStationGlyph(bank = bank, tint = accent, glyphSize = 13.dp)
-                        }
-                    }
-                }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "OFF (NO SIDECHAIN KEY)",
-                            fontFamily = HelveticaFontFamily,
-                            fontSize = 11.sp,
-                            color = RetroTextSecondary
-                        )
-                    },
-                    onClick = {
-                        showSourceMenu = false
-                        localSourceCode = 0
-                        val norm = sidechainSourceNormFromCode(0)
-                        onParamDrag(5, norm)
-                        onParamCommit(5, norm)
-                    }
-                )
-                // Direct Pad Triggers for active PlayStation Bank (16 pads)
-                val bankOffset = keyBankFilter * 16
-                for (localIdx in 0 until 16) {
-                    val pIdx = bankOffset + localIdx
-                    val code = 11 + pIdx
-                    val pModel = pads[pIdx]
-                    val pTitle = if (pModel != null && pModel.isLoaded) pModel.name else "EMPTY"
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "${padSymbolLabel(pIdx)} • $pTitle",
-                                fontFamily = HelveticaFontFamily,
-                                fontWeight = if (localSourceCode == code) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 11.sp,
-                                color = if (localSourceCode == code) KoalaCyan else RetroTextPrimary
-                            )
-                        },
-                        onClick = {
-                            showSourceMenu = false
-                            localSourceCode = code
-                            val norm = sidechainSourceNormFromCode(code)
-                            onParamDrag(5, norm)
-                            onParamCommit(5, norm)
-                        }
-                    )
-                }
-                // Mixer Channels (CH 1..10, skip self)
-                for (c in 0 until NativeEngine.NUM_MIXER_CHANNELS) {
-                    if (c == channelIndex) continue
-                    val code = 1 + c
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "CHANNEL ${c + 1} BUS",
-                                fontFamily = HelveticaFontFamily,
-                                fontWeight = if (localSourceCode == code) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 11.sp,
-                                color = if (localSourceCode == code) KoalaCoral else RetroTextPrimary
-                            )
-                        },
-                        onClick = {
-                            showSourceMenu = false
-                            localSourceCode = code
-                            val norm = sidechainSourceNormFromCode(code)
-                            onParamDrag(5, norm)
-                            onParamCommit(5, norm)
-                        }
-                    )
-                }
-            }
-        }
-
-        // Live 4-Band Spectral Frequency Masking & Gain Reduction Scope (Trackspacer/Chilorex look)
-        val scopeHeight = if (isExpanded) 136.dp else 94.dp
-        val broadGr = grMeters[0].coerceIn(0f, 1f)
-        val bLow = grMeters[1].coerceIn(0f, 1f)
-        val bLMid = grMeters[2].coerceIn(0f, 1f)
-        val bHMid = grMeters[3].coerceIn(0f, 1f)
-        val bHigh = grMeters[4].coerceIn(0f, 1f)
-        @Suppress("UNUSED_VARIABLE")
-        val tick = meterTick
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(scopeHeight)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF0A0C12))
-                .border(1.dp, KoalaMixerBorder.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                .testTag("popup_sc_visualizer")
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val bands = floatArrayOf(bLow, bLMid, bHMid, bHigh)
-                val colW = w / 4f
-
-                // Horizontal gridlines (-6dB, -12dB, -18dB)
-                for (g in 1..3) {
-                    val gy = h * (g / 4f)
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.08f),
-                        start = Offset(0f, gy),
-                        end = Offset(w, gy),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                }
-
-                // Vertical band dividers
-                for (b in 1 until 4) {
-                    val bx = b * colW
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.12f),
-                        start = Offset(bx, 0f),
-                        end = Offset(bx, h),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                }
-
-                // Top-down Spectral Gain Reduction Curtains (Carving space!)
-                val barColorTop = if (sidechainModeLabel(localMode) == "DUCK") KoalaCoral else KoalaCyan
-                for (b in 0 until 4) {
-                    val carveH = (bands[b] * h * 0.88f).coerceAtLeast(if (slot.bypassed) 0f else 2.dp.toPx())
-                    val leftX = b * colW + 4.dp.toPx()
-                    val bw = (colW - 8.dp.toPx()).coerceAtLeast(4f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                barColorTop.copy(alpha = 0.78f),
-                                barColorTop.copy(alpha = 0.18f)
-                            ),
-                            startY = 0f,
-                            endY = carveH
-                        ),
-                        topLeft = Offset(leftX, 0f),
-                        size = Size(bw, carveH)
-                    )
-                    // Bright active cap line
-                    drawLine(
-                        color = if (slot.bypassed) RetroTextDisabled else barColorTop,
-                        start = Offset(leftX, carveH),
-                        end = Offset(leftX + bw, carveH),
-                        strokeWidth = 2.dp.toPx()
-                    )
-                }
-
-                // Continuous spectral ducking curve overlay
-                val curvePath = Path()
-                val pts = listOf(
-                    Offset(0f, bands[0] * h * 0.85f),
-                    Offset(colW * 0.5f, bands[0] * h * 0.85f),
-                    Offset(colW * 1.5f, bands[1] * h * 0.85f),
-                    Offset(colW * 2.5f, bands[2] * h * 0.85f),
-                    Offset(colW * 3.5f, bands[3] * h * 0.85f),
-                    Offset(w, bands[3] * h * 0.85f)
-                )
-                curvePath.moveTo(pts.first().x, pts.first().y)
-                for (i in 1 until pts.size) {
-                    val prev = pts[i - 1]
-                    val cur = pts[i]
-                    val cx = (prev.x + cur.x) * 0.5f
-                    curvePath.cubicTo(cx, prev.y, cx, cur.y, cur.x, cur.y)
-                }
-                drawPath(
-                    path = curvePath,
-                    color = KoalaCoral.copy(alpha = if (slot.bypassed) 0.25f else 0.9f),
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
-
-            // Band Labels + Live dB Gain Reduction Readout
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                listOf("SUB <180", "LOW-M", "HI-M", "AIR >3.6k").forEach { bandName ->
-                    Text(
-                        text = bandName,
-                        fontFamily = HelveticaFontFamily,
-                        fontSize = 7.sp,
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
-                }
-            }
-
-            val grDb = -(broadGr * 24f)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "GR %.1fdB".format(grDb),
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 8.sp,
-                    color = if (broadGr > 0.05f) KoalaCoral else RetroTextSecondary
-                )
-            }
-        }
-
-        // 4 Knobs: SENS, DEPTH, ATT, REL
-        val knobSpecs = listOf(0 to pSens, 1 to pDepth, 2 to pAtt, 3 to pRel)
-        if (isNarrow) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (rowIdx in 0..1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        for (colIdx in 0..1) {
-                            val (pIdx, curVal) = knobSpecs[rowIdx * 2 + colIdx]
-                            val spec = plugin.params[pIdx]
-                            val chTag = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) "MAIN" else "CH${channelIndex + 1}"
-                            ParamKnob(
-                                paramId = -1,
-                                label = spec.name,
-                                valueRange = 0f..1f,
-                                initial = curVal,
-                                defaultValue = spec.defaultNorm,
-                                displayFormatter = spec.formatter,
-                                accentColor = if (pIdx == 1) KoalaCoral else KoalaCyan,
-                                sizeDp = 42.dp,
-                                automationSpec = AutomationTargetSpec(
-                                    label = "$chTag ${plugin.shortName} ${spec.name}",
-                                    targetType = AutomationTargetType.MIXER_SLOT_PARAM,
-                                    targetId = channelIndex,
-                                    targetSubId = slotIndex,
-                                    targetParamId = pIdx,
-                                    minValue = 0f,
-                                    maxValue = 1f,
-                                    currentValue = curVal,
-                                    colorHex = if (pIdx == 1) 0xFFE95678L else 0xFF26C6DAL
-                                ),
-                                onCustomChange = { v -> onParamDrag(pIdx, v) },
-                                onValueChangeFinished = { v -> onParamCommit(pIdx, v) }
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                knobSpecs.forEach { (pIdx, curVal) ->
-                    val spec = plugin.params[pIdx]
-                    val chTag = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) "MAIN" else "CH${channelIndex + 1}"
-                    ParamKnob(
-                        paramId = -1,
-                        label = spec.name,
-                        valueRange = 0f..1f,
-                        initial = curVal,
-                        defaultValue = spec.defaultNorm,
-                        displayFormatter = spec.formatter,
-                        accentColor = if (pIdx == 1) KoalaCoral else KoalaCyan,
-                        sizeDp = if (isExpanded) 52.dp else 46.dp,
-                        automationSpec = AutomationTargetSpec(
-                            label = "$chTag ${plugin.shortName} ${spec.name}",
-                            targetType = AutomationTargetType.MIXER_SLOT_PARAM,
-                            targetId = channelIndex,
-                            targetSubId = slotIndex,
-                            targetParamId = pIdx,
-                            minValue = 0f,
-                            maxValue = 1f,
-                            currentValue = curVal,
-                            colorHex = if (pIdx == 1) 0xFFE95678L else 0xFF26C6DAL
-                        ),
-                        onCustomChange = { v -> onParamDrag(pIdx, v) },
-                        onValueChangeFinished = { v -> onParamCommit(pIdx, v) }
-                    )
                 }
             }
         }
@@ -886,6 +567,7 @@ private fun FreeClipPopupBody(
     onParamDrag: (Int, Float) -> Unit,
     onParamCommit: (Int, Float) -> Unit
 ) {
+    val v = LocalPadForgeVisuals.current
     val plugin = MixerPluginId.FREE_CLIP
     val accent = plugin.accentColor
     val pGain = slot.params.getOrElse(0) { plugin.params[0].defaultNorm }
@@ -973,10 +655,10 @@ private fun FreeClipPopupBody(
                                 .weight(1f)
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) accent else RetroDarkBg)
+                                .background(if (selected) accent else v.bgPrimary)
                                 .border(
                                     1.dp,
-                                    if (selected) accent else KoalaMixerBorder,
+                                    if (selected) accent else v.borderColor,
                                     RoundedCornerShape(6.dp)
                                 )
                                 .clickable {
@@ -990,10 +672,10 @@ private fun FreeClipPopupBody(
                         ) {
                             Text(
                                 text = label,
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = v.bodyFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = if (selected) Color.Black else RetroTextPrimary,
+                                color = if (selected) Color.Black else v.textPrimary,
                                 maxLines = 1
                             )
                         }
@@ -1075,7 +757,7 @@ private fun FreeClipPopupBody(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
                 .background(Color(0xFF0A0C12))
-                .border(1.dp, KoalaMixerBorder.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                .border(1.dp, v.borderColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1088,14 +770,14 @@ private fun FreeClipPopupBody(
                 label = "GR",
                 valueText = "%.1fdB".format(grDb),
                 fraction = if (slot.bypassed) 0f else peakGr.coerceIn(0f, 1f),
-                color = KoalaCoral
+                color = v.accentSecondary
             )
             FreeClipMeterBar(
                 modifier = Modifier.weight(1f),
                 label = "DPC",
                 valueText = "%.0f%%".format(peakDpc * 100f),
                 fraction = if (slot.bypassed) 0f else peakDpc.coerceIn(0f, 1f),
-                color = KoalaCyan
+                color = v.accentPrimary
             )
             FreeClipMeterBar(
                 modifier = Modifier.weight(1f),
@@ -1113,14 +795,14 @@ private fun FreeClipPopupBody(
         ) {
             Text(
                 text = "DRIVE %+.1fdB • CEIL %.1fdB".format(inGainDb, ceilDb),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = RetroTextSecondary
+                color = v.textSecondary
             )
             Text(
                 text = FREE_CLIP_CURVE_LABELS[localCurveIdx],
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
                 color = accent
@@ -1130,10 +812,10 @@ private fun FreeClipPopupBody(
         // 5 Controls: GAIN(0), CEIL(1), DPC(3), EROSION(4), MIX(5)
         val knobSpecs = listOf(
             Triple(0, pGain, accent),
-            Triple(1, pCeil, KoalaCoral),
-            Triple(3, pDpc, KoalaCyan),
+            Triple(1, pCeil, v.accentSecondary),
+            Triple(3, pDpc, v.accentPrimary),
             Triple(4, pErosion, Color(0xFFFFC145)),
-            Triple(5, pMix, RetroTextPrimary)
+            Triple(5, pMix, v.textPrimary)
         )
         if (isNarrow) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1246,13 +928,14 @@ private fun FreeClipTransferCurveCard(
     bypassed: Boolean,
     dashEffect: PathEffect
 ) {
+    val v = LocalPadForgeVisuals.current
     val strokePath = remember { Path() }
     val fillPath = remember { Path() }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Color(0xFF0A0C12))
-            .border(1.dp, KoalaMixerBorder.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+            .border(1.dp, v.borderColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
             .testTag("popup_fc_transfer_curve")
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1295,7 +978,7 @@ private fun FreeClipTransferCurveCard(
             val ceilNormY = (ceilLin / maxAxis).coerceIn(0f, 1f)
             val ceilY = bottom - h * ceilNormY
             drawLine(
-                color = KoalaCoral.copy(alpha = 0.65f),
+                color = v.accentSecondary.copy(alpha = 0.65f),
                 start = Offset(left, ceilY),
                 end = Offset(left + w, ceilY),
                 strokeWidth = 1.2.dp.toPx(),
@@ -1329,7 +1012,7 @@ private fun FreeClipTransferCurveCard(
                 path = fillPath,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        (if (bypassed) RetroTextDisabled else accent).copy(alpha = 0.28f),
+                        (if (bypassed) v.textSecondary.copy(alpha = 0.55f) else accent).copy(alpha = 0.28f),
                         Color.Transparent
                     ),
                     startY = pad,
@@ -1338,7 +1021,7 @@ private fun FreeClipTransferCurveCard(
             )
             drawPath(
                 path = strokePath,
-                color = if (bypassed) RetroTextDisabled else accent,
+                color = if (bypassed) v.textSecondary.copy(alpha = 0.55f) else accent,
                 style = Stroke(width = 2.dp.toPx())
             )
 
@@ -1354,7 +1037,7 @@ private fun FreeClipTransferCurveCard(
                     center = Offset(dx, dy)
                 )
                 drawCircle(
-                    color = if (dotIn > ceilLin * 0.96f) KoalaCoral else Color.White,
+                    color = if (dotIn > ceilLin * 0.96f) v.accentSecondary else Color.White,
                     radius = 3.2.dp.toPx(),
                     center = Offset(dx, dy)
                 )
@@ -1362,7 +1045,7 @@ private fun FreeClipTransferCurveCard(
         }
         Text(
             text = "I/O CURVE",
-            fontFamily = HelveticaFontFamily,
+            fontFamily = v.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 7.sp,
             color = Color.White.copy(alpha = 0.5f),
@@ -1386,11 +1069,12 @@ private fun FreeClipScopeCard(
     bypassed: Boolean,
     dashEffect: PathEffect
 ) {
+    val v = LocalPadForgeVisuals.current
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Color(0xFF0A0C12))
-            .border(1.dp, KoalaMixerBorder.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+            .border(1.dp, v.borderColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
             .testTag("popup_fc_scope")
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1412,14 +1096,14 @@ private fun FreeClipScopeCard(
             // Symmetric +/- ceiling guides
             val ceilOffset = (ceilLin / maxAxis).coerceIn(0f, 1f) * halfH
             drawLine(
-                color = KoalaCoral.copy(alpha = 0.5f),
+                color = v.accentSecondary.copy(alpha = 0.5f),
                 start = Offset(0f, midY - ceilOffset),
                 end = Offset(w, midY - ceilOffset),
                 strokeWidth = 1.dp.toPx(),
                 pathEffect = dashEffect
             )
             drawLine(
-                color = KoalaCoral.copy(alpha = 0.5f),
+                color = v.accentSecondary.copy(alpha = 0.5f),
                 start = Offset(0f, midY + ceilOffset),
                 end = Offset(w, midY + ceilOffset),
                 strokeWidth = 1.dp.toPx(),
@@ -1449,13 +1133,13 @@ private fun FreeClipScopeCard(
                 // Bright red shaved peak highlight above post-clip envelope
                 if (!bypassed && gr > 0.02f && preH > postH) {
                     drawLine(
-                        color = RetroRecordRed.copy(alpha = 0.92f),
+                        color = v.accentRecord.copy(alpha = 0.92f),
                         start = Offset(x, midY - preH),
                         end = Offset(x, midY - postH),
                         strokeWidth = 2.4.dp.toPx()
                     )
                     drawLine(
-                        color = RetroRecordRed.copy(alpha = 0.92f),
+                        color = v.accentRecord.copy(alpha = 0.92f),
                         start = Offset(x, midY + postH),
                         end = Offset(x, midY + preH),
                         strokeWidth = 2.4.dp.toPx()
@@ -1465,7 +1149,7 @@ private fun FreeClipScopeCard(
                 // Warm orange post-clip wave
                 if (postH > 1f) {
                     drawLine(
-                        color = if (bypassed) RetroTextDisabled else accent,
+                        color = if (bypassed) v.textSecondary.copy(alpha = 0.55f) else accent,
                         start = Offset(x, midY - postH),
                         end = Offset(x, midY + postH),
                         strokeWidth = 2.dp.toPx()
@@ -1475,7 +1159,7 @@ private fun FreeClipScopeCard(
         }
         Text(
             text = "CLIP SCOPE",
-            fontFamily = HelveticaFontFamily,
+            fontFamily = v.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 7.sp,
             color = Color.White.copy(alpha = 0.5f),
@@ -1496,10 +1180,10 @@ private fun FreeClipScopeCard(
         ) {
             Text(
                 text = "GR %.1fdB".format(grDb),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 7.sp,
-                color = if (peakGr > 0.04f && !bypassed) KoalaCoral else RetroTextSecondary
+                color = if (peakGr > 0.04f && !bypassed) v.accentSecondary else v.textSecondary
             )
         }
     }
@@ -1513,6 +1197,7 @@ private fun FreeClipMeterBar(
     fraction: Float,
     color: Color
 ) {
+    val v = LocalPadForgeVisuals.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1520,17 +1205,17 @@ private fun FreeClipMeterBar(
         ) {
             Text(
                 text = label,
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 7.sp,
                 color = Color.White.copy(alpha = 0.65f)
             )
             Text(
                 text = valueText,
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 7.sp,
-                color = if (fraction > 0.03f) color else RetroTextSecondary
+                color = if (fraction > 0.03f) color else v.textSecondary
             )
         }
         Box(
@@ -1562,6 +1247,7 @@ private fun GenericPluginPopupBody(
     onParamDrag: (Int, Float) -> Unit,
     onParamCommit: (Int, Float) -> Unit
 ) {
+    val v = LocalPadForgeVisuals.current
     val visibleParams = remember(plugin) {
         plugin.params.mapIndexedNotNull { idx, spec ->
             if (plugin == MixerPluginId.SATURATOR && idx == 4) null else idx to spec
@@ -1581,7 +1267,7 @@ private fun GenericPluginPopupBody(
         ) {
             Text(
                 text = plugin.title.uppercase(),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.sp,
                 color = plugin.accentColor
@@ -1594,7 +1280,7 @@ private fun GenericPluginPopupBody(
             ) {
                 Text(
                     text = plugin.category,
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.sp,
                     color = plugin.accentColor

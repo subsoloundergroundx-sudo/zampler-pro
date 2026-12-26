@@ -146,10 +146,15 @@ fun PlayStationBankBar(
         for (bank in 0 until 4) {
             val isSelected = bank == activeBank
             val isDragHover = bank == highlightedBank
-            val shapeColor = padBankColor(bank)
+            val shapeColor = when (bank) {
+                0 -> visuals.accentPrimary
+                1 -> visuals.accentSecondary
+                2 -> visuals.accentRecord
+                else -> visuals.textPrimary
+            }
             val tint = when {
                 isSelected -> shapeColor
-                isDragHover -> Color.White
+                isDragHover -> visuals.textPrimary
                 loadedCounts.getOrElse(bank) { 0 } > 0 -> shapeColor.copy(alpha = 0.85f)
                 else -> shapeColor.copy(alpha = 0.52f)
             }
@@ -173,7 +178,7 @@ fun PlayStationBankBar(
                     .border(
                         width = if (isSelected || isDragHover) 1.75.dp else 1.dp,
                         color = when {
-                            isDragHover -> Color.White
+                            isDragHover -> visuals.textPrimary
                             isSelected -> shapeColor
                             else -> visuals.borderColor
                         },

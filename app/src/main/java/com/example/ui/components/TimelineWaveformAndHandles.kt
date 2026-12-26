@@ -12,11 +12,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MergeType
+import com.example.ui.theme.LocalPadForgeVisuals
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -222,27 +223,28 @@ fun TimelineRangeActionPopup(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        val v = LocalPadForgeVisuals.current
         Text(
             text = "${"%.1f".format(rangeStart)}–${"%.1f".format(rangeEnd)}B",
-            fontFamily = HelveticaFontFamily,
-            color = Color(0xFF4FC3F7),
+            fontFamily = v.bodyFont,
+            color = v.accentSecondary,
             fontSize = 9.sp,
             fontWeight = FontWeight.Black,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
-        RangePopupChip("DUP", Icons.Filled.ContentCopy, Color(0xFF7BE07A), "range_dup_btn", onDuplicate)
-        RangePopupChip("DEL", Icons.Filled.Delete, Color(0xFFFF6B6B), "range_del_btn", onDelete)
-        RangePopupChip("CLR", Icons.Filled.ClearAll, Color(0xFFF5A623), "range_clear_btn", onClear)
-        RangePopupChip("MERGE", Icons.Filled.MergeType, Color(0xFF4FC3F7), "range_merge_btn", onMergeConsolidate)
+        RangePopupChip("DUP", Icons.Filled.ContentCopy, v.accentPrimary, "range_dup_btn", onDuplicate)
+        RangePopupChip("DEL", Icons.Filled.Delete, v.accentRecord, "range_del_btn", onDelete)
+        RangePopupChip("CLR", Icons.Filled.ClearAll, v.editorAccent, "range_clear_btn", onClear)
+        RangePopupChip("MERGE", Icons.AutoMirrored.Filled.MergeType, v.accentSecondary, "range_merge_btn", onMergeConsolidate)
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(v.cornerRadiusDp))
                 .clickable { onDismiss() }
                 .testTag("range_dismiss_btn"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.Close, contentDescription = "Close Range Menu", tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(16.dp))
+            Icon(Icons.Filled.Close, contentDescription = "Close Range Menu", tint = v.textSecondary, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -255,23 +257,24 @@ private fun RangePopupChip(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val v = LocalPadForgeVisuals.current
     Row(
         modifier = Modifier
-            .sizeIn(minHeight = 36.dp)
-            .clip(RoundedCornerShape(5.dp))
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(v.cornerRadiusDp))
             .background(accent.copy(alpha = 0.16f))
-            .border(1.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(5.dp))
+            .border(1.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(v.cornerRadiusDp))
             .clickable { onClick() }
-            .padding(horizontal = 7.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(13.dp))
+        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(14.dp))
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
-            color = Color.White,
+            fontFamily = v.bodyFont,
+            color = v.textPrimary,
             fontSize = 8.sp,
             fontWeight = FontWeight.Bold
         )

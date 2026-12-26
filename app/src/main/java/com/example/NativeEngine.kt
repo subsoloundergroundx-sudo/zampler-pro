@@ -95,6 +95,10 @@ object NativeEngine {
     const val PAD_PARAM_EQ_HIGH_DYN_RANGE = 42
     const val PAD_PARAM_EQ_HIGH_MASK = 43
     const val PAD_PARAM_EQ_HIGH_MASK_SENS = 44
+    const val PAD_PARAM_DECAY = 45
+    const val PAD_PARAM_SUSTAIN = 46
+    const val PAD_PARAM_FILTER_CUTOFF = 47
+    const val PAD_PARAM_FILTER_RES = 48
 
     const val NUM_PADS = 64
     const val NUM_PAD_BANKS = 4
@@ -192,6 +196,8 @@ object NativeEngine {
     external fun nativeSetPadBounds(padIndex: Int, startFrame: Int, endFrame: Int): Boolean
     external fun nativeFindZeroCrossing(padIndex: Int, targetFrame: Int, searchRadius: Int): Int
     external fun nativeGetWaveformPeaks(padIndex: Int, numPoints: Int): FloatArray?
+    external fun nativeGetWaveformDetail(padIndex: Int, numPoints: Int): FloatArray?
+    external fun nativeGetWaveformSamplesRange(padIndex: Int, startFrame: Int, frameCount: Int, outCount: Int): FloatArray?
     external fun nativeNormalizeSample(padIndex: Int): Boolean
     external fun nativeReverseSample(padIndex: Int): Boolean
     external fun nativeFadeSample(padIndex: Int, isFadeIn: Boolean, fadeFrames: Int): Boolean
@@ -200,6 +206,8 @@ object NativeEngine {
     external fun nativeIsPlaying(): Boolean
     external fun nativeSetRecording(rec: Boolean): Boolean
     external fun nativeIsRecording(): Boolean
+    external fun nativeSetRecQuantizeMode(mode: Int)
+    external fun nativeGetRecQuantizeMode(): Int
     external fun nativeSetBpm(bpm: Float): Boolean
     external fun nativeGetBpm(): Float
     external fun nativeSetSwing(swing: Float): Boolean
@@ -265,6 +273,7 @@ object NativeEngine {
     external fun nativeSetMixerEqMonitorSlot(ch: Int, slot: Int)
     external fun nativeReadMixerEqTelemetry(out138: FloatArray): Boolean
     external fun nativeGetOttMeters(ch: Int, slot: Int): FloatArray?
+    external fun nativeGetSidechainMeters(ch: Int, slot: Int): FloatArray?
 
     // Master LUFS / Phase Correlation & Timeline Clips JNI
     external fun nativeGetMasterLufs(): Float
@@ -336,6 +345,7 @@ object NativeEngine {
     external fun nativeCopyPad(srcIdx: Int, dstIdx: Int): Boolean
     external fun nativeMergePads(srcIdx: Int, dstIdx: Int): Boolean
     external fun nativeCloneTimelineClip(srcTrackIdx: Int, dstTrackIdx: Int): Boolean
+    external fun nativeSetActivePatternIndex(idx: Int)
     external fun nativeSetTimelineAutomationClips(
         targetTypes: IntArray,
         targetIds: IntArray,
@@ -348,7 +358,8 @@ object NativeEngine {
         mutes: IntArray,
         pointCounts: IntArray,
         flatPointBeats: FloatArray,
-        flatPointValues: FloatArray
+        flatPointValues: FloatArray,
+        patternIndices: IntArray
     )
     external fun nativeRenderPatternToFile(
         slotIdx: Int,
@@ -371,6 +382,17 @@ object NativeEngine {
         includeMasterFx: Boolean,
         targetSampleRate: Int
     ): Boolean
+
+    external fun nativeConsolidatePatternToPadWithMipmap(
+        slotIdx: Int,
+        targetPadIdx: Int,
+        includeInsertsAndSends: Boolean,
+        includeMasterFx: Boolean,
+        targetSampleRate: Int,
+        tailMs: Float,
+        maxTailFlushMs: Float,
+        preserveLoopMode: Boolean
+    ): FloatArray?
     external fun nativeStartMasterRecording(tempRawPath: String, recordMasterBus: Boolean): Boolean
     external fun nativeStopMasterRecordingAndExport(
         outFilePath: String,
@@ -381,6 +403,9 @@ object NativeEngine {
     external fun nativeCancelMasterRecording()
     external fun nativeIsMasterRecording(): Boolean
     external fun nativeGetMasterRecordedFrames(): Long
+    external fun nativePinBackgroundThreadToEfficiencyCores(): Boolean
+    external fun nativeIsAudioThreadPinnedToBigCores(): Boolean
+    external fun nativeGetCpuTopologySummary(): String
 
     @Volatile
     private var fixedVelocity: Float = 1.0f
@@ -493,8 +518,24 @@ object NativeEngine {
         return setPadParam(padIndex, PAD_PARAM_ATTACK, attackMs)
     }
 
+    fun setPadDecay(padIndex: Int, decayMs: Float): Boolean {
+        return setPadParam(padIndex, PAD_PARAM_DECAY, decayMs.coerceIn(5f, 4000f))
+    }
+
+    fun setPadSustain(padIndex: Int, sustain: Float): Boolean {
+        return setPadParam(padIndex, PAD_PARAM_SUSTAIN, sustain.coerceIn(0f, 1f))
+    }
+
     fun setPadRelease(padIndex: Int, releaseMs: Float): Boolean {
         return setPadParam(padIndex, PAD_PARAM_RELEASE, releaseMs)
+    }
+
+    fun setPadFilterCutoff(padIndex: Int, cutoffHz: Float): Boolean {
+        return setPadParam(padIndex, PAD_PARAM_FILTER_CUTOFF, cutoffHz.coerceIn(40f, 20000f))
+    }
+
+    fun setPadFilterRes(padIndex: Int, resonance: Float): Boolean {
+        return setPadParam(padIndex, PAD_PARAM_FILTER_RES, resonance.coerceIn(0f, 0.92f))
     }
 
     fun setPadChoke(padIndex: Int, chokeGroup: Int): Boolean {
@@ -775,6 +816,39 @@ object NativeEngine {
         )
     } else false
 
+    data class ConsolidatePadResult(
+        val frames: Int,
+        val peaks64: FloatArray,
+        val peaks256: FloatArray,
+        val peaks1024: FloatArray
+    )
+
+    fun consolidatePatternToPadWithMipmap(
+        slotIdx: Int,
+        targetPadIdx: Int,
+        includeInsertsAndSends: Boolean,
+        includeMasterFx: Boolean = false,
+        targetSampleRate: Int = 48000,
+        tailMs: Float = 250f,
+        maxTailFlushMs: Float = 2000f,
+        preserveLoopMode: Boolean = true
+    ): ConsolidatePadResult? {
+        if (!isLoaded) return null
+        val packed = nativeConsolidatePatternToPadWithMipmap(
+            slotIdx, targetPadIdx, includeInsertsAndSends, includeMasterFx,
+            targetSampleRate, tailMs, maxTailFlushMs, preserveLoopMode
+        ) ?: return null
+        if (packed.size < 1 + 64 + 256 + 1024) return null
+        val frames = packed[0].toInt()
+        if (frames <= 0) return null
+        return ConsolidatePadResult(
+            frames = frames,
+            peaks64 = packed.copyOfRange(1, 1 + 64),
+            peaks256 = packed.copyOfRange(1 + 64, 1 + 64 + 256),
+            peaks1024 = packed.copyOfRange(1 + 64 + 256, 1 + 64 + 256 + 1024)
+        )
+    }
+
     fun startMasterRecording(tempRawPath: String, recordMasterBus: Boolean): Boolean =
         if (isLoaded) nativeStartMasterRecording(tempRawPath, recordMasterBus) else false
 
@@ -793,6 +867,20 @@ object NativeEngine {
 
     fun isMasterRecording(): Boolean = if (isLoaded) nativeIsMasterRecording() else false
     fun getMasterRecordedFrames(): Long = if (isLoaded) nativeGetMasterRecordedFrames() else 0L
+
+    /** Biases the calling background worker thread (e.g. Smart BPM / decoding) to efficiency cores. */
+    fun pinCurrentThreadToEfficiencyCores(): Boolean =
+        if (isLoaded) nativePinBackgroundThreadToEfficiencyCores() else false
+
+    fun isAudioThreadPinnedToBigCores(): Boolean =
+        if (isLoaded) nativeIsAudioThreadPinnedToBigCores() else false
+
+    fun getCpuTopologySummary(): String =
+        if (isLoaded) nativeGetCpuTopologySummary() else "CPU topology: JVM/test mode"
+    fun setActivePatternIndex(idx: Int) {
+        if (isLoaded) nativeSetActivePatternIndex(idx)
+    }
+
     fun setTimelineAutomationClips(
         targetTypes: IntArray,
         targetIds: IntArray,
@@ -805,13 +893,15 @@ object NativeEngine {
         mutes: IntArray,
         pointCounts: IntArray,
         flatPointBeats: FloatArray,
-        flatPointValues: FloatArray
+        flatPointValues: FloatArray,
+        patternIndices: IntArray = IntArray(targetTypes.size) { -1 }
     ) {
         if (isLoaded) {
             nativeSetTimelineAutomationClips(
                 targetTypes, targetIds, targetSubIds, targetParamIds,
                 startBeats, lengthBeats, minVals, maxVals,
-                mutes, pointCounts, flatPointBeats, flatPointValues
+                mutes, pointCounts, flatPointBeats, flatPointValues,
+                patternIndices
             )
         }
     }
@@ -837,6 +927,8 @@ object NativeEngine {
         if (isLoaded && out138.size >= 138) nativeReadMixerEqTelemetry(out138) else false
     fun getOttMeters(ch: Int, slot: Int): FloatArray =
         if (isLoaded) (nativeGetOttMeters(ch, slot) ?: FloatArray(9)) else FloatArray(9)
+    fun getSidechainMeters(ch: Int, slot: Int): FloatArray =
+        if (isLoaded) (nativeGetSidechainMeters(ch, slot) ?: FloatArray(10)) else FloatArray(10)
 
     fun stopAll(): Boolean {
         return if (isLoaded) nativeStopAll() else false
@@ -865,6 +957,8 @@ object NativeEngine {
         if (isLoaded) nativeFindZeroCrossing(padIndex, targetFrame, searchRadius) else targetFrame
     fun getWaveformPeaks(padIndex: Int, numPoints: Int = 2000): FloatArray? =
         if (isLoaded) nativeGetWaveformPeaks(padIndex, numPoints) else null
+    fun getWaveformDetail(padIndex: Int, numPoints: Int = 1024): FloatArray? =
+        if (isLoaded) nativeGetWaveformDetail(padIndex, numPoints) else null
     fun normalizeSample(padIndex: Int): Boolean = if (isLoaded) nativeNormalizeSample(padIndex) else false
     fun reverseSample(padIndex: Int): Boolean = if (isLoaded) nativeReverseSample(padIndex) else false
     fun fadeSample(padIndex: Int, isFadeIn: Boolean, fadeFrames: Int = 2400): Boolean =
@@ -875,8 +969,13 @@ object NativeEngine {
     // Sequencer & Live Record Controls
     fun setPlaying(play: Boolean): Boolean = if (isLoaded) nativeSetPlaying(play) else false
     fun isPlaying(): Boolean = if (isLoaded) nativeIsPlaying() else false
+    const val REC_QUANT_FREE = 0
+    const val REC_QUANT_1_16 = 1
+    const val REC_QUANT_1_32 = 2
     fun setRecording(rec: Boolean): Boolean = if (isLoaded) nativeSetRecording(rec) else false
     fun isRecording(): Boolean = if (isLoaded) nativeIsRecording() else false
+    fun setRecQuantizeMode(mode: Int) { if (isLoaded) nativeSetRecQuantizeMode(mode.coerceIn(0, 2)) }
+    fun getRecQuantizeMode(): Int = if (isLoaded) nativeGetRecQuantizeMode() else REC_QUANT_1_16
     fun setBpm(bpm: Float): Boolean = if (isLoaded) nativeSetBpm(bpm) else false
     fun getBpm(): Float = if (isLoaded) nativeGetBpm() else 120.0f
     fun setSwing(swing: Float): Boolean = if (isLoaded) nativeSetSwing(swing) else false
@@ -1018,4 +1117,100 @@ object NativeEngine {
             false
         }
     }
+
+    // =========================================================================
+    // SYNFONEX 3-Oscillator Wavetable Synth Plugin API
+    // =========================================================================
+    const val SX_OSC1_MORPH = 0
+    const val SX_OSC1_PITCH = 1
+    const val SX_OSC1_LEVEL = 2
+    const val SX_OSC1_ACTIVE = 3
+    const val SX_OSC2_MORPH = 4
+    const val SX_OSC2_PITCH = 5
+    const val SX_OSC2_LEVEL = 6
+    const val SX_OSC2_ACTIVE = 7
+    const val SX_OSC3_MORPH = 8
+    const val SX_OSC3_PITCH = 9
+    const val SX_OSC3_LEVEL = 10
+    const val SX_OSC3_ACTIVE = 11
+    const val SX_FILTER_CUTOFF = 12
+    const val SX_FILTER_RES = 13
+    const val SX_DRIVE = 14
+    const val SX_XYZ_X = 15
+    const val SX_XYZ_Y = 16
+    const val SX_XYZ_Z = 17
+    const val SX_ATTACK_MS = 18
+    const val SX_DECAY_MS = 19
+    const val SX_SUSTAIN = 20
+    const val SX_RELEASE_MS = 21
+
+    const val SX_SCOPE_PATTERN = 0
+    const val SX_SCOPE_TIMELINE = 1
+
+    val SYNFONEX_PRESET_NAMES = listOf(
+        "INIT", "PADS", "808", "CHILLWAVE", "PLUCK", "LEAD", "BASS", "KEYS"
+    )
+
+    private external fun nativeSetSynfonexEnabled(padIndex: Int, enabled: Boolean)
+    private external fun nativeIsSynfonexEnabled(padIndex: Int): Boolean
+    private external fun nativeSetSynfonexParam(padIndex: Int, paramId: Int, value: Float)
+    private external fun nativeGetSynfonexParam(padIndex: Int, paramId: Int): Float
+    private external fun nativeLoadSynfonexPreset(padIndex: Int, presetId: Int)
+    private external fun nativePushSynfonexAutoEvent(padIndex: Int, paramId: Int, tickPos: Double, value: Float, scope: Int): Boolean
+
+    fun setSynfonexEnabled(padIndex: Int, enabled: Boolean) {
+        if (!isAvailable) return
+        nativeSetSynfonexEnabled(padIndex, enabled)
+    }
+
+    fun isSynfonexEnabled(padIndex: Int): Boolean =
+        if (isAvailable) nativeIsSynfonexEnabled(padIndex) else false
+
+    fun setSynfonexParam(padIndex: Int, paramId: Int, value: Float) {
+        if (!isAvailable) return
+        nativeSetSynfonexParam(padIndex, paramId, value)
+    }
+
+    fun getSynfonexParam(padIndex: Int, paramId: Int): Float =
+        if (isAvailable) nativeGetSynfonexParam(padIndex, paramId) else 0f
+
+    fun loadSynfonexPreset(padIndex: Int, presetId: Int) {
+        if (!isAvailable) return
+        nativeLoadSynfonexPreset(padIndex, presetId)
+    }
+
+    fun pushSynfonexAutoEvent(padIndex: Int, paramId: Int, tickPos: Double, value: Float, scope: Int): Boolean =
+        if (isAvailable) nativePushSynfonexAutoEvent(padIndex, paramId, tickPos, value, scope) else false
+
+    fun getWaveformSamplesRange(padIndex: Int, startFrame: Int, frameCount: Int, outCount: Int): FloatArray? =
+        if (isLoaded) nativeGetWaveformSamplesRange(padIndex, startFrame, frameCount, outCount) else null
+
+    // =========================================================================
+    // Per-Pad Mini Sidechain (Duck + Mask + Adaptive Gullfoss EQ)
+    // =========================================================================
+    private external fun nativeSetPadSidechainSource(targetPad: Int, sourcePad: Int, enabled: Boolean)
+    private external fun nativeGetPadSidechainMask(targetPad: Int): Long
+    private external fun nativeSetPadSidechainParams(targetPad: Int, duckAmt: Float, releaseMs: Float, maskAmt: Float, adaptAmt: Float)
+    private external fun nativeGetPadSidechainParams(targetPad: Int): FloatArray?
+    private external fun nativeGetPadSidechainGr(targetPad: Int): Float
+
+    fun setPadSidechainSource(targetPad: Int, sourcePad: Int, enabled: Boolean) {
+        if (!isAvailable) return
+        nativeSetPadSidechainSource(targetPad, sourcePad, enabled)
+    }
+
+    fun getPadSidechainMask(targetPad: Int): Long =
+        if (isAvailable) nativeGetPadSidechainMask(targetPad) else 0L
+
+    fun setPadSidechainParams(targetPad: Int, duckAmt: Float, releaseMs: Float, maskAmt: Float, adaptAmt: Float) {
+        if (!isAvailable) return
+        nativeSetPadSidechainParams(targetPad, duckAmt, releaseMs, maskAmt, adaptAmt)
+    }
+
+    fun getPadSidechainParams(targetPad: Int): FloatArray =
+        if (isAvailable) nativeGetPadSidechainParams(targetPad) ?: floatArrayOf(0f, 120f, 0f, 0f, 0f)
+        else floatArrayOf(0f, 120f, 0f, 0f, 0f)
+
+    fun getPadSidechainGr(targetPad: Int): Float =
+        if (isAvailable) nativeGetPadSidechainGr(targetPad) else 0f
 }

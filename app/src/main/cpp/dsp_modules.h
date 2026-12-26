@@ -22,6 +22,9 @@ constexpr int32_t CHAN_CHORUS_SAMPLES = 2048;
 constexpr size_t MAX_CHAN_SIDECHAIN_POOL = 24;
 constexpr size_t MAX_CHAN_PROEQ_POOL = 16;
 constexpr size_t MAX_CHAN_OTT_POOL = 16;
+constexpr size_t MAX_CHAN_VULF_POOL = 16;
+constexpr size_t MAX_CHAN_TAPE_POOL = 16;
+constexpr int32_t GHZ_WOBBLE_SAMPLES = 1024;
 constexpr size_t MAX_MIXER_SLOT_PARAMS = 24;
 
 enum class MixerPluginType : uint8_t {
@@ -39,7 +42,13 @@ enum class MixerPluginType : uint8_t {
     SIDECHAIN = 11,
     FREE_CLIP = 12,
     PRO_EQ_4V = 13,
-    OTT = 14
+    OTT = 14,
+    VULF_COMP = 15,
+    GHZ_TAPE = 16,
+    GHZ_TUPE = 17,
+    PUNCHER = 18,
+    TRANSIENT_STEREO = 19,
+    KARBURATOR = 20
 };
 
 inline float clampFloat(float v, float lo, float hi) noexcept {
@@ -228,23 +237,94 @@ inline float interpSampleQuality(
 struct StereoBiquad {
     float b0{1.0f}, b1{0.0f}, b2{0.0f};
     float a1{0.0f}, a2{0.0f};
+    float tb0{1.0f}, tb1{0.0f}, tb2{0.0f};
+    float ta1{0.0f}, ta2{0.0f};
+    float db0{0.0f}, db1{0.0f}, db2{0.0f};
+    float da1{0.0f}, da2{0.0f};
     float z1L{0.0f}, z2L{0.0f};
     float z1R{0.0f}, z2R{0.0f};
+
+    float lastFreq{-1.0f};
+    float lastGain{999.0f};
+    float lastQ{-1.0f};
+    float lastSr{-1.0f};
+    bool isTargetIdentity{true};
+    bool isRamping{false};
 
     void resetState() noexcept {
         z1L = z2L = z1R = z2R = 0.0f;
     }
 
+    void setIdentityImmediate() noexcept {
+        b0 = tb0 = 1.0f; b1 = tb1 = 0.0f; b2 = tb2 = 0.0f;
+        a1 = ta1 = 0.0f; a2 = ta2 = 0.0f;
+        db0 = db1 = db2 = da1 = da2 = 0.0f;
+        isTargetIdentity = true;
+        isRamping = false;
+        lastGain = 0.0f;
+    }
+
     void setIdentity() noexcept {
-        b0 = 1.0f; b1 = 0.0f; b2 = 0.0f;
-        a1 = 0.0f; a2 = 0.0f;
+        if (isTargetIdentity && !isRamping) return;
+        tb0 = 1.0f; tb1 = 0.0f; tb2 = 0.0f;
+        ta1 = 0.0f; ta2 = 0.0f;
+        isTargetIdentity = true;
+        lastGain = 0.0f;
+    }
+
+    inline bool isEffectivelyFlat() const noexcept {
+        return isTargetIdentity &&
+               std::abs(b0 - 1.0f) < 1e-4f &&
+               std::abs(b1) < 1e-4f &&
+               std::abs(b2) < 1e-4f &&
+               std::abs(a1) < 1e-4f &&
+               std::abs(a2) < 1e-4f;
+    }
+
+    inline void beginBlockRamp(int32_t numFrames) noexcept {
+        if (numFrames <= 0) return;
+        const float maxDiff = std::max(
+            std::max(std::abs(tb0 - b0), std::abs(tb1 - b1)),
+            std::max(std::abs(tb2 - b2), std::max(std::abs(ta1 - a1), std::abs(ta2 - a2)))
+        );
+        if (maxDiff < 1e-6f) {
+            b0 = tb0; b1 = tb1; b2 = tb2;
+            a1 = ta1; a2 = ta2;
+            db0 = db1 = db2 = da1 = da2 = 0.0f;
+            isRamping = false;
+        } else {
+            const float inv = 1.0f / static_cast<float>(numFrames);
+            db0 = (tb0 - b0) * inv;
+            db1 = (tb1 - b1) * inv;
+            db2 = (tb2 - b2) * inv;
+            da1 = (ta1 - a1) * inv;
+            da2 = (ta2 - a2) * inv;
+            isRamping = true;
+        }
+    }
+
+    inline void endBlockRamp() noexcept {
+        if (isRamping) {
+            b0 = tb0; b1 = tb1; b2 = tb2;
+            a1 = ta1; a2 = ta2;
+            db0 = db1 = db2 = da1 = da2 = 0.0f;
+            isRamping = false;
+        }
     }
 
     void configureLowShelf(float freq, float gainDb, float q, float sampleRate) noexcept {
-        if (std::abs(gainDb) < 0.05f) {
+        if (std::abs(gainDb) < 0.03f) {
             setIdentity();
+            lastFreq = freq; lastQ = q; lastSr = sampleRate;
             return;
         }
+        if (std::abs(freq - lastFreq) < 0.25f && std::abs(gainDb - lastGain) < 0.01f &&
+            std::abs(q - lastQ) < 0.005f && std::abs(sampleRate - lastSr) < 1.0f && !isTargetIdentity) {
+            return;
+        }
+        lastFreq = freq; lastGain = gainDb; lastQ = q; lastSr = sampleRate;
+        isTargetIdentity = false;
+
         float f = clampFloat(freq, 20.0f, sampleRate * 0.45f);
         float A = std::pow(10.0f, gainDb * 0.025f);
         float w0 = 2.0f * kPi * f / sampleRate;
@@ -261,15 +341,23 @@ struct StereoBiquad {
         float na2 = (A + 1.0f) + (A - 1.0f) * cosW - twoSqrtAAlpha;
 
         float invA0 = 1.0f / std::max(1e-6f, na0);
-        b0 = nb0 * invA0; b1 = nb1 * invA0; b2 = nb2 * invA0;
-        a1 = na1 * invA0; a2 = na2 * invA0;
+        tb0 = nb0 * invA0; tb1 = nb1 * invA0; tb2 = nb2 * invA0;
+        ta1 = na1 * invA0; ta2 = na2 * invA0;
     }
 
     void configurePeaking(float freq, float gainDb, float q, float sampleRate) noexcept {
-        if (std::abs(gainDb) < 0.05f) {
+        if (std::abs(gainDb) < 0.03f) {
             setIdentity();
+            lastFreq = freq; lastQ = q; lastSr = sampleRate;
             return;
         }
+        if (std::abs(freq - lastFreq) < 0.5f && std::abs(gainDb - lastGain) < 0.01f &&
+            std::abs(q - lastQ) < 0.005f && std::abs(sampleRate - lastSr) < 1.0f && !isTargetIdentity) {
+            return;
+        }
+        lastFreq = freq; lastGain = gainDb; lastQ = q; lastSr = sampleRate;
+        isTargetIdentity = false;
+
         float f = clampFloat(freq, 20.0f, sampleRate * 0.45f);
         float A = std::pow(10.0f, gainDb * 0.025f);
         float w0 = 2.0f * kPi * f / sampleRate;
@@ -285,15 +373,23 @@ struct StereoBiquad {
         float na2 = 1.0f - alpha / A;
 
         float invA0 = 1.0f / std::max(1e-6f, na0);
-        b0 = nb0 * invA0; b1 = nb1 * invA0; b2 = nb2 * invA0;
-        a1 = na1 * invA0; a2 = na2 * invA0;
+        tb0 = nb0 * invA0; tb1 = nb1 * invA0; tb2 = nb2 * invA0;
+        ta1 = na1 * invA0; ta2 = na2 * invA0;
     }
 
     void configureHighShelf(float freq, float gainDb, float q, float sampleRate) noexcept {
-        if (std::abs(gainDb) < 0.05f) {
+        if (std::abs(gainDb) < 0.03f) {
             setIdentity();
+            lastFreq = freq; lastQ = q; lastSr = sampleRate;
             return;
         }
+        if (std::abs(freq - lastFreq) < 1.0f && std::abs(gainDb - lastGain) < 0.01f &&
+            std::abs(q - lastQ) < 0.005f && std::abs(sampleRate - lastSr) < 1.0f && !isTargetIdentity) {
+            return;
+        }
+        lastFreq = freq; lastGain = gainDb; lastQ = q; lastSr = sampleRate;
+        isTargetIdentity = false;
+
         float f = clampFloat(freq, 20.0f, sampleRate * 0.45f);
         float A = std::pow(10.0f, gainDb * 0.025f);
         float w0 = 2.0f * kPi * f / sampleRate;
@@ -310,11 +406,15 @@ struct StereoBiquad {
         float na2 = (A + 1.0f) - (A - 1.0f) * cosW - twoSqrtAAlpha;
 
         float invA0 = 1.0f / std::max(1e-6f, na0);
-        b0 = nb0 * invA0; b1 = nb1 * invA0; b2 = nb2 * invA0;
-        a1 = na1 * invA0; a2 = na2 * invA0;
+        tb0 = nb0 * invA0; tb1 = nb1 * invA0; tb2 = nb2 * invA0;
+        ta1 = na1 * invA0; ta2 = na2 * invA0;
     }
 
     inline void processSample(float& inL, float& inR) noexcept {
+        if (isRamping) {
+            b0 += db0; b1 += db1; b2 += db2;
+            a1 += da1; a2 += da2;
+        }
         float outL = b0 * inL + z1L;
         z1L = sanitizeFloat(b1 * inL - a1 * outL + z2L);
         z2L = sanitizeFloat(b2 * inL - a2 * outL);
@@ -391,9 +491,9 @@ struct ThreeBandEqDsp {
     float sMaskDb[3]{0.0f, 0.0f, 0.0f};
 
     void reset() noexcept {
-        lowShelf.resetState(); lowShelf.setIdentity();
-        midBell.resetState(); midBell.setIdentity();
-        highShelf.resetState(); highShelf.setIdentity();
+        lowShelf.resetState(); lowShelf.setIdentityImmediate();
+        midBell.resetState(); midBell.setIdentityImmediate();
+        highShelf.resetState(); highShelf.setIdentityImmediate();
         sLowF = 100.0f; sLowG = 0.0f;
         sMidF = 1000.0f; sMidG = 0.0f; sMidQ = 1.4f;
         sHighF = 6500.0f; sHighG = 0.0f;
@@ -427,6 +527,7 @@ struct ThreeBandEqDsp {
         sMidQ  += (tMidQ  - sMidQ)  * blockAlpha;
         sHighF += (tHighF - sHighF) * blockAlpha;
         sHighG += (tHighG - sHighG) * blockAlpha;
+        const float prevWet = 1.0f - sBypass;
         sBypass += (targetBypass - sBypass) * blockAlpha;
 
         const bool anyDynOrMask = (dynParams != nullptr) && (
@@ -439,8 +540,12 @@ struct ThreeBandEqDsp {
         );
 
         float wet = 1.0f - sBypass;
-        bool isFlat = !anyDynOrMask && (std::abs(sLowG) < 0.05f && std::abs(sMidG) < 0.05f && std::abs(sHighG) < 0.05f);
-        if (wet < 0.001f || isFlat) {
+        bool targetFlat = !anyDynOrMask && (std::abs(sLowG) < 0.03f && std::abs(sMidG) < 0.03f && std::abs(sHighG) < 0.03f);
+        bool allFlat = targetFlat &&
+                       lowShelf.isEffectivelyFlat() &&
+                       midBell.isEffectivelyFlat() &&
+                       highShelf.isEffectivelyFlat();
+        if ((wet < 0.001f && prevWet < 0.001f) || allFlat) {
             if (dynParams) {
                 for (int b = 0; b < 3; ++b) {
                     sDynDb[b] *= 0.85f;
@@ -562,6 +667,12 @@ struct ThreeBandEqDsp {
         midBell.configurePeaking(sMidF, effMidG, sMidQ, sampleRate);
         highShelf.configureHighShelf(sHighF, effHighG, 0.707f, sampleRate);
 
+        lowShelf.beginBlockRamp(numFrames);
+        midBell.beginBlockRamp(numFrames);
+        highShelf.beginBlockRamp(numFrames);
+
+        const float wetStep = (numFrames > 0) ? ((wet - prevWet) / static_cast<float>(numFrames)) : 0.0f;
+        float curWet = prevWet;
         for (int32_t i = 0; i < numFrames; ++i) {
             float dryL = buffer[i * 2];
             float dryR = buffer[i * 2 + 1];
@@ -572,9 +683,13 @@ struct ThreeBandEqDsp {
             midBell.processSample(wetL, wetR);
             highShelf.processSample(wetL, wetR);
 
-            buffer[i * 2]     = dryL * (1.0f - wet) + wetL * wet;
-            buffer[i * 2 + 1] = dryR * (1.0f - wet) + wetR * wet;
+            buffer[i * 2]     = dryL * (1.0f - curWet) + wetL * curWet;
+            buffer[i * 2 + 1] = dryR * (1.0f - curWet) + wetR * curWet;
+            curWet += wetStep;
         }
+        lowShelf.endBlockRamp();
+        midBell.endBlockRamp();
+        highShelf.endBlockRamp();
     }
 };
 
@@ -694,7 +809,9 @@ struct ChannelChorusPoolItem {
 };
 
 // =============================================================================
-// Sidechain Compressor (Broadband Duck + 4-Band Frequency Masking, Chilorex/Trackspacer style)
+// Exact 0.000 dB Flat LR2 All-Pass Crossover (k = 2.0, negated HP)
+// Summing lp + hp = (1 - s^2) / (1 + s)^2 -> |H(jw)| == 1.000000 everywhere!
+// Eliminates the catastrophic -inf dB notches caused by dropping bandpass k*v1.
 // =============================================================================
 struct ZdfCrossoverLp {
     float s1L{0.0f}, s2L{0.0f};
@@ -712,7 +829,8 @@ struct ZdfCrossoverLp {
         s1L = sanitizeFloat(2.0f * v1L - s1L);
         s2L = sanitizeFloat(2.0f * v2L - s2L);
         lpL = v2L;
-        hpL = inL - k * v1L - v2L;
+        // Negated HP gives exact flat all-pass magnitude sum for critically-damped LR2 (k = 2.0)
+        hpL = -(inL - k * v1L - v2L);
 
         float v3R = inR - s2R;
         float v1R = a1 * s1R + a2 * v3R;
@@ -720,51 +838,93 @@ struct ZdfCrossoverLp {
         s1R = sanitizeFloat(2.0f * v1R - s1R);
         s2R = sanitizeFloat(2.0f * v2R - s2R);
         lpR = v2R;
-        hpR = inR - k * v1R - v2R;
+        hpR = -(inR - k * v1R - v2R);
+    }
+
+    inline void allpass(float inL, float inR, float a1, float a2, float a3, float k,
+                        float& outL, float& outR) noexcept {
+        float lpL, hpL, lpR, hpR;
+        split(inL, inR, a1, a2, a3, k, lpL, hpL, lpR, hpR);
+        outL = lpL + hpL;
+        outR = lpR + hpR;
     }
 };
 
+// =============================================================================
+// Sidechain Pro:
+//   Mode 0 (<0.25): DUCK     - True dB-domain broadband sidechain pumping (zero EQ smear)
+//   Mode 1 (0.25..0.75): SOOTHE  - Soothe2-style dynamic resonance suppression (keyed OR self)
+//   Mode 2 (>=0.75): GULLFOSS - Adaptive perceptual EQ (RECOVER + TAME live spectral balance)
+// =============================================================================
 struct ChannelSidechainPoolItem {
-    // 3 cascading crossovers => 4 exact-sum frequency bands:
+    static constexpr float kLr2Damp = 2.0f; // Critically damped Q=0.5 for exact 0 dB LR2 all-pass sum
+
+    // 3 cascading crossovers => 4 phase-matched exact-flat frequency bands:
     // Band 0 (<180Hz), Band 1 (180..900Hz), Band 2 (900..3600Hz), Band 3 (>3600Hz)
     ZdfCrossoverLp keyX1, keyX2, keyX3;
     ZdfCrossoverLp tgtX1, tgtX2, tgtX3;
+    ZdfCrossoverLp apB0_2, apB0_3, apB1_3; // Phase alignment all-passes for exact unity flat sum
 
-    float broadEnv{0.0f};
-    float bandEnv[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float broadEnvDb{-90.0f};
+    float holdCounterSec{0.0f};
+    float smoothGrLin{1.0f};
+    float bandKeyEnv[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float bandTgtEnv[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float bandSmoothGain[4]{1.0f, 1.0f, 1.0f, 1.0f};
+    float broadTgtAvgEnv{0.0f};
 
     float smoothThresh{0.45f};
     float smoothDepth{0.75f};
-    float smoothAtt{0.15f};
-    float smoothRel{0.35f};
 
-    // Smoothed meter outputs [0..1] for UI telemetry
+    // Telemetry read lock-free by UI visualizer
+    std::atomic<float> meterKeyPeak{0.0f};
+    std::atomic<float> meterBroadGr{0.0f};     // 0..1 linear reduction
+    std::atomic<float> meterBandDelta[4];      // signed: negative = duck/tame, positive = recover (-1..+1)
+    std::atomic<float> meterOutPeak{0.0f};
+    std::atomic<float> meterModeIdx{0.0f};
+    std::atomic<float> meterKeyActive{0.0f};
+    std::atomic<float> meterThreshNorm{0.45f};
+
+    // Legacy compatibility fields mirrored for slot.meterValues[0..4]
     float meterBroad{0.0f};
     float meterBands[4]{0.0f, 0.0f, 0.0f, 0.0f};
 
-    // Cached crossover & envelope coefficients (skips tan/exp when params unchanged)
+    // Cached crossover & envelope coefficients
     float cachedSr{0.0f};
     float cachedAtt{-1.0f};
     float cachedRel{-1.0f};
     float a1_1{0.0f}, a2_1{0.0f}, a3_1{0.0f};
     float a1_2{0.0f}, a2_2{0.0f}, a3_2{0.0f};
     float a1_3{0.0f}, a2_3{0.0f}, a3_3{0.0f};
-    float attCoeff{0.01f};
-    float relCoeff{0.001f};
+    float attCoeff{0.05f};
+    float relCoeff{0.002f};
+    float envFastC{0.02f};
+    float envSlowC{0.0005f};
 
     void init() noexcept {
         keyX1.reset(); keyX2.reset(); keyX3.reset();
         tgtX1.reset(); tgtX2.reset(); tgtX3.reset();
-        broadEnv = 0.0f;
+        apB0_2.reset(); apB0_3.reset(); apB1_3.reset();
+        broadEnvDb = -90.0f;
+        holdCounterSec = 0.0f;
+        smoothGrLin = 1.0f;
+        broadTgtAvgEnv = 0.0f;
         for (int b = 0; b < 4; ++b) {
-            bandEnv[b] = 0.0f;
+            bandKeyEnv[b] = 0.0f;
+            bandTgtEnv[b] = 0.0f;
+            bandSmoothGain[b] = 1.0f;
             meterBands[b] = 0.0f;
+            meterBandDelta[b].store(0.0f, std::memory_order_relaxed);
         }
         meterBroad = 0.0f;
-        smoothThresh = 0.45f;
-        smoothDepth = 0.75f;
-        smoothAtt = 0.15f;
-        smoothRel = 0.35f;
+        meterKeyPeak.store(0.0f, std::memory_order_relaxed);
+        meterBroadGr.store(0.0f, std::memory_order_relaxed);
+        meterOutPeak.store(0.0f, std::memory_order_relaxed);
+        meterModeIdx.store(0.0f, std::memory_order_relaxed);
+        meterKeyActive.store(0.0f, std::memory_order_relaxed);
+        meterThreshNorm.store(0.45f, std::memory_order_relaxed);
+        smoothThresh = 0.55f;
+        smoothDepth = 0.80f;
         cachedSr = 0.0f;
         cachedAtt = cachedRel = -1.0f;
     }
@@ -780,29 +940,31 @@ struct ChannelSidechainPoolItem {
                              float pMode,
                              float sr,
                              float alpha) noexcept {
-        // Mode: <0.25 = DUCK (broadband), 0.25..0.75 = MASK (4-band spectral), >=0.75 = DUAL (both)
-        const bool useBroadband = (pMode < 0.25f) || (pMode >= 0.75f);
-        const bool useMasking   = (pMode >= 0.25f);
+        // 0 = DUCK (pure broadband), 1 = SOOTHE (dynamic resonance suppressor), 2 = GULLFOSS (adaptive perceptual EQ)
+        const int mode = (pMode < 0.25f) ? 0 : ((pMode < 0.75f) ? 1 : 2);
+        const bool isSoothe = (mode == 1);
+        const bool isGullfoss = (mode == 2);
 
-        constexpr float kCross = 1.41421356f;
         if (sr != cachedSr) {
             cachedSr = sr;
             cachedAtt = cachedRel = -1.0f;
-            auto calcSvf = [sr, kCross](float fc, float& a1, float& a2, float& a3) noexcept {
+            auto calcLr2 = [sr](float fc, float& a1, float& a2, float& a3) noexcept {
                 float f = clampFloat(fc, 20.0f, sr * 0.45f);
                 float g = std::tan(kPi * f / sr);
-                a1 = 1.0f / (1.0f + g * (g + kCross));
+                a1 = 1.0f / (1.0f + g * (g + kLr2Damp));
                 a2 = g * a1;
                 a3 = g * a2;
             };
-            calcSvf(180.0f,  a1_1, a2_1, a3_1);
-            calcSvf(900.0f,  a1_2, a2_2, a3_2);
-            calcSvf(3600.0f, a1_3, a2_3, a3_3);
+            calcLr2(180.0f,  a1_1, a2_1, a3_1);
+            calcLr2(900.0f,  a1_2, a2_2, a3_2);
+            calcLr2(3600.0f, a1_3, a2_3, a3_3);
+            envFastC = 1.0f - std::exp(-1.0f / (0.008f * sr));
+            envSlowC = 1.0f - std::exp(-1.0f / (0.280f * sr));
         }
 
         if (std::abs(pAtt - cachedAtt) > 1e-4f) {
             cachedAtt = pAtt;
-            float attMs = 1.0f + clampFloat(pAtt, 0.0f, 1.0f) * 79.0f;
+            float attMs = 0.5f + clampFloat(pAtt, 0.0f, 1.0f) * 79.5f;
             attCoeff = 1.0f - std::exp(-1.0f / (0.001f * attMs * sr));
         }
         if (std::abs(pRel - cachedRel) > 1e-4f) {
@@ -811,104 +973,188 @@ struct ChannelSidechainPoolItem {
             relCoeff = 1.0f - std::exp(-1.0f / (0.001f * relMs * sr));
         }
 
-        float maxBlockGrBroad = 0.0f;
-        float maxBlockGrBand[4]{0.0f, 0.0f, 0.0f, 0.0f};
+        const float dt = 1.0f / std::max(8000.0f, sr);
+        float blkKeyPk = 0.0f;
+        float blkOutPk = 0.0f;
+        float blkBroadGr = 0.0f;
+        float blkBandDelta[4]{0.0f, 0.0f, 0.0f, 0.0f};
 
         for (int32_t i = 0; i < frames; ++i) {
             smoothThresh += (pThresh - smoothThresh) * alpha;
             smoothDepth  += (pDepth  - smoothDepth)  * alpha;
 
-            // Threshold linear (-48 dB at p=1.0 -> sensitive, -2 dB at p=0.0 -> insensitive)
-            // Interpret pThresh intuitively as SENSITIVITY / THRESH: higher pThresh = triggers easier!
-            float threshDb = -2.0f - clampFloat(smoothThresh, 0.0f, 1.0f) * 42.0f; // -2dB .. -44dB
-            float threshLin = std::pow(10.0f, threshDb * 0.05f);
-            float depth = clampFloat(smoothDepth, 0.0f, 1.0f);
+            // Higher SENS/THRESH knob = lower dB threshold (-2dB -> -44dB) = triggers easier!
+            const float threshDb = -2.0f - clampFloat(smoothThresh, 0.0f, 1.0f) * 42.0f;
+            const float depth = clampFloat(smoothDepth, 0.0f, 1.0f);
 
-            float kL = hasKeySignal ? keyBuf[i * 2] : 0.0f;
-            float kR = hasKeySignal ? keyBuf[i * 2 + 1] : 0.0f;
-            float kPeak = std::max(std::abs(kL), std::abs(kR));
+            const float inL = tgtBuf[i * 2];
+            const float inR = tgtBuf[i * 2 + 1];
 
-            // 1. Broadband Key Envelope
-            float cBroad = (kPeak > broadEnv) ? attCoeff : relCoeff;
-            broadEnv = sanitizeFloat(broadEnv + (kPeak - broadEnv) * cBroad);
+            // External key if routed & active; SOOTHE / GULLFOSS naturally self-analyze target when no external key
+            const float kL = (hasKeySignal && keyBuf) ? keyBuf[i * 2] : ((mode != 0) ? inL : 0.0f);
+            const float kR = (hasKeySignal && keyBuf) ? keyBuf[i * 2 + 1] : ((mode != 0) ? inR : 0.0f);
+            const float kPeak = std::max(std::abs(kL), std::abs(kR));
+            if (kPeak > blkKeyPk) blkKeyPk = kPeak;
 
-            float grBroad = 0.0f;
-            if (useBroadband && broadEnv > threshLin) {
-                float over = (broadEnv - threshLin) / std::max(0.01f, broadEnv + threshLin * 0.25f);
-                grBroad = clampFloat(over * 1.6f * depth, 0.0f, 0.96f * depth);
-            }
+            if (mode == 0) {
+                // =============================================================
+                // Pure Broadband DUCK mode (zero filtering, zero phase smear)
+                // True dB-domain gain computer + 18ms punch hold for tight pumping
+                // =============================================================
+                const float kDb = (kPeak > 1e-5f) ? (20.0f * std::log10(kPeak)) : -90.0f;
+                if (kDb > broadEnvDb) {
+                    broadEnvDb += (kDb - broadEnvDb) * attCoeff;
+                    holdCounterSec = 0.018f; // Punchy kick hold prevents chatter
+                } else if (holdCounterSec > 0.0f) {
+                    holdCounterSec -= dt;
+                } else {
+                    broadEnvDb += (kDb - broadEnvDb) * relCoeff;
+                }
+                broadEnvDb = clampFloat(broadEnvDb, -90.0f, 12.0f);
 
-            float inL = tgtBuf[i * 2];
-            float inR = tgtBuf[i * 2 + 1];
+                float grDb = 0.0f;
+                if (broadEnvDb > threshDb && depth > 0.001f) {
+                    const float overDb = broadEnvDb - threshDb;
+                    // High musical ducking ratio (up to 16:1 at 100% depth) with soft 3dB knee
+                    const float kneeOver = (overDb < 3.0f) ? (overDb * overDb / 6.0f) : (overDb - 1.5f);
+                    const float maxDuckDb = 30.0f * depth;
+                    grDb = -clampFloat(kneeOver * (0.65f + depth * 1.15f), 0.0f, maxDuckDb);
+                }
+                const float targetGain = std::pow(10.0f, grDb * 0.05f);
+                const float gSmoothC = (targetGain < smoothGrLin) ? std::max(attCoeff, 0.08f) : std::max(relCoeff, 0.015f);
+                smoothGrLin = sanitizeFloat(smoothGrLin + (targetGain - smoothGrLin) * gSmoothC);
 
-            if (useMasking) {
-                // Split Key into 4 bands
-                float kb0L, khi1L, kb0R, khi1R;
-                keyX1.split(kL, kR, a1_1, a2_1, a3_1, kCross, kb0L, khi1L, kb0R, khi1R);
-                float kb1L, khi2L, kb1R, khi2R;
-                keyX2.split(khi1L, khi1R, a1_2, a2_2, a3_2, kCross, kb1L, khi2L, kb1R, khi2R);
-                float kb2L, kb3L, kb2R, kb3R;
-                keyX3.split(khi2L, khi2R, a1_3, a2_3, a3_3, kCross, kb2L, kb3L, kb2R, kb3R);
+                const float outL = inL * smoothGrLin;
+                const float outR = inR * smoothGrLin;
+                tgtBuf[i * 2] = outL;
+                tgtBuf[i * 2 + 1] = outR;
 
-                // Split Target into identical 4 bands (flat unity sum!)
+                const float oPk = std::max(std::abs(outL), std::abs(outR));
+                if (oPk > blkOutPk) blkOutPk = oPk;
+                const float grNorm = clampFloat(1.0f - smoothGrLin, 0.0f, 1.0f);
+                if (grNorm > blkBroadGr) blkBroadGr = grNorm;
+                for (int b = 0; b < 4; ++b) {
+                    if (grNorm > std::abs(blkBandDelta[b])) blkBandDelta[b] = -grNorm;
+                }
+            } else {
+                // =============================================================
+                // Exact-Flat LR2 4-Band Phase-Aligned Split (0.000 dB ripple!)
+                // =============================================================
                 float tb0L, thi1L, tb0R, thi1R;
-                tgtX1.split(inL, inR, a1_1, a2_1, a3_1, kCross, tb0L, thi1L, tb0R, thi1R);
+                tgtX1.split(inL, inR, a1_1, a2_1, a3_1, kLr2Damp, tb0L, thi1L, tb0R, thi1R);
                 float tb1L, thi2L, tb1R, thi2R;
-                tgtX2.split(thi1L, thi1R, a1_2, a2_2, a3_2, kCross, tb1L, thi2L, tb1R, thi2R);
+                tgtX2.split(thi1L, thi1R, a1_2, a2_2, a3_2, kLr2Damp, tb1L, thi2L, tb1R, thi2R);
                 float tb2L, tb3L, tb2R, tb3R;
-                tgtX3.split(thi2L, thi2R, a1_3, a2_3, a3_3, kCross, tb2L, tb3L, tb2R, tb3R);
+                tgtX3.split(thi2L, thi2R, a1_3, a2_3, a3_3, kLr2Damp, tb2L, tb3L, tb2R, tb3R);
 
-                float kBandPeak[4] = {
+                // Phase-align Band 0 (through X2 + X3) and Band 1 (through X3) so sum is exact flat all-pass!
+                float b0ApL, b0ApR, b0FinalL, b0FinalR, b1FinalL, b1FinalR;
+                apB0_2.allpass(tb0L, tb0R, a1_2, a2_2, a3_2, kLr2Damp, b0ApL, b0ApR);
+                apB0_3.allpass(b0ApL, b0ApR, a1_3, a2_3, a3_3, kLr2Damp, b0FinalL, b0FinalR);
+                apB1_3.allpass(tb1L, tb1R, a1_3, a2_3, a3_3, kLr2Damp, b1FinalL, b1FinalR);
+
+                float kb0L, khi1L, kb0R, khi1R;
+                keyX1.split(kL, kR, a1_1, a2_1, a3_1, kLr2Damp, kb0L, khi1L, kb0R, khi1R);
+                float kb1L, khi2L, kb1R, khi2R;
+                keyX2.split(khi1L, khi1R, a1_2, a2_2, a3_2, kLr2Damp, kb1L, khi2L, kb1R, khi2R);
+                float kb2L, kb3L, kb2R, kb3R;
+                keyX3.split(khi2L, khi2R, a1_3, a2_3, a3_3, kLr2Damp, kb2L, kb3L, kb2R, kb3R);
+
+                const float kBandPk[4] = {
                     std::max(std::abs(kb0L), std::abs(kb0R)),
                     std::max(std::abs(kb1L), std::abs(kb1R)),
                     std::max(std::abs(kb2L), std::abs(kb2R)),
                     std::max(std::abs(kb3L), std::abs(kb3R))
                 };
+                const float tBandPk[4] = {
+                    std::max(std::abs(b0FinalL), std::abs(b0FinalR)),
+                    std::max(std::abs(b1FinalL), std::abs(b1FinalR)),
+                    std::max(std::abs(tb2L), std::abs(tb2R)),
+                    std::max(std::abs(tb3L), std::abs(tb3R))
+                };
 
-                // Slight spectral tilt sensitivity (high bands have less raw amplitude than sub)
-                const float bandSens[4] = { 1.0f, 1.35f, 1.65f, 2.0f };
-                float gBand[4];
+                // Pink-noise perceptual target weights (natural warm mastering curve)
+                const float kPerceptRef[4] = { 1.0f, 0.85f, 0.68f, 0.50f };
+                float avgTgt = 0.0f;
                 for (int b = 0; b < 4; ++b) {
-                    float kp = kBandPeak[b] * bandSens[b];
-                    float cb = (kp > bandEnv[b]) ? attCoeff : relCoeff;
-                    bandEnv[b] = sanitizeFloat(bandEnv[b] + (kp - bandEnv[b]) * cb);
+                    const float kc = (kBandPk[b] > bandKeyEnv[b]) ? attCoeff : relCoeff;
+                    bandKeyEnv[b] = sanitizeFloat(bandKeyEnv[b] + (kBandPk[b] - bandKeyEnv[b]) * kc);
+                    const float tc = (tBandPk[b] > bandTgtEnv[b]) ? envFastC : envSlowC;
+                    bandTgtEnv[b] = sanitizeFloat(bandTgtEnv[b] + (tBandPk[b] - bandTgtEnv[b]) * tc);
+                    avgTgt += bandTgtEnv[b] / kPerceptRef[b];
+                }
+                avgTgt *= 0.25f;
+                broadTgtAvgEnv = sanitizeFloat(broadTgtAvgEnv + (avgTgt - broadTgtAvgEnv) * envSlowC);
 
-                    float grB = 0.0f;
-                    if (bandEnv[b] > threshLin) {
-                        float over = (bandEnv[b] - threshLin) / std::max(0.01f, bandEnv[b] + threshLin * 0.25f);
-                        grB = clampFloat(over * 1.75f * depth, 0.0f, 0.96f * depth);
+                float gBand[4];
+                float maxAbsDelta = 0.0f;
+                for (int b = 0; b < 4; ++b) {
+                    float deltaDb = 0.0f;
+                    if (isSoothe) {
+                        // SOOTHE2-style dynamic resonance tamer:
+                        // When keyed externally: carve target bands colliding with key.
+                        // When self-keyed (Master): only tame bands sticking sharply ABOVE the track's own average!
+                        const float ref = hasKeySignal
+                            ? std::pow(10.0f, threshDb * 0.05f)
+                            : std::max(0.015f, broadTgtAvgEnv * kPerceptRef[b] * (1.55f - smoothThresh * 0.85f));
+                        const float excess = bandKeyEnv[b] - ref;
+                        if (excess > 0.0f && depth > 0.001f) {
+                            const float ratio = excess / std::max(0.02f, bandKeyEnv[b] + ref * 0.3f);
+                            deltaDb = -clampFloat(ratio * (14.0f * depth), 0.0f, 12.0f * depth);
+                        }
+                    } else if (isGullfoss) {
+                        // GULLFOSS-style adaptive perceptual EQ:
+                        // Gently RECOVERS masked/quiet bands (+dB) and TAMES dominant/harsh bands (-dB)
+                        const float targetLvl = std::max(0.008f, broadTgtAvgEnv * kPerceptRef[b]);
+                        if (broadTgtAvgEnv > 0.008f && depth > 0.001f) {
+                            const float ratio = clampFloat(bandTgtEnv[b] / targetLvl, 0.25f, 4.0f);
+                            const float errDb = 20.0f * std::log10(ratio);
+                            // Bias shifts recover vs tame sensitivity smoothly around 0 dB
+                            const float biasShift = (smoothThresh - 0.5f) * 4.0f;
+                            const float balanced = clampFloat(-(errDb - biasShift) * 0.42f * depth, -6.5f * depth, 5.5f * depth);
+                            // Gentle deadzone prevents busy EQ pumping on already-balanced mixes
+                            deltaDb = (std::abs(balanced) < 0.35f) ? 0.0f : balanced;
+                        }
                     }
-                    if (pMode >= 0.75f) {
-                        // DUAL mode: combine broadband + spectral carve
-                        float combined = 1.0f - (1.0f - grBroad * 0.55f) * (1.0f - grB * 0.75f);
-                        grB = clampFloat(combined, 0.0f, 0.96f);
-                    }
-                    if (grB > maxBlockGrBand[b]) maxBlockGrBand[b] = grB;
-                    gBand[b] = 1.0f - grB;
+
+                    const float tgtG = std::pow(10.0f, deltaDb * 0.05f);
+                    bandSmoothGain[b] = sanitizeFloat(bandSmoothGain[b] + (tgtG - bandSmoothGain[b]) * (isGullfoss ? 0.002f : 0.015f));
+                    gBand[b] = bandSmoothGain[b];
+
+                    const float signedNorm = clampFloat(deltaDb / 12.0f, -1.0f, 1.0f);
+                    if (std::abs(signedNorm) > std::abs(blkBandDelta[b])) blkBandDelta[b] = signedNorm;
+                    if (std::abs(signedNorm) > maxAbsDelta) maxAbsDelta = std::abs(signedNorm);
                 }
 
-                float outL = tb0L * gBand[0] + tb1L * gBand[1] + tb2L * gBand[2] + tb3L * gBand[3];
-                float outR = tb0R * gBand[0] + tb1R * gBand[1] + tb2R * gBand[2] + tb3R * gBand[3];
-                tgtBuf[i * 2]     = outL;
+                const float outL = b0FinalL * gBand[0] + b1FinalL * gBand[1] + tb2L * gBand[2] + tb3L * gBand[3];
+                const float outR = b0FinalR * gBand[0] + b1FinalR * gBand[1] + tb2R * gBand[2] + tb3R * gBand[3];
+                tgtBuf[i * 2] = outL;
                 tgtBuf[i * 2 + 1] = outR;
 
-                float avgB = (maxBlockGrBand[0] + maxBlockGrBand[1] + maxBlockGrBand[2] + maxBlockGrBand[3]) * 0.25f;
-                if (avgB > maxBlockGrBroad) maxBlockGrBroad = avgB;
-            } else {
-                // Pure Broadband DUCK mode
-                float g = 1.0f - grBroad;
-                tgtBuf[i * 2]     = inL * g;
-                tgtBuf[i * 2 + 1] = inR * g;
-                if (grBroad > maxBlockGrBroad) maxBlockGrBroad = grBroad;
-                for (int b = 0; b < 4; ++b) {
-                    if (grBroad > maxBlockGrBand[b]) maxBlockGrBand[b] = grBroad;
-                }
+                const float oPk = std::max(std::abs(outL), std::abs(outR));
+                if (oPk > blkOutPk) blkOutPk = oPk;
+                if (maxAbsDelta > blkBroadGr) blkBroadGr = maxAbsDelta;
             }
         }
 
-        meterBroad = std::max(maxBlockGrBroad, meterBroad * 0.85f);
+        // Smooth telemetry outputs
+        const float prevKey = meterKeyPeak.load(std::memory_order_relaxed);
+        const float prevOut = meterOutPeak.load(std::memory_order_relaxed);
+        meterKeyPeak.store(std::max(clampFloat(blkKeyPk, 0.0f, 1.5f), prevKey * 0.80f), std::memory_order_relaxed);
+        meterOutPeak.store(std::max(clampFloat(blkOutPk, 0.0f, 1.5f), prevOut * 0.84f), std::memory_order_relaxed);
+        meterBroad = std::max(blkBroadGr, meterBroad * 0.82f);
+        meterBroadGr.store(clampFloat(meterBroad, 0.0f, 1.0f), std::memory_order_relaxed);
+        meterModeIdx.store(static_cast<float>(mode), std::memory_order_relaxed);
+        meterKeyActive.store((hasKeySignal || mode != 0) ? 1.0f : 0.0f, std::memory_order_relaxed);
+        meterThreshNorm.store(clampFloat(smoothThresh, 0.0f, 1.0f), std::memory_order_relaxed);
+
         for (int b = 0; b < 4; ++b) {
-            meterBands[b] = std::max(maxBlockGrBand[b], meterBands[b] * 0.85f);
+            const float prevD = meterBandDelta[b].load(std::memory_order_relaxed);
+            const float nextD = (std::abs(blkBandDelta[b]) > std::abs(prevD))
+                ? blkBandDelta[b]
+                : (prevD * 0.84f);
+            meterBandDelta[b].store(clampFloat(nextD, -1.0f, 1.0f), std::memory_order_relaxed);
+            meterBands[b] = clampFloat(std::abs(nextD), 0.0f, 1.0f);
         }
     }
 };
@@ -1169,17 +1415,19 @@ struct ProEq4vPoolItem {
                 }
             }
 
-            // 2. Dynamic Spectral Resonance Suppression
+            // 2. Dynamic Spectral Resonance Suppression (stereo Mid+Side aware, skips when amount is 0)
             const float sigAbs = std::max(std::abs(m), std::abs(s) * 0.8f);
             avgEnergyEnv = sanitizeFloat(avgEnergyEnv + (sigAbs - avgEnergyEnv) * ((sigAbs > avgEnergyEnv) ? attC : relC));
             if (resAmt > 0.005f) {
                 for (int r = 0; r < RES_BANDS; ++r) {
-                    const float det = std::abs(resDetectM[r].process(m));
+                    const float det = std::abs(resDetectM[r].process(m + 0.35f * s));
                     const float c = (det > resEnv[r]) ? attC : relC;
                     resEnv[r] = sanitizeFloat(resEnv[r] + (det - resEnv[r]) * c);
                     if (resEnv[r] > blockResPeak[r]) blockResPeak[r] = resEnv[r];
-                    m = resCutM[r].process(m);
-                    s = resCutS[r].process(s);
+                    if (resCutDb[r] < -0.05f) {
+                        m = resCutM[r].process(m);
+                        s = resCutS[r].process(s);
+                    }
                 }
             }
 
@@ -1233,8 +1481,9 @@ struct ProEq4vPoolItem {
 // Crossovers: 88 Hz (Low/Mid), 2500 Hz (Mid/High) using cached ZDF filters
 // =============================================================================
 struct OttPoolItem {
-    ZdfCrossoverLp xLow;  // 88 Hz
-    ZdfCrossoverLp xHigh; // 2500 Hz
+    ZdfCrossoverLp xLow;   // 88 Hz
+    ZdfCrossoverLp xHigh;  // 2500 Hz
+    ZdfCrossoverLp apLowH; // Phase-aligns low band to xHigh for exact 0 dB LR2 all-pass sum
 
     float env[3]{0.0f, 0.0f, 0.0f};
     float smoothGain[3]{1.0f, 1.0f, 1.0f};
@@ -1260,6 +1509,7 @@ struct OttPoolItem {
     void init() noexcept {
         xLow.reset();
         xHigh.reset();
+        apLowH.reset();
         for (int b = 0; b < 3; ++b) {
             env[b] = 0.0f;
             smoothGain[b] = 1.0f;
@@ -1288,7 +1538,7 @@ struct OttPoolItem {
         const float upAmt = clampFloat(params[4].load(std::memory_order_relaxed), 0.0f, 1.0f) * 2.0f;   // 0..200%
         const float dnAmt = clampFloat(params[5].load(std::memory_order_relaxed), 0.0f, 1.0f) * 2.0f;   // 0..200%
 
-        constexpr float kCross = 1.41421356f;
+        constexpr float kCross = 2.0f; // Critically damped LR2 for exact 0 dB flat all-pass sum
         const bool srDirty = (sr != cachedSr);
         if (srDirty) {
             cachedSr = sr;
@@ -1347,8 +1597,10 @@ struct OttPoolItem {
             const float inL = dryL * inGainLin;
             const float inR = dryR * inGainLin;
 
-            float b0L, midHiL, b0R, midHiR;
-            xLow.split(inL, inR, a1L, a2L, a3L, kCross, b0L, midHiL, b0R, midHiR);
+            float b0RawL, midHiL, b0RawR, midHiR;
+            xLow.split(inL, inR, a1L, a2L, a3L, kCross, b0RawL, midHiL, b0RawR, midHiR);
+            float b0L, b0R;
+            apLowH.allpass(b0RawL, b0RawR, a1H, a2H, a3H, kCross, b0L, b0R);
             float b1L, b2L, b1R, b2R;
             xHigh.split(midHiL, midHiR, a1H, a2H, a3H, kCross, b1L, b2L, b1R, b2R);
 
@@ -1414,5 +1666,406 @@ struct OttPoolItem {
             meterPost[b].store(std::max(clampFloat(blkPost[b], 0.0f, 1.2f), prevPost * 0.84f), std::memory_order_relaxed);
             meterDelta[b].store(prevDel + (blkDelta[b] - prevDel) * 0.45f, std::memory_order_relaxed);
         }
+    }
+};
+
+// =============================================================================
+// Goodhertz Vulf Compressor-Inspired Vinyl / SP-303 Compressor
+// Params: 0=COMP, 1=LO-FI, 2=WOW, 3=DRIVE, 4=MIX, 5=OUT
+// =============================================================================
+struct VulfCompPoolItem {
+    float bufL[GHZ_WOBBLE_SAMPLES];
+    float bufR[GHZ_WOBBLE_SAMPLES];
+    int32_t writeIdx{0};
+    float lfoPhase{0.0f};
+    float envDb{-90.0f};
+    float smoothGain{1.0f};
+    float lofiLpL{0.0f}, lofiLpR{0.0f};
+    float hpL{0.0f}, hpR{0.0f};
+    uint32_t rng{0x6C8E9CF5u};
+
+    float meterIn{0.0f}, meterOut{0.0f}, meterGr{0.0f}, meterWow{0.0f}, meterSat{0.0f};
+
+    void init() noexcept {
+        std::fill(std::begin(bufL), std::end(bufL), 0.0f);
+        std::fill(std::begin(bufR), std::end(bufR), 0.0f);
+        writeIdx = 0;
+        lfoPhase = 0.0f;
+        envDb = -90.0f;
+        smoothGain = 1.0f;
+        lofiLpL = lofiLpR = hpL = hpR = 0.0f;
+        rng = 0x6C8E9CF5u;
+        meterIn = meterOut = meterGr = meterWow = meterSat = 0.0f;
+    }
+
+    inline void processBlock(float* buf, int32_t frames, const std::atomic<float>* params, float sr) noexcept {
+        const float pComp  = clampFloat(params[0].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pLofi  = clampFloat(params[1].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pWow   = clampFloat(params[2].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pDrive = clampFloat(params[3].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pMix   = clampFloat(params[4].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pOut   = clampFloat(params[5].load(std::memory_order_relaxed), 0.0f, 1.0f);
+
+        const float threshDb = -4.0f - pComp * 30.0f;
+        const float ratio = 2.0f + pComp * 10.0f;
+        const float driveGain = 1.0f + pDrive * 3.8f;
+        const float outGain = std::pow(10.0f, ((pOut - 0.5f) * 24.0f) * 0.05f);
+        const float makeupLin = std::pow(10.0f, (pComp * 9.5f) * 0.05f);
+        const float attC = 1.0f - std::exp(-1.0f / (0.004f * sr));
+        const float relC = 1.0f - std::exp(-1.0f / ((0.065f + pComp * 0.140f) * sr));
+        const float lofiFc = 18000.0f * std::pow(0.16f, pLofi);
+        const float lofiA = 1.0f - std::exp(-2.0f * kPi * clampFloat(lofiFc, 2200.0f, sr * 0.45f) / sr);
+        const float hpA = 1.0f - std::exp(-2.0f * kPi * 38.0f / sr);
+        const float wowHz = 0.42f + pWow * 0.95f;
+        const float wowDepthSamps = pWow * pWow * (0.0048f * sr);
+        const float baseDelaySamps = 0.006f * sr;
+
+        float blkIn = 0.0f, blkOut = 0.0f, blkGr = 0.0f, blkSat = 0.0f;
+        float lastWow = 0.5f;
+
+        for (int32_t i = 0; i < frames; ++i) {
+            const float dryL = buf[i * 2];
+            const float dryR = buf[i * 2 + 1];
+
+            // Wow pitch modulation buffer (SP-303 / vinyl warp)
+            bufL[writeIdx] = dryL;
+            bufR[writeIdx] = dryR;
+            lfoPhase += wowHz / sr;
+            if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
+            const float lfoSin = std::sin(2.0f * kPi * lfoPhase) * 0.72f +
+                                 std::sin(2.0f * kPi * (lfoPhase * 2.13f + 0.19f)) * 0.28f;
+            lastWow = 0.5f + 0.5f * lfoSin;
+
+            float xL = dryL;
+            float xR = dryR;
+            if (pWow > 0.005f) {
+                auto readMod = [this](const float* b, float d) noexcept -> float {
+                    float r = static_cast<float>(writeIdx) - clampFloat(d, 1.0f, static_cast<float>(GHZ_WOBBLE_SAMPLES - 2));
+                    if (r < 0.0f) r += static_cast<float>(GHZ_WOBBLE_SAMPLES);
+                    int32_t i0 = static_cast<int32_t>(r) % GHZ_WOBBLE_SAMPLES;
+                    int32_t i1 = (i0 + 1) % GHZ_WOBBLE_SAMPLES;
+                    float frac = r - std::floor(r);
+                    return b[i0] * (1.0f - frac) + b[i1] * frac;
+                };
+                const float dS = baseDelaySamps + lfoSin * wowDepthSamps;
+                xL = readMod(bufL, dS);
+                xR = readMod(bufR, dS + 0.0003f * sr * pWow);
+            }
+            writeIdx = (writeIdx + 1) % GHZ_WOBBLE_SAMPLES;
+
+            // Gentle sub-tightening high-pass (characteristic punch)
+            hpL += (xL - hpL) * hpA;
+            hpR += (xR - hpR) * hpA;
+            xL -= hpL * (0.4f * pComp);
+            xR -= hpR * (0.4f * pComp);
+
+            // Peak/RMS-hybrid Vulf envelope detector
+            const float pk = std::max(std::abs(xL), std::abs(xR));
+            if (pk > blkIn) blkIn = pk;
+            const float pkDb = (pk > 1e-5f) ? (20.0f * std::log10(pk)) : -90.0f;
+            envDb += (pkDb - envDb) * ((pkDb > envDb) ? attC : relC);
+
+            float grDb = 0.0f;
+            if (envDb > threshDb && pComp > 0.005f) {
+                grDb = (threshDb - envDb) * (1.0f - 1.0f / ratio);
+            }
+            const float gTgt = std::pow(10.0f, grDb * 0.05f);
+            smoothGain += (gTgt - smoothGain) * 0.08f;
+            const float grNorm = clampFloat(1.0f - smoothGain, 0.0f, 1.0f);
+            if (grNorm > blkGr) blkGr = grNorm;
+
+            xL *= smoothGain * makeupLin * driveGain;
+            xR *= smoothGain * makeupLin * driveGain;
+
+            // Analog vinyl/soft-clip saturation with subtle even harmonic bias
+            const float preSat = std::max(std::abs(xL), std::abs(xR));
+            xL = std::tanh(xL + 0.08f * pDrive * xL * xL);
+            xR = std::tanh(xR + 0.08f * pDrive * xR * xR);
+            const float satAmt = clampFloat((preSat - std::max(std::abs(xL), std::abs(xR))) * 2.2f, 0.0f, 1.0f);
+            if (satAmt > blkSat) blkSat = satAmt;
+
+            // Lo-Fi HF darkening + subtle vinyl hiss
+            if (pLofi > 0.005f) {
+                lofiLpL += (xL - lofiLpL) * lofiA;
+                lofiLpR += (xR - lofiLpR) * lofiA;
+                uint32_t r = rng;
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                rng = r;
+                const float hiss = ((static_cast<float>(r & 0xFFFFu) / 32768.0f) - 1.0f) * (pLofi * pLofi * 0.0085f);
+                xL = lofiLpL + hiss;
+                xR = lofiLpR + hiss * 0.85f;
+            }
+
+            const float outL = sanitizeFloat((dryL * (1.0f - pMix) + xL * pMix) * outGain);
+            const float outR = sanitizeFloat((dryR * (1.0f - pMix) + xR * pMix) * outGain);
+            buf[i * 2] = outL;
+            buf[i * 2 + 1] = outR;
+            const float oPk = std::max(std::abs(outL), std::abs(outR));
+            if (oPk > blkOut) blkOut = oPk;
+        }
+
+        meterIn = std::max(clampFloat(blkIn, 0.0f, 1.5f), meterIn * 0.82f);
+        meterOut = std::max(clampFloat(blkOut, 0.0f, 1.5f), meterOut * 0.82f);
+        meterGr = std::max(blkGr, meterGr * 0.84f);
+        meterWow = lastWow;
+        meterSat = std::max(blkSat, meterSat * 0.82f);
+    }
+};
+
+// =============================================================================
+// Goodhertz Tape / Wow Control-Inspired Reel-to-Reel Analog Tape Machine
+// Params: 0=DRIVE, 1=WOW, 2=FLUT, 3=TONE, 4=HISS, 5=SPEED (0=7.5, 0.5=15, 1=30 IPS), 6=MIX, 7=OUT
+// =============================================================================
+struct GhzTapePoolItem {
+    float bufL[GHZ_WOBBLE_SAMPLES];
+    float bufR[GHZ_WOBBLE_SAMPLES];
+    int32_t writeIdx{0};
+    float wowPhase{0.0f};
+    float flutPhase{0.0f};
+    float headLpL{0.0f}, headLpR{0.0f};
+    float bumpLpL{0.0f}, bumpLpR{0.0f};
+    float hystL{0.0f}, hystR{0.0f};
+    uint32_t rng{0x9E3779B9u};
+
+    float meterIn{0.0f}, meterOut{0.0f}, meterSat{0.0f}, meterWowPhase{0.0f}, meterFlut{0.0f};
+
+    void init() noexcept {
+        std::fill(std::begin(bufL), std::end(bufL), 0.0f);
+        std::fill(std::begin(bufR), std::end(bufR), 0.0f);
+        writeIdx = 0;
+        wowPhase = flutPhase = 0.0f;
+        headLpL = headLpR = bumpLpL = bumpLpR = hystL = hystR = 0.0f;
+        rng = 0x9E3779B9u;
+        meterIn = meterOut = meterSat = meterWowPhase = meterFlut = 0.0f;
+    }
+
+    inline void processBlock(float* buf, int32_t frames, const std::atomic<float>* params, float sr) noexcept {
+        const float pDrive = clampFloat(params[0].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pWow   = clampFloat(params[1].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pFlut  = clampFloat(params[2].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pTone  = clampFloat(params[3].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pHiss  = clampFloat(params[4].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pSpeed = clampFloat(params[5].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pMix   = clampFloat(params[6].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pOut   = clampFloat(params[7].load(std::memory_order_relaxed), 0.0f, 1.0f);
+
+        // Speed voicing: 0=7.5 IPS (warm dark), 0.5=15 IPS (classic balanced), 1.0=30 IPS (clean open)
+        const int speedIdx = (pSpeed < 0.33f) ? 0 : ((pSpeed < 0.67f) ? 1 : 2);
+        const float baseCutoffHz = (speedIdx == 0) ? 7200.0f : ((speedIdx == 1) ? 12800.0f : 18500.0f);
+        const float toneScaledHz = clampFloat(baseCutoffHz * (0.45f + pTone * 1.1f), 2600.0f, sr * 0.45f);
+        const float lpA = 1.0f - std::exp(-2.0f * kPi * toneScaledHz / sr);
+        const float bumpFc = (speedIdx == 0) ? 65.0f : ((speedIdx == 1) ? 95.0f : 130.0f);
+        const float bumpA = 1.0f - std::exp(-2.0f * kPi * bumpFc / sr);
+        const float bumpAmt = (speedIdx == 0) ? 0.16f : ((speedIdx == 1) ? 0.11f : 0.05f);
+
+        const float driveGain = 1.0f + pDrive * 4.5f;
+        const float invComp = 1.0f / (1.0f + pDrive * 0.65f);
+        const float outGain = std::pow(10.0f, ((pOut - 0.5f) * 24.0f) * 0.05f);
+        const float wowHz = (speedIdx == 0) ? 0.55f : ((speedIdx == 1) ? 0.85f : 1.15f);
+        const float flutHz = 5.5f + pFlut * 7.5f;
+        const float wowSamps = pWow * pWow * (0.0052f * sr);
+        const float flutSamps = pFlut * pFlut * (0.0014f * sr);
+        const float baseD = 0.007f * sr;
+
+        float blkIn = 0.0f, blkOut = 0.0f, blkSat = 0.0f, blkFlut = 0.0f;
+        for (int32_t i = 0; i < frames; ++i) {
+            const float dryL = buf[i * 2];
+            const float dryR = buf[i * 2 + 1];
+            const float inPk = std::max(std::abs(dryL), std::abs(dryR));
+            if (inPk > blkIn) blkIn = inPk;
+
+            bufL[writeIdx] = dryL;
+            bufR[writeIdx] = dryR;
+
+            wowPhase += wowHz / sr;
+            if (wowPhase >= 1.0f) wowPhase -= 1.0f;
+            flutPhase += flutHz / sr;
+            if (flutPhase >= 1.0f) flutPhase -= 1.0f;
+
+            const float wMod = std::sin(2.0f * kPi * wowPhase);
+            const float fMod = std::sin(2.0f * kPi * flutPhase);
+            if (std::abs(fMod * pFlut) > blkFlut) blkFlut = std::abs(fMod * pFlut);
+
+            float xL = dryL, xR = dryR;
+            if (pWow > 0.004f || pFlut > 0.004f) {
+                auto readMod = [this](const float* b, float d) noexcept -> float {
+                    float r = static_cast<float>(writeIdx) - clampFloat(d, 1.0f, static_cast<float>(GHZ_WOBBLE_SAMPLES - 2));
+                    if (r < 0.0f) r += static_cast<float>(GHZ_WOBBLE_SAMPLES);
+                    int32_t i0 = static_cast<int32_t>(r) % GHZ_WOBBLE_SAMPLES;
+                    int32_t i1 = (i0 + 1) % GHZ_WOBBLE_SAMPLES;
+                    float frac = r - std::floor(r);
+                    return b[i0] * (1.0f - frac) + b[i1] * frac;
+                };
+                const float dL = baseD + wMod * wowSamps + fMod * flutSamps;
+                const float dR = baseD + wMod * wowSamps * 0.94f - fMod * flutSamps * 0.55f;
+                xL = readMod(bufL, dL);
+                xR = readMod(bufR, dR);
+            }
+            writeIdx = (writeIdx + 1) % GHZ_WOBBLE_SAMPLES;
+
+            // Tape hysteresis memory + soft magnetic saturation
+            xL *= driveGain;
+            xR *= driveGain;
+            const float prePk = std::max(std::abs(xL), std::abs(xR));
+            hystL = sanitizeFloat(hystL * 0.45f + xL * 0.55f);
+            hystR = sanitizeFloat(hystR * 0.45f + xR * 0.55f);
+            xL = std::tanh(xL * 0.85f + hystL * (0.28f * pDrive)) * 1.12f * invComp;
+            xR = std::tanh(xR * 0.85f + hystR * (0.28f * pDrive)) * 1.12f * invComp;
+            const float satDelta = clampFloat((prePk - std::max(std::abs(xL), std::abs(xR)) * driveGain * 0.5f) * 0.65f, 0.0f, 1.0f);
+            if (satDelta > blkSat) blkSat = satDelta;
+
+            // Analog head bump warmth + tape HF rolloff
+            bumpLpL += (xL - bumpLpL) * bumpA;
+            bumpLpR += (xR - bumpLpR) * bumpA;
+            xL += bumpLpL * bumpAmt;
+            xR += bumpLpR * bumpAmt;
+
+            headLpL += (xL - headLpL) * lpA;
+            headLpR += (xR - headLpR) * lpA;
+            xL = headLpL;
+            xR = headLpR;
+
+            if (pHiss > 0.004f) {
+                uint32_t r = rng;
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                rng = r;
+                const float n = ((static_cast<float>(r & 0xFFFFu) / 32768.0f) - 1.0f) * (pHiss * pHiss * 0.011f);
+                xL += n;
+                xR += n * 0.75f;
+            }
+
+            const float outL = sanitizeFloat((dryL * (1.0f - pMix) + xL * pMix) * outGain);
+            const float outR = sanitizeFloat((dryR * (1.0f - pMix) + xR * pMix) * outGain);
+            buf[i * 2] = outL;
+            buf[i * 2 + 1] = outR;
+            const float oPk = std::max(std::abs(outL), std::abs(outR));
+            if (oPk > blkOut) blkOut = oPk;
+        }
+
+        meterIn = std::max(clampFloat(blkIn, 0.0f, 1.5f), meterIn * 0.82f);
+        meterOut = std::max(clampFloat(blkOut, 0.0f, 1.5f), meterOut * 0.82f);
+        meterSat = std::max(blkSat, meterSat * 0.80f);
+        meterWowPhase = wowPhase;
+        meterFlut = std::max(blkFlut, meterFlut * 0.82f);
+    }
+};
+
+// =============================================================================
+// Goodhertz Tupe-Inspired Dual-Stage Tube + Tape Saturation (Inline, Zero Heap)
+// Params: 0=DRIVE, 1=TUBE, 2=TAPE, 3=EMPH, 4=BIAS, 5=MODE (0=OPTO,0.33=TRI,0.66=TAPE,1=BOTH), 6=MIX, 7=OUT
+// =============================================================================
+struct GhzTupeState {
+    float preLpL{0.0f}, preLpR{0.0f};
+    float postLpL{0.0f}, postLpR{0.0f};
+    float dcBlockL{0.0f}, dcBlockR{0.0f};
+    float prevInL{0.0f}, prevInR{0.0f};
+    float hystL{0.0f}, hystR{0.0f};
+    float meterIn{0.0f}, meterOut{0.0f}, meterGlow{0.0f}, meterTape{0.0f}, meterThd{0.0f};
+
+    void reset() noexcept {
+        preLpL = preLpR = postLpL = postLpR = 0.0f;
+        dcBlockL = dcBlockR = prevInL = prevInR = 0.0f;
+        hystL = hystR = 0.0f;
+        meterIn = meterOut = meterGlow = meterTape = meterThd = 0.0f;
+    }
+
+    inline void processBlock(float* buf, int32_t frames, const std::atomic<float>* params, float sr) noexcept {
+        const float pDrive = clampFloat(params[0].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pTube  = clampFloat(params[1].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pTape  = clampFloat(params[2].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pEmph  = clampFloat(params[3].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pBias  = clampFloat(params[4].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pMode  = clampFloat(params[5].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pMix   = clampFloat(params[6].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const float pOut   = clampFloat(params[7].load(std::memory_order_relaxed), 0.0f, 1.0f);
+
+        const int mode = static_cast<int>(clampFloat(std::round(pMode * 3.0f), 0.0f, 3.0f));
+        const float driveGain = std::pow(10.0f, (pDrive * 24.0f) * 0.05f);
+        const float outGain = std::pow(10.0f, ((pOut - 0.5f) * 24.0f) * 0.05f);
+        const float emphAmt = (pEmph - 0.5f) * 2.0f; // -1..+1 pre/de-emphasis tilt
+        const float emphA = 1.0f - std::exp(-2.0f * kPi * 1100.0f / sr);
+        const float biasOff = (pBias - 0.5f) * 0.42f;
+        const float tubeGain = (mode == 2) ? 0.0f : (pTube * (mode == 0 ? 0.7f : 1.0f));
+        const float tapeGain = (mode == 1) ? 0.0f : (pTape * (mode == 0 ? 0.55f : 1.0f));
+
+        float blkIn = 0.0f, blkOut = 0.0f, blkGlow = 0.0f, blkTape = 0.0f, blkThd = 0.0f;
+
+        for (int32_t i = 0; i < frames; ++i) {
+            const float dryL = buf[i * 2];
+            const float dryR = buf[i * 2 + 1];
+            const float inPk = std::max(std::abs(dryL), std::abs(dryR));
+            if (inPk > blkIn) blkIn = inPk;
+
+            // Pre-emphasis tilt (pushes highs or lows into the tube/tape stages)
+            preLpL += (dryL - preLpL) * emphA;
+            preLpR += (dryR - preLpR) * emphA;
+            float xL = (dryL + (dryL - preLpL) * emphAmt * 1.15f) * driveGain;
+            float xR = (dryR + (dryR - preLpR) * emphAmt * 1.15f) * driveGain;
+
+            // Stage 1: Asymmetric Triode Tube saturation (even harmonics)
+            if (tubeGain > 0.005f) {
+                const float tDrive = 1.0f + tubeGain * 2.8f;
+                const float bL = (xL * tDrive) + biasOff;
+                const float bR = (xR * tDrive) + biasOff;
+                const float tubeL = (bL >= 0.0f)
+                    ? std::tanh(bL * 1.25f)
+                    : (bL / (1.0f + std::abs(bL) * 0.65f));
+                const float tubeR = (bR >= 0.0f)
+                    ? std::tanh(bR * 1.25f)
+                    : (bR / (1.0f + std::abs(bR) * 0.65f));
+                const float gAmt = clampFloat(std::max(std::abs(tubeL), std::abs(tubeR)) * tubeGain, 0.0f, 1.0f);
+                if (gAmt > blkGlow) blkGlow = gAmt;
+                xL = xL * (1.0f - tubeGain) + tubeL * tubeGain;
+                xR = xR * (1.0f - tubeGain) + tubeR * tubeGain;
+            }
+
+            // Stage 2: Magnetic Tape compression (odd harmonics + hysteresis glue)
+            if (tapeGain > 0.005f) {
+                hystL = sanitizeFloat(hystL * 0.35f + xL * 0.65f);
+                hystR = sanitizeFloat(hystR * 0.35f + xR * 0.65f);
+                const float tL = std::tanh((xL * (1.0f + tapeGain * 2.1f) + hystL * 0.25f)) * 0.96f;
+                const float tR = std::tanh((xR * (1.0f + tapeGain * 2.1f) + hystR * 0.25f)) * 0.96f;
+                const float tAmt = clampFloat(std::abs(xL - tL) * tapeGain, 0.0f, 1.0f);
+                if (tAmt > blkTape) blkTape = tAmt;
+                xL = xL * (1.0f - tapeGain) + tL * tapeGain;
+                xR = xR * (1.0f - tapeGain) + tR * tapeGain;
+            }
+
+            // Gentle DC blocker (removes asymmetry offset from tube bias!)
+            const float curL = xL;
+            const float curR = xR;
+            dcBlockL = sanitizeFloat(curL - prevInL + 0.995f * dcBlockL);
+            dcBlockR = sanitizeFloat(curR - prevInR + 0.995f * dcBlockR);
+            prevInL = curL;
+            prevInR = curR;
+            xL = dcBlockL;
+            xR = dcBlockR;
+
+            // Complementary de-emphasis keeps overall tonal balance musical
+            postLpL += (xL - postLpL) * emphA;
+            postLpR += (xR - postLpR) * emphA;
+            xL = xL - (xL - postLpL) * emphAmt * 0.65f;
+            xR = xR - (xR - postLpR) * emphAmt * 0.65f;
+
+            // Level compensation so driving feels warm & controlled
+            const float comp = 1.0f / std::sqrt(driveGain);
+            xL *= comp;
+            xR *= comp;
+            const float diff = std::max(std::abs(xL - dryL), std::abs(xR - dryR));
+            if (diff > blkThd) blkThd = diff;
+
+            const float outL = sanitizeFloat((dryL * (1.0f - pMix) + xL * pMix) * outGain);
+            const float outR = sanitizeFloat((dryR * (1.0f - pMix) + xR * pMix) * outGain);
+            buf[i * 2] = outL;
+            buf[i * 2 + 1] = outR;
+            const float oPk = std::max(std::abs(outL), std::abs(outR));
+            if (oPk > blkOut) blkOut = oPk;
+        }
+
+        meterIn = std::max(clampFloat(blkIn, 0.0f, 1.5f), meterIn * 0.82f);
+        meterOut = std::max(clampFloat(blkOut, 0.0f, 1.5f), meterOut * 0.82f);
+        meterGlow = std::max(blkGlow, meterGlow * 0.84f);
+        meterTape = std::max(blkTape, meterTape * 0.84f);
+        meterThd = std::max(clampFloat(blkThd, 0.0f, 1.0f), meterThd * 0.82f);
     }
 };

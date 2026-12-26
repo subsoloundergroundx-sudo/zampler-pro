@@ -114,6 +114,13 @@ AudioEngine::AudioEngine() {
 
     for (size_t i = 0; i < NUM_PADS; ++i) {
         padEqDsps_[i].reset();
+        padFilters_[i].reset();
+        padLivePitch_[i].store(0.0f, std::memory_order_relaxed);
+        padLiveGain_[i].store(0.9f, std::memory_order_relaxed);
+        padLivePan_[i].store(0.0f, std::memory_order_relaxed);
+        padLiveFilterCutoff_[i].store(20000.0f, std::memory_order_relaxed);
+        padLiveFilterRes_[i].store(0.0f, std::memory_order_relaxed);
+        padLiveModDirty_[i].store(0, std::memory_order_relaxed);
     }
     for (size_t c = 0; c < TOTAL_MIXER_BUSES; ++c) {
         mixerChannels_[c].init();
@@ -144,6 +151,14 @@ AudioEngine::AudioEngine() {
     for (size_t i = 0; i < MAX_CHAN_OTT_POOL; ++i) {
         ottPool_[i].init();
         ottPoolUsed_[i] = false;
+    }
+    for (size_t i = 0; i < MAX_CHAN_VULF_POOL; ++i) {
+        vulfPool_[i].init();
+        vulfPoolUsed_[i] = false;
+    }
+    for (size_t i = 0; i < MAX_CHAN_TAPE_POOL; ++i) {
+        tapePool_[i].init();
+        tapePoolUsed_[i] = false;
     }
 
     previewVoice_.init();
@@ -290,6 +305,10 @@ void AudioEngine::drainFreeQueue() noexcept {
 }
 
 void AudioEngine::preTouchMemory() noexcept {
+    cpuTopology_ = zampler::detectCpuTopology();
+    audioThreadPinned_.store(false, std::memory_order_relaxed);
+    audioThreadAffinityApplied_.store(false, std::memory_order_relaxed);
+    scheduledTriggers_.reset();
     for (size_t i = 0; i < VOICE_POOL_SIZE; ++i) {
         voices_[i].init();
     }
@@ -342,8 +361,8 @@ void AudioEngine::setPreferredAudioConfig(int32_t sampleRate, int32_t framesPerB
 }
 
 void AudioEngine::closeStreamLocked() {
-    std::shared_ptr<oboe::AudioStream> localStream = std::move(stream_);
     isRunning_.store(false, std::memory_order_release);
+    std::shared_ptr<oboe::AudioStream> localStream = std::move(stream_);
     if (!localStream) {
         return;
     }
@@ -355,10 +374,31 @@ void AudioEngine::closeStreamLocked() {
         if (state == oboe::StreamState::Started ||
             state == oboe::StreamState::Starting ||
             state == oboe::StreamState::Pausing ||
-            state == oboe::StreamState::Flushing) {
-            localStream->requestStop();
-            oboe::StreamState nextState = localStream->getState();
-            localStream->waitForStateChange(oboe::StreamState::Stopping, &nextState, 200000000L);
+            state == oboe::StreamState::Flushing ||
+            state == oboe::StreamState::Stopping) {
+            if (state != oboe::StreamState::Stopping) {
+                localStream->requestStop();
+            }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+            oboe::StreamState current = localStream->getState();
+            while (current != oboe::StreamState::Stopped &&
+                   current != oboe::StreamState::Closed &&
+                   current != oboe::StreamState::Closing &&
+                   current != oboe::StreamState::Disconnected &&
+                   current != oboe::StreamState::Uninitialized) {
+                const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    deadline - std::chrono::steady_clock::now()
+                ).count();
+                if (remainingNs <= 0) {
+                    break;
+                }
+                oboe::StreamState nextState = current;
+                const oboe::Result waitRes = localStream->waitForStateChange(current, &nextState, remainingNs);
+                if (waitRes != oboe::Result::OK) {
+                    break;
+                }
+                current = nextState;
+            }
         }
         localStream->close();
     }
@@ -372,6 +412,11 @@ bool AudioEngine::openStreamLocked() {
             return true;
         }
         closeStreamLocked();
+    }
+    audioThreadPinned_.store(false, std::memory_order_relaxed);
+    audioThreadAffinityApplied_.store(false, std::memory_order_relaxed);
+    if (!cpuTopology_.detected) {
+        cpuTopology_ = zampler::detectCpuTopology();
     }
 
     auto tryOpenAndStart = [this](oboe::SharingMode sharingMode, int32_t sampleRateHz) -> bool {
@@ -387,6 +432,7 @@ bool AudioEngine::openStreamLocked() {
             builder.setSampleRate(sampleRateHz);
         }
         builder.setBufferCapacityInFrames(std::max(preferredFramesPerBurst_ * 16, 8192));
+        builder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::None);
         builder.setChannelConversionAllowed(true);
         builder.setFormatConversionAllowed(true);
         builder.setDataCallback(this);
@@ -434,6 +480,8 @@ bool AudioEngine::openStreamLocked() {
         }
 
         stream_ = std::move(candidate);
+        mnatCoordinator_.onStreamConfigured(sampleRate_, preferredSampleRate_, framesPerBurst_);
+        spfcTelemetryRing_.reset();
         bufferSizeInFrames_.store(stream_->getBufferSizeInFrames(), std::memory_order_relaxed);
         lastKnownXRuns_ = 0;
         repeatedXRunEvents_ = 0;
@@ -597,6 +645,27 @@ bool AudioEngine::setPadParam(uint8_t padIndex, uint8_t paramId, float value) no
         case PAD_PARAM_EQ_HIGH_MASK_SENS:
             padEqParams_[padIndex].highMaskSens.store(clampFloat(value, 0.0f, 1.0f), std::memory_order_relaxed);
             return true;
+        // Wait-free real-time pad performance controls (never drop in commandQueue_ during fast drags)
+        case PAD_PARAM_PITCH:
+            padLivePitch_[padIndex].store(clampFloat(value, -36.0f, 36.0f), std::memory_order_relaxed);
+            padLiveModDirty_[padIndex].store(1, std::memory_order_release);
+            return true;
+        case PAD_PARAM_GAIN:
+            padLiveGain_[padIndex].store(clampFloat(value, 0.0f, 2.0f), std::memory_order_relaxed);
+            padLiveModDirty_[padIndex].store(1, std::memory_order_release);
+            return true;
+        case PAD_PARAM_PAN:
+            padLivePan_[padIndex].store(clampFloat(value, -1.0f, 1.0f), std::memory_order_relaxed);
+            padLiveModDirty_[padIndex].store(1, std::memory_order_release);
+            return true;
+        case PAD_PARAM_FILTER_CUTOFF:
+            padLiveFilterCutoff_[padIndex].store(clampFloat(value, 40.0f, 20000.0f), std::memory_order_relaxed);
+            padLiveModDirty_[padIndex].store(1, std::memory_order_release);
+            return true;
+        case PAD_PARAM_FILTER_RES:
+            padLiveFilterRes_[padIndex].store(clampFloat(value, 0.0f, 0.92f), std::memory_order_relaxed);
+            padLiveModDirty_[padIndex].store(1, std::memory_order_release);
+            return true;
         default:
             break;
     }
@@ -642,6 +711,10 @@ void AudioEngine::drainRetiredPoolQueue() noexcept {
             proEqPoolUsed_[item.poolIndex] = false;
         } else if (type == MixerPluginType::OTT && static_cast<size_t>(item.poolIndex) < MAX_CHAN_OTT_POOL) {
             ottPoolUsed_[item.poolIndex] = false;
+        } else if (type == MixerPluginType::VULF_COMP && static_cast<size_t>(item.poolIndex) < MAX_CHAN_VULF_POOL) {
+            vulfPoolUsed_[item.poolIndex] = false;
+        } else if (type == MixerPluginType::GHZ_TAPE && static_cast<size_t>(item.poolIndex) < MAX_CHAN_TAPE_POOL) {
+            tapePoolUsed_[item.poolIndex] = false;
         }
     }
 }
@@ -767,6 +840,26 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
                 }
             }
             if (allocatedPoolIdx < 0) return false;
+        } else if (typeEnum == MixerPluginType::VULF_COMP) {
+            for (size_t i = 0; i < MAX_CHAN_VULF_POOL; ++i) {
+                if (!vulfPoolUsed_[i]) {
+                    vulfPoolUsed_[i] = true;
+                    vulfPool_[i].init();
+                    allocatedPoolIdx = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+            if (allocatedPoolIdx < 0) return false;
+        } else if (typeEnum == MixerPluginType::GHZ_TAPE) {
+            for (size_t i = 0; i < MAX_CHAN_TAPE_POOL; ++i) {
+                if (!tapePoolUsed_[i]) {
+                    tapePoolUsed_[i] = true;
+                    tapePool_[i].init();
+                    allocatedPoolIdx = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+            if (allocatedPoolIdx < 0) return false;
         }
     }
 
@@ -839,11 +932,11 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[3].store(1.00f, std::memory_order_relaxed); // Wet
             break;
         case MixerPluginType::SIDECHAIN:
-            s.params[0].store(0.55f, std::memory_order_relaxed); // Sens / Thresh
-            s.params[1].store(0.80f, std::memory_order_relaxed); // Depth / Amount
-            s.params[2].store(0.08f, std::memory_order_relaxed); // Attack (fast ~7ms)
-            s.params[3].store(0.30f, std::memory_order_relaxed); // Release (~190ms)
-            s.params[4].store(0.50f, std::memory_order_relaxed); // Mode: 0=DUCK, 0.5=MASK, 1=DUAL
+            s.params[0].store(0.62f, std::memory_order_relaxed); // Sens / Thresh (~-28dB, triggers punchily)
+            s.params[1].store(0.85f, std::memory_order_relaxed); // Depth / Amount
+            s.params[2].store(0.04f, std::memory_order_relaxed); // Attack (fast ~3.5ms)
+            s.params[3].store(0.28f, std::memory_order_relaxed); // Release (~180ms)
+            s.params[4].store(0.00f, std::memory_order_relaxed); // Mode: 0=DUCK, 0.5=SOOTHE, 1=GULLFOSS
             s.params[5].store(11.0f / 74.0f, std::memory_order_relaxed); // Default Key: PAD 01 (Kick)
             break;
         case MixerPluginType::FREE_CLIP:
@@ -880,8 +973,8 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[17].store(0.00f, std::memory_order_relaxed);
             s.params[18].store(0.00f, std::memory_order_relaxed);
             s.params[19].store(0.66f, std::memory_order_relaxed);
-            // Global: Resonance Suppression, Sens, Out Gain (0dB), Monitor (ST)
-            s.params[20].store(0.20f, std::memory_order_relaxed);
+            // Global: Resonance Suppression (0% flat by default!), Sens, Out Gain (0dB), Monitor (ST)
+            s.params[20].store(0.00f, std::memory_order_relaxed);
             s.params[21].store(0.55f, std::memory_order_relaxed);
             s.params[22].store(0.50f, std::memory_order_relaxed);
             s.params[23].store(0.00f, std::memory_order_relaxed);
@@ -896,6 +989,54 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             for (int k = 6; k < 15; ++k) {
                 s.params[k].store(0.50f, std::memory_order_relaxed); // L/M/H Gain, Thr, Bias
             }
+            break;
+        case MixerPluginType::VULF_COMP:
+            s.params[0].store(0.45f, std::memory_order_relaxed); // Comp
+            s.params[1].store(0.25f, std::memory_order_relaxed); // Lo-Fi
+            s.params[2].store(0.18f, std::memory_order_relaxed); // Wow
+            s.params[3].store(0.30f, std::memory_order_relaxed); // Drive
+            s.params[4].store(0.85f, std::memory_order_relaxed); // Mix
+            s.params[5].store(0.50f, std::memory_order_relaxed); // Out (0dB)
+            break;
+        case MixerPluginType::GHZ_TAPE:
+            s.params[0].store(0.35f, std::memory_order_relaxed); // Drive
+            s.params[1].store(0.22f, std::memory_order_relaxed); // Wow
+            s.params[2].store(0.16f, std::memory_order_relaxed); // Flutter
+            s.params[3].store(0.60f, std::memory_order_relaxed); // Tone
+            s.params[4].store(0.12f, std::memory_order_relaxed); // Hiss
+            s.params[5].store(0.50f, std::memory_order_relaxed); // Speed (15 IPS)
+            s.params[6].store(0.90f, std::memory_order_relaxed); // Mix
+            s.params[7].store(0.50f, std::memory_order_relaxed); // Out (0dB)
+            break;
+        case MixerPluginType::GHZ_TUPE:
+            s.params[0].store(0.32f, std::memory_order_relaxed); // Drive
+            s.params[1].store(0.55f, std::memory_order_relaxed); // Tube
+            s.params[2].store(0.42f, std::memory_order_relaxed); // Tape
+            s.params[3].store(0.55f, std::memory_order_relaxed); // Emphasis tilt
+            s.params[4].store(0.52f, std::memory_order_relaxed); // Bias
+            s.params[5].store(1.00f, std::memory_order_relaxed); // Mode: BOTH
+            s.params[6].store(0.85f, std::memory_order_relaxed); // Mix
+            s.params[7].store(0.50f, std::memory_order_relaxed); // Out (0dB)
+            break;
+        case MixerPluginType::PUNCHER:
+            s.params[0].store(0.50f, std::memory_order_relaxed); // Attack (0.0)
+            s.params[1].store(0.50f, std::memory_order_relaxed); // Sustain (0.0)
+            s.params[2].store(0.50f, std::memory_order_relaxed); // Bias
+            s.params[3].store(1.00f, std::memory_order_relaxed); // Mix
+            break;
+        case MixerPluginType::TRANSIENT_STEREO:
+            s.params[0].store(0.25f, std::memory_order_relaxed); // Threshold
+            s.params[1].store(0.65f, std::memory_order_relaxed); // Transient Width (1.3x)
+            s.params[2].store(0.50f, std::memory_order_relaxed); // Body Width (1.0x)
+            s.params[3].store(1.00f, std::memory_order_relaxed); // Mix
+            break;
+        case MixerPluginType::KARBURATOR:
+            s.params[0].store(0.333f, std::memory_order_relaxed); // Mode: TUBE (1/3)
+            s.params[1].store(0.35f, std::memory_order_relaxed);  // Drive
+            s.params[2].store(0.50f, std::memory_order_relaxed);  // Color (0.0 flat)
+            s.params[3].store(0.00f, std::memory_order_relaxed);  // Stereo Turbo
+            s.params[4].store(1.00f, std::memory_order_relaxed);  // Mix
+            s.params[5].store(0.55f, std::memory_order_relaxed);  // Phase Safety (+0.05)
             break;
         case MixerPluginType::NONE:
         default:
@@ -921,6 +1062,8 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             else if (typeEnum == MixerPluginType::SIDECHAIN) sidechainPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::PRO_EQ_4V) proEqPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::OTT) ottPoolUsed_[allocatedPoolIdx] = false;
+            else if (typeEnum == MixerPluginType::VULF_COMP) vulfPoolUsed_[allocatedPoolIdx] = false;
+            else if (typeEnum == MixerPluginType::GHZ_TAPE) tapePoolUsed_[allocatedPoolIdx] = false;
         }
         return false;
     }
@@ -977,6 +1120,24 @@ void AudioEngine::getOttMeters(uint8_t ch, uint8_t slot, float* outMeters9) cons
         outMeters9[3 + b] = ott.meterPost[b].load(std::memory_order_relaxed);
         outMeters9[6 + b] = ott.meterDelta[b].load(std::memory_order_relaxed);
     }
+}
+
+void AudioEngine::getSidechainMeters(uint8_t ch, uint8_t slot, float* outMeters10) const noexcept {
+    if (!outMeters10) return;
+    for (int i = 0; i < 10; ++i) outMeters10[i] = 0.0f;
+    if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS) return;
+    const MixerPluginSlotDsp& s = mixerChannels_[ch].slots[slot];
+    if (s.activeType != MixerPluginType::SIDECHAIN || s.poolIndex < 0 || static_cast<size_t>(s.poolIndex) >= MAX_CHAN_SIDECHAIN_POOL) return;
+    const ChannelSidechainPoolItem& sc = sidechainPool_[s.poolIndex];
+    outMeters10[0] = sc.meterKeyPeak.load(std::memory_order_relaxed);
+    outMeters10[1] = sc.meterBroadGr.load(std::memory_order_relaxed);
+    for (int b = 0; b < 4; ++b) {
+        outMeters10[2 + b] = sc.meterBandDelta[b].load(std::memory_order_relaxed);
+    }
+    outMeters10[6] = sc.meterOutPeak.load(std::memory_order_relaxed);
+    outMeters10[7] = sc.meterModeIdx.load(std::memory_order_relaxed);
+    outMeters10[8] = sc.meterKeyActive.load(std::memory_order_relaxed);
+    outMeters10[9] = sc.meterThreshNorm.load(std::memory_order_relaxed);
 }
 
 bool AudioEngine::swapTimelineClip(uint8_t trackIdx, SampleData* newSample) noexcept {
@@ -1250,7 +1411,8 @@ void AudioEngine::setTimelineAutomationClips(
     const int32_t* mutes,
     const int32_t* pointCounts,
     const float* flatPointBeats,
-    const float* flatPointValues) noexcept {
+    const float* flatPointValues,
+    const int32_t* patternIndices) noexcept {
     std::lock_guard<std::mutex> lock(automationMutex_);
     int32_t active = activeAutomationBuf_.load(std::memory_order_relaxed);
     int32_t back = 1 - active;
@@ -1273,6 +1435,7 @@ void AudioEngine::setTimelineAutomationClips(
         clip.minVal = minVals[i];
         clip.maxVal = maxVals[i];
         clip.mute = (mutes[i] != 0);
+        clip.patternIndex = (patternIndices != nullptr) ? static_cast<int16_t>(patternIndices[i]) : -1;
         int32_t rawPts = std::max(0, pointCounts[i]);
         int32_t safePts = std::min<int32_t>(rawPts, static_cast<int32_t>(MAX_AUTOMATION_POINTS));
         clip.pointCount = safePts;
@@ -1287,115 +1450,168 @@ void AudioEngine::setTimelineAutomationClips(
     for (int32_t i = safeCount; i < static_cast<int32_t>(MAX_AUTOMATION_CLIPS); ++i) {
         dst.clips[i].active = false;
         dst.clips[i].pointCount = 0;
+        dst.clips[i].patternIndex = -1;
     }
     activeAutomationBuf_.store(back, std::memory_order_release);
 }
 
-void AudioEngine::evaluateAutomationAtBeat(double beat) noexcept {
+void AudioEngine::evaluateAutomationAtBeat(
+    double beat,
+    bool isSongMode,
+    int32_t activePatternIndex,
+    double patternLengthBeats) noexcept {
     const AutomationSnapshot& snap = automationBuffers_[activeAutomationBuf_.load(std::memory_order_acquire)];
     if (snap.clipCount <= 0) return;
 
-    for (int32_t c = 0; c < snap.clipCount; ++c) {
-        const AutomationClipDsp& clip = snap.clips[c];
-        if (!clip.active || clip.mute || clip.pointCount <= 0) continue;
-        double startB = static_cast<double>(clip.startBeat);
-        double endB = startB + static_cast<double>(clip.lengthBeats);
-        if (beat < startB || beat > endB) continue;
+    // Pass 0: Global Timeline clips (evaluated in BOTH Song and Pattern modes whenever beat is in range,
+    // matching UI AutomationSupport.evaluateAutomationClipsMap so live audio never diverges from UI).
+    // Pass 1: Pattern-Exclusive clips (Pattern mode only, matching activePatternIndex), evaluated second
+    // so they cleanly override Global clips targeting the same parameter.
+    for (int32_t pass = 0; pass < (isSongMode ? 1 : 2); ++pass) {
+        const bool patternPass = (pass == 1);
+        for (int32_t c = 0; c < snap.clipCount; ++c) {
+            const AutomationClipDsp& clip = snap.clips[c];
+            if (!clip.active || clip.mute || clip.pointCount <= 0) continue;
 
-        float localBeat = static_cast<float>(beat - startB);
-        float normVal = clip.points[0].valueNorm;
-        if (clip.pointCount > 1) {
-            if (localBeat <= clip.points[0].beatOffset) {
-                normVal = clip.points[0].valueNorm;
-            } else if (localBeat >= clip.points[clip.pointCount - 1].beatOffset) {
-                normVal = clip.points[clip.pointCount - 1].valueNorm;
+            const bool isPatternClip = (clip.patternIndex >= 0);
+            if (isPatternClip != patternPass) continue;
+
+            float localBeat = 0.0f;
+            if (isPatternClip) {
+                if (clip.patternIndex != activePatternIndex) continue;
+                double wrapLen = std::max(0.25, std::max(static_cast<double>(clip.lengthBeats), patternLengthBeats));
+                double wrapped = std::fmod(beat, wrapLen);
+                if (wrapped < 0.0) wrapped += wrapLen;
+                localBeat = static_cast<float>(wrapped);
             } else {
-                for (int32_t p = 0; p < clip.pointCount - 1; ++p) {
-                    float b0 = clip.points[p].beatOffset;
-                    float b1 = clip.points[p + 1].beatOffset;
-                    if (localBeat >= b0 && localBeat <= b1) {
-                        float denom = std::max(0.0001f, b1 - b0);
-                        float frac = clampFloat((localBeat - b0) / denom, 0.0f, 1.0f);
-                        normVal = clip.points[p].valueNorm + (clip.points[p + 1].valueNorm - clip.points[p].valueNorm) * frac;
-                        break;
-                    }
-                }
+                double startB = static_cast<double>(clip.startBeat);
+                double endB = startB + static_cast<double>(clip.lengthBeats);
+                if (beat < startB || beat > endB) continue;
+                localBeat = static_cast<float>(beat - startB);
             }
-        }
-        float val = clip.minVal + normVal * (clip.maxVal - clip.minVal);
 
-        switch (clip.targetType) {
-            case AUTO_GLOBAL_PARAM: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_PARAMS)) {
-                    params_[clip.targetId].store(val, std::memory_order_relaxed);
-                    if (clip.targetId == PARAM_TEMPO) {
-                        bpm_.store(clampFloat(val, 40.0f, 300.0f), std::memory_order_relaxed);
-                    } else if (clip.targetId == PARAM_SWING) {
-                        swing_.store(clampFloat(val, 0.0f, 0.75f), std::memory_order_relaxed);
+            float normVal = clip.points[0].valueNorm;
+            if (clip.pointCount > 1) {
+                if (localBeat <= clip.points[0].beatOffset) {
+                    normVal = clip.points[0].valueNorm;
+                } else if (localBeat >= clip.points[clip.pointCount - 1].beatOffset) {
+                    normVal = clip.points[clip.pointCount - 1].valueNorm;
+                } else {
+                    for (int32_t p = 0; p < clip.pointCount - 1; ++p) {
+                        float b0 = clip.points[p].beatOffset;
+                        float b1 = clip.points[p + 1].beatOffset;
+                        if (localBeat >= b0 && localBeat <= b1) {
+                            float denom = std::max(0.0001f, b1 - b0);
+                            float frac = clampFloat((localBeat - b0) / denom, 0.0f, 1.0f);
+                            normVal = clip.points[p].valueNorm + (clip.points[p + 1].valueNorm - clip.points[p].valueNorm) * frac;
+                            break;
+                        }
                     }
                 }
-                break;
             }
-            case AUTO_PAD_GAIN: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS)) {
-                    padConfigs_[clip.targetId].gain = clampFloat(val, 0.0f, 2.0f);
+            float val = clip.minVal + normVal * (clip.maxVal - clip.minVal);
+
+            switch (clip.targetType) {
+                case AUTO_GLOBAL_PARAM: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_PARAMS)) {
+                        params_[clip.targetId].store(val, std::memory_order_relaxed);
+                        if (clip.targetId == PARAM_TEMPO) {
+                            bpm_.store(clampFloat(val, 40.0f, 300.0f), std::memory_order_relaxed);
+                        } else if (clip.targetId == PARAM_SWING) {
+                            swing_.store(clampFloat(val, 0.0f, 0.75f), std::memory_order_relaxed);
+                        }
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_PAD_PITCH: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS)) {
-                    padConfigs_[clip.targetId].pitchSemitones = clampFloat(val, -24.0f, 24.0f);
+                case AUTO_PAD_GAIN: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS)) {
+                        const uint8_t p = static_cast<uint8_t>(clip.targetId);
+                        padConfigs_[p].gain = clampFloat(val, 0.0f, 2.0f);
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (voices_[v].active && voices_[v].padIndex == p) {
+                                voices_[v].updateLiveModulation(padConfigs_[p]);
+                            }
+                        }
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_PAD_PAN: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS)) {
-                    padConfigs_[clip.targetId].pan = clampFloat(val, -1.0f, 1.0f);
+                case AUTO_PAD_PITCH: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS)) {
+                        const uint8_t p = static_cast<uint8_t>(clip.targetId);
+                        padConfigs_[p].pitchSemitones = clampFloat(val, -24.0f, 24.0f);
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (voices_[v].active && voices_[v].padIndex == p) {
+                                voices_[v].updateLiveModulation(padConfigs_[p]);
+                            }
+                        }
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_MIXER_CH_VOL: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(TOTAL_MIXER_BUSES)) {
-                    mixerChannels_[clip.targetId].volume.store(clampFloat(val, 0.0f, 1.5f), std::memory_order_relaxed);
+                case AUTO_PAD_PAN: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS)) {
+                        const uint8_t p = static_cast<uint8_t>(clip.targetId);
+                        padConfigs_[p].pan = clampFloat(val, -1.0f, 1.0f);
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (voices_[v].active && voices_[v].padIndex == p) {
+                                voices_[v].updateLiveModulation(padConfigs_[p]);
+                            }
+                        }
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_MIXER_CH_PAN: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(TOTAL_MIXER_BUSES)) {
-                    mixerChannels_[clip.targetId].pan.store(clampFloat(val, -1.0f, 1.0f), std::memory_order_relaxed);
+                case AUTO_MIXER_CH_VOL: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(TOTAL_MIXER_BUSES)) {
+                        mixerChannels_[clip.targetId].volume.store(clampFloat(val, 0.0f, 1.5f), std::memory_order_relaxed);
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_MIXER_SLOT_PARAM: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(TOTAL_MIXER_BUSES) &&
-                    clip.targetSubId >= 0 && clip.targetSubId < static_cast<int16_t>(NUM_MIXER_SLOTS) &&
-                    clip.targetParamId >= 0 && clip.targetParamId < 6) {
-                    mixerChannels_[clip.targetId].slots[clip.targetSubId].params[clip.targetParamId].store(
-                        clampFloat(val, 0.0f, 1.0f), std::memory_order_relaxed
-                    );
+                case AUTO_MIXER_CH_PAN: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(TOTAL_MIXER_BUSES)) {
+                        mixerChannels_[clip.targetId].pan.store(clampFloat(val, -1.0f, 1.0f), std::memory_order_relaxed);
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_TIMELINE_TRACK_GAIN: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_TIMELINE_TRACKS)) {
-                    timelineTracks_[clip.targetId].gain.store(clampFloat(val, 0.0f, 1.5f), std::memory_order_relaxed);
+                case AUTO_MIXER_SLOT_PARAM: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(TOTAL_MIXER_BUSES) &&
+                        clip.targetSubId >= 0 && clip.targetSubId < static_cast<int16_t>(NUM_MIXER_SLOTS) &&
+                        clip.targetParamId >= 0 && clip.targetParamId < static_cast<int16_t>(MAX_MIXER_SLOT_PARAMS)) {
+                        mixerChannels_[clip.targetId].slots[clip.targetSubId].params[clip.targetParamId].store(
+                            clampFloat(val, 0.0f, 1.0f), std::memory_order_relaxed
+                        );
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_TIMELINE_TRACK_PITCH: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_TIMELINE_TRACKS)) {
-                    timelineTracks_[clip.targetId].pitchSemitones.store(clampFloat(val, -24.0f, 24.0f), std::memory_order_relaxed);
+                case AUTO_TIMELINE_TRACK_GAIN: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_TIMELINE_TRACKS)) {
+                        timelineTracks_[clip.targetId].gain.store(clampFloat(val, 0.0f, 1.5f), std::memory_order_relaxed);
+                    }
+                    break;
                 }
-                break;
-            }
-            case AUTO_TIMELINE_TRACK_PAN: {
-                if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_TIMELINE_TRACKS)) {
-                    timelineTracks_[clip.targetId].pan.store(clampFloat(val, -1.0f, 1.0f), std::memory_order_relaxed);
+                case AUTO_TIMELINE_TRACK_PITCH: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_TIMELINE_TRACKS)) {
+                        timelineTracks_[clip.targetId].pitchSemitones.store(clampFloat(val, -24.0f, 24.0f), std::memory_order_relaxed);
+                    }
+                    break;
                 }
-                break;
+                case AUTO_TIMELINE_TRACK_PAN: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(MAX_TIMELINE_TRACKS)) {
+                        timelineTracks_[clip.targetId].pan.store(clampFloat(val, -1.0f, 1.0f), std::memory_order_relaxed);
+                    }
+                    break;
+                }
+                case AUTO_SYNFONEX_PARAM: {
+                    if (clip.targetId >= 0 && clip.targetId < static_cast<int16_t>(NUM_PADS) &&
+                        clip.targetParamId >= 0 && clip.targetParamId < 24) {
+                        synfonexBank_.instance(static_cast<uint8_t>(clip.targetId)).setParam(
+                            static_cast<uint8_t>(clip.targetParamId),
+                            val
+                        );
+                    }
+                    break;
+                }
+                default:
+                    break;
             }
-            default:
-                break;
         }
     }
 }
@@ -1444,20 +1660,16 @@ void AudioEngine::scheduleTimelineArrangementBeatInterval(
                     if (delayFrames == 0) {
                         triggerPadImmediate(p, note.velocity, gateHold, note.pitchOffset);
                     } else {
-                        bool placed = false;
-                        for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                            if (!scheduledTriggers_[s].used) {
-                                scheduledTriggers_[s].used = true;
-                                scheduledTriggers_[s].pad = p;
-                                scheduledTriggers_[s].velocity = note.velocity;
-                                scheduledTriggers_[s].delayFrames = delayFrames;
-                                scheduledTriggers_[s].gateHoldFrames = gateHold;
-                                scheduledTriggers_[s].pitchOffset = note.pitchOffset;
-                                placed = true;
-                                break;
-                            }
-                        }
-                        if (!placed) {
+                        const size_t slot = scheduledTriggers_.acquireIndex();
+                        if (slot < MAX_SCHEDULED_TRIGGERS) {
+                            auto& trig = scheduledTriggers_[slot];
+                            trig.used = true;
+                            trig.pad = p;
+                            trig.velocity = note.velocity;
+                            trig.delayFrames = delayFrames;
+                            trig.gateHoldFrames = gateHold;
+                            trig.pitchOffset = note.pitchOffset;
+                        } else {
                             triggerPadImmediate(p, note.velocity, gateHold, note.pitchOffset);
                         }
                     }
@@ -1556,6 +1768,9 @@ bool AudioEngine::writeInterleavedPcmToFile(
     }
 
     const bool isWav32Float = (format == 4);
+    const bool isMp3Format = (format == 2 || format == 3 || format == 5);
+    // Reserve -1.0 dBFS headroom for MP3 to prevent inter-sample decoder clipping
+    const float normCeiling = isMp3Format ? 0.891f : 0.955f;
     if (normalize) {
         float peak = 0.0f;
         for (int32_t i = 0; i < outputFrames * 2; ++i) {
@@ -1563,33 +1778,64 @@ bool AudioEngine::writeInterleavedPcmToFile(
             if (a > peak) peak = a;
         }
         if (peak > 1e-5f) {
-            float scale = 0.966f / peak;
+            float scale = normCeiling / peak;
             for (int32_t i = 0; i < outputFrames * 2; ++i) {
                 float s = rendered[i] * scale;
                 rendered[i] = isWav32Float ? s : clampFloat(s, -1.0f, 1.0f);
             }
         }
     } else if (!isWav32Float) {
+        // Gentle transparent ceiling for MP3 when unnormalized
         for (int32_t i = 0; i < outputFrames * 2; ++i) {
-            rendered[i] = clampFloat(rendered[i], -1.0f, 1.0f);
+            float s = rendered[i];
+            if (isMp3Format && std::abs(s) > normCeiling) {
+                float sign = s >= 0.0f ? 1.0f : -1.0f;
+                float excess = std::abs(s) - normCeiling;
+                s = sign * (normCeiling + (0.99f - normCeiling) * std::tanh(excess / (0.99f - normCeiling)));
+            }
+            rendered[i] = clampFloat(s, -1.0f, 1.0f);
         }
     }
     renderProgress_.store(0.85f, std::memory_order_relaxed);
 
     bool ok = false;
-    if (format == 2 || format == 3 || format == 5) {
-        // MP3 (320, 192, 128 kbps). MPEG-1 Layer III supports max 48kHz, so cleanly decimate 88.2->44.1 / 96->48.
+    if (isMp3Format) {
+        // MP3 (320, 192, 128 kbps). MPEG-1 Layer III supports max 48kHz, so apply 31-tap Blackman-sinc half-band FIR for 88.2->44.1 / 96->48.
         int32_t kbps = (format == 2) ? 320 : ((format == 3) ? 192 : 128);
         const float* mp3Input = rendered.data();
         int32_t mp3Frames = outputFrames;
         int32_t mp3Sr = outSr;
         std::vector<float> downsampled2x;
         if (outSr == 88200 || outSr == 96000) {
+            constexpr int32_t kTaps = 31;
+            constexpr int32_t kHalf = kTaps / 2;
+            float fir[kTaps]{};
+            float firSum = 0.0f;
+            for (int32_t t = 0; t < kTaps; ++t) {
+                float m = static_cast<float>(t - kHalf);
+                float sinc = (std::abs(m) < 1e-6f) ? 0.45f : (std::sin(kPi * 0.45f * m) / (kPi * m));
+                float w = 0.42f - 0.50f * std::cos(2.0f * kPi * static_cast<float>(t) / static_cast<float>(kTaps - 1))
+                        + 0.08f * std::cos(4.0f * kPi * static_cast<float>(t) / static_cast<float>(kTaps - 1));
+                fir[t] = sinc * w;
+                firSum += fir[t];
+            }
+            if (firSum > 1e-6f) {
+                for (int32_t t = 0; t < kTaps; ++t) fir[t] /= firSum;
+            }
             int32_t decFrames = outputFrames / 2;
             downsampled2x.resize(static_cast<size_t>(decFrames) * 2, 0.0f);
             for (int32_t f = 0; f < decFrames; ++f) {
-                downsampled2x[f * 2]     = 0.5f * (rendered[(f * 2) * 2]     + rendered[(f * 2 + 1) * 2]);
-                downsampled2x[f * 2 + 1] = 0.5f * (rendered[(f * 2) * 2 + 1] + rendered[(f * 2 + 1) * 2 + 1]);
+                int32_t center = f * 2;
+                float accL = 0.0f, accR = 0.0f;
+                for (int32_t t = 0; t < kTaps; ++t) {
+                    int32_t src = center + t - kHalf;
+                    if (src < 0) src = 0;
+                    else if (src >= outputFrames) src = outputFrames - 1;
+                    accL += rendered[static_cast<size_t>(src) * 2] * fir[t];
+                    accR += rendered[static_cast<size_t>(src) * 2 + 1] * fir[t];
+                }
+                downsampled2x[static_cast<size_t>(f) * 2]     = clampFloat(accL, -1.0f, 1.0f);
+                downsampled2x[static_cast<size_t>(f) * 2 + 1] = clampFloat(accR, -1.0f, 1.0f);
             }
             mp3Input = downsampled2x.data();
             mp3Frames = decFrames;
@@ -1852,6 +2098,12 @@ bool AudioEngine::renderOfflineToFileEx(
         if (delayPoolUsed_[i]) delayPool_[i].init();
     }
     decimLp1L_ = decimLp1R_ = decimLp2L_ = decimLp2R_ = 0.0f;
+    std::memset(decimFirL_, 0, sizeof(decimFirL_));
+    std::memset(decimFirR_, 0, sizeof(decimFirR_));
+    decimFirIdx_ = 0;
+    std::memset(suppressRecTick_, -1, sizeof(suppressRecTick_));
+    std::memset(suppressRecUntilFrame_, 0, sizeof(suppressRecUntilFrame_));
+    std::memset(suppressMelodicUntilFrame_, 0, sizeof(suppressMelodicUntilFrame_));
 
     metronomeEnabled_.store(false, std::memory_order_relaxed);
     if (mode == 0 && reps > 1) {
@@ -2301,15 +2553,50 @@ bool AudioEngine::renderPatternToFile(
     return writeInterleavedPcmToFile(filePath, full, passFrames * reps, outSr, format, ditherEnabled, normalize);
 }
 
+static void fillFlatMipmapBucket(
+    const float* left,
+    const float* right,
+    int32_t frames,
+    float* out,
+    int32_t bucketCount) noexcept {
+    if (!out || bucketCount <= 0 || frames <= 0) return;
+    for (int32_t b = 0; b < bucketCount; ++b) {
+        int32_t start = static_cast<int32_t>((static_cast<int64_t>(b) * frames) / bucketCount);
+        int32_t end = static_cast<int32_t>((static_cast<int64_t>(b + 1) * frames) / bucketCount);
+        if (end <= start) end = std::min(frames, start + 1);
+        float peak = 0.0f;
+        for (int32_t f = start; f < end; ++f) {
+            float l = std::abs(left[f]);
+            float r = std::abs(right[f]);
+            float m = (l > r) ? l : r;
+            if (m > peak) peak = m;
+        }
+        out[b] = clampFloat(peak, 0.0f, 1.0f);
+    }
+}
+
 bool AudioEngine::consolidatePatternToPad(
     int32_t slotIdx,
     uint8_t targetPadIdx,
     bool includeInsertsAndSends,
     bool includeMasterFx,
-    int32_t targetSampleRate) noexcept {
+    int32_t targetSampleRate,
+    float tailMs,
+    float maxTailFlushMs,
+    bool preserveLoopMode,
+    float* outMipmapPeaks1344,
+    int32_t* outFrames) noexcept {
     if (targetPadIdx >= NUM_PADS) return false;
     std::vector<float> interleaved;
     int32_t outSr = (targetSampleRate > 0) ? targetSampleRate : 48000;
+
+    // Render range + FX tail capture (clamped up to maxTailFlushMs, default 2000ms)
+    const float safeBaseTailMs = clampFloat(tailMs, 0.0f, 6000.0f);
+    const float safeMaxFlushMs = clampFloat(maxTailFlushMs, safeBaseTailMs, 6000.0f);
+    const float effectiveTailSec = includeInsertsAndSends
+        ? (safeMaxFlushMs / 1000.0f)
+        : (std::max(20.0f, safeBaseTailMs) / 1000.0f);
+
     if (!renderPatternOfflinePcm(
             slotIdx,
             includeInsertsAndSends,
@@ -2317,7 +2604,7 @@ bool AudioEngine::consolidatePatternToPad(
             outSr,
             RESAMPLE_SINC512,
             1,
-            includeInsertsAndSends ? 1.0f : 0.02f,
+            effectiveTailSec,
             true,
             interleaved,
             outSr)) {
@@ -2326,6 +2613,8 @@ bool AudioEngine::consolidatePatternToPad(
     int32_t frames = static_cast<int32_t>(interleaved.size() / 2);
     if (frames <= 0) return false;
 
+    // Preserve minimum requested tailMs if FX ended quieter earlier, or keep flushed tail cleanly
+    const int32_t fadeLen = std::min<int32_t>(64, frames / 4);
     auto* consolidated = new SampleData();
     consolidated->frames = frames;
     consolidated->sampleRate = outSr;
@@ -2333,8 +2622,25 @@ bool AudioEngine::consolidatePatternToPad(
     consolidated->left = new float[frames];
     consolidated->right = new float[frames];
     for (int32_t i = 0; i < frames; ++i) {
-        consolidated->left[i] = interleaved[static_cast<size_t>(i) * 2];
-        consolidated->right[i] = interleaved[static_cast<size_t>(i) * 2 + 1];
+        float l = interleaved[static_cast<size_t>(i) * 2];
+        float r = interleaved[static_cast<size_t>(i) * 2 + 1];
+        if (fadeLen > 1 && i >= frames - fadeLen) {
+            float t = static_cast<float>(frames - 1 - i) / static_cast<float>(fadeLen - 1);
+            l *= t;
+            r *= t;
+        }
+        consolidated->left[i] = l;
+        consolidated->right[i] = r;
+    }
+
+    // Build synchronous [64, 256, 1024] mipmap peaks directly from committed PCM (64 + 256 + 1024 = 1344)
+    if (outMipmapPeaks1344) {
+        fillFlatMipmapBucket(consolidated->left, consolidated->right, frames, outMipmapPeaks1344, 64);
+        fillFlatMipmapBucket(consolidated->left, consolidated->right, frames, outMipmapPeaks1344 + 64, 256);
+        fillFlatMipmapBucket(consolidated->left, consolidated->right, frames, outMipmapPeaks1344 + 320, 1024);
+    }
+    if (outFrames) {
+        *outFrames = frames;
     }
 
     volatile float touch = 0.0f;
@@ -2343,6 +2649,7 @@ bool AudioEngine::consolidatePatternToPad(
     }
     (void)touch;
 
+    const bool wasLooping = preserveLoopMode && (padConfigs_[targetPadIdx].mode == PlayMode::Loop);
     drainFreeQueue();
     if (!swapSample(targetPadIdx, consolidated)) {
         delete[] consolidated->left;
@@ -2350,7 +2657,12 @@ bool AudioEngine::consolidatePatternToPad(
         delete consolidated;
         return false;
     }
-    setPadParam(targetPadIdx, PAD_PARAM_MODE, static_cast<float>(PlayMode::OneShot));
+    // Hot-swap loop buffer without disabling Loop if target pad had loopEnabled
+    setPadParam(
+        targetPadIdx,
+        PAD_PARAM_MODE,
+        static_cast<float>(wasLooping ? PlayMode::Loop : PlayMode::OneShot)
+    );
     setPadParam(targetPadIdx, PAD_PARAM_PITCH, 0.0f);
     setPadParam(targetPadIdx, PAD_PARAM_GAIN, 0.95f);
     setPadParam(targetPadIdx, PAD_PARAM_PAN, 0.0f);
@@ -2649,12 +2961,12 @@ bool AudioEngine::readLiveEqTelemetry(float* out134) const noexcept {
             postMag *= normScale;
         }
 
-        // Convert to perceptual dB display scale (-60dB .. 0dB) with gentle tilt (+3dB/oct like Pro-Q)
+        // Convert to perceptual dB display scale (-72dB .. 0dB) with gentle tilt (+3dB/oct like Pro-Q)
         const float tiltDb = (t0 - 0.35f) * 9.0f;
         const float preDb = 20.0f * std::log10(std::max(1e-5f, preMag)) + tiltDb;
         const float postDb = 20.0f * std::log10(std::max(1e-5f, postMag)) + tiltDb;
-        out134[k] = clampFloat((preDb + 60.0f) / 60.0f, 0.0f, 1.0f);
-        out134[64 + k] = clampFloat((postDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+        out134[k] = clampFloat((preDb + 72.0f) / 72.0f, 0.0f, 1.0f);
+        out134[64 + k] = clampFloat((postDb + 72.0f) / 72.0f, 0.0f, 1.0f);
     }
 
     // Live per-band Dynamic EQ delta (dB) and Mask EQ suppression (dB)
@@ -2752,8 +3064,8 @@ bool AudioEngine::readMixerEqTelemetry(float* out138) const noexcept {
         const float tiltDb = (t0 - 0.35f) * 10.5f; // +3dB/oct Pro-Q tilt
         const float preDb = 20.0f * std::log10(std::max(1e-5f, preMag)) + tiltDb;
         const float postDb = 20.0f * std::log10(std::max(1e-5f, postMag)) + tiltDb;
-        out138[k] = clampFloat((preDb + 60.0f) / 60.0f, 0.0f, 1.0f);
-        out138[64 + k] = clampFloat((postDb + 60.0f) / 60.0f, 0.0f, 1.0f);
+        out138[k] = clampFloat((preDb + 72.0f) / 72.0f, 0.0f, 1.0f);
+        out138[64 + k] = clampFloat((postDb + 72.0f) / 72.0f, 0.0f, 1.0f);
     }
 
     const MixerPluginSlotDsp& slot = mixerChannels_[monC].slots[monS];
@@ -2869,6 +3181,78 @@ bool AudioEngine::getWaveformPeaks(uint8_t padIndex, int32_t numPoints, float* o
 
         outMinMax[p * 2]     = std::max(-1.0f, std::min(0.0f, minVal));
         outMinMax[p * 2 + 1] = std::max(0.0f, std::min(1.0f, maxVal));
+    }
+    return true;
+}
+
+bool AudioEngine::getWaveformDetail(uint8_t padIndex, int32_t numPoints, float* outMinMaxRms) const noexcept {
+    if (padIndex >= NUM_PADS || !padSamples_[padIndex] || !padSamples_[padIndex]->left || numPoints <= 0 || !outMinMaxRms) {
+        return false;
+    }
+    const SampleData* sample = padSamples_[padIndex];
+    const int32_t totalFrames = sample->frames;
+    if (totalFrames <= 0) return false;
+
+    const float* L = sample->left;
+    const float* R = sample->right ? sample->right : sample->left;
+    const double framesPerPoint = static_cast<double>(totalFrames) / static_cast<double>(numPoints);
+
+    for (int32_t p = 0; p < numPoints; ++p) {
+        int32_t startIdx = static_cast<int32_t>(p * framesPerPoint);
+        int32_t endIdx = static_cast<int32_t>((p + 1) * framesPerPoint);
+        if (endIdx > totalFrames) endIdx = totalFrames;
+        if (endIdx <= startIdx) endIdx = startIdx + 1;
+
+        float minVal = 0.0f;
+        float maxVal = 0.0f;
+        float sumSq = 0.0f;
+        const int32_t count = endIdx - startIdx;
+        // Stride lightly only for ultra-long >60s samples so waveform fetch stays <2ms
+        const int32_t step = (count > 1024) ? (count / 512) : 1;
+        int32_t sampled = 0;
+
+        for (int32_t i = startIdx; i < endIdx; i += step) {
+            const float v = 0.5f * (L[i] + R[i]);
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+            sumSq += v * v;
+            sampled++;
+        }
+        const float rms = (sampled > 0) ? std::sqrt(sumSq / static_cast<float>(sampled)) : 0.0f;
+        outMinMaxRms[p * 3]     = clampFloat(minVal, -1.0f, 0.0f);
+        outMinMaxRms[p * 3 + 1] = clampFloat(maxVal, 0.0f, 1.0f);
+        outMinMaxRms[p * 3 + 2] = clampFloat(rms, 0.0f, 1.0f);
+    }
+    return true;
+}
+
+bool AudioEngine::getWaveformSamplesRange(uint8_t padIndex, int32_t startFrame, int32_t frameCount, int32_t outCount, float* outSamples) const noexcept {
+    if (padIndex >= NUM_PADS || !padSamples_[padIndex] || !padSamples_[padIndex]->left || !outSamples || frameCount <= 0 || outCount <= 0) {
+        return false;
+    }
+    const SampleData* sample = padSamples_[padIndex];
+    const int32_t totalFrames = sample->frames;
+    if (totalFrames <= 0) return false;
+    const int32_t clampedStart = std::max(0, std::min(startFrame, totalFrames - 1));
+    const int32_t clampedCount = std::max(1, std::min(frameCount, totalFrames - clampedStart));
+    const float* L = sample->left;
+    const float* R = sample->right ? sample->right : sample->left;
+
+    if (outCount == 1) {
+        outSamples[0] = clampFloat(0.5f * (L[clampedStart] + R[clampedStart]), -1.0f, 1.0f);
+        return true;
+    }
+
+    const double span = static_cast<double>(clampedCount - 1);
+    const double denom = static_cast<double>(outCount - 1);
+    for (int32_t i = 0; i < outCount; ++i) {
+        const double pos = static_cast<double>(clampedStart) + (static_cast<double>(i) * span) / denom;
+        const int32_t idx0 = std::min(totalFrames - 1, static_cast<int32_t>(pos));
+        const int32_t idx1 = std::min(totalFrames - 1, idx0 + 1);
+        const float frac = static_cast<float>(pos - static_cast<double>(idx0));
+        const float s0 = 0.5f * (L[idx0] + R[idx0]);
+        const float s1 = 0.5f * (L[idx1] + R[idx1]);
+        outSamples[i] = clampFloat(s0 + (s1 - s0) * frac, -1.0f, 1.0f);
     }
     return true;
 }
@@ -3258,10 +3642,15 @@ void AudioEngine::clearScheduledTriggers() noexcept {
     for (size_t i = 0; i < MAX_SCHEDULED_TRIGGERS; ++i) {
         scheduledTriggers_[i].used = false;
     }
+    scheduledTriggers_.reset();
 }
 
 void AudioEngine::triggerPadImmediate(uint8_t pad, float velocity, int32_t gateHoldFrames, float pitchOffset) noexcept {
     const PadConfig& config = padConfigs_[pad];
+    if (synfonexBank_.isPadEnabled(pad)) {
+        synfonexBank_.triggerVoice(pad, config.chokeGroup, velocity, config.pitchSemitones + pitchOffset, ++voiceAgeCounter_);
+        return;
+    }
     const SampleData* sample = padSamples_[pad];
     if (!sample || sample->frames <= 0) return;
 
@@ -3314,16 +3703,16 @@ void AudioEngine::scheduleTickBoundary(int32_t tickIndex, double baseStep16Frame
             triggerPadImmediate(pad, vel, gateHold, pitchOffset);
             return;
         }
-        for (size_t slot = 0; slot < MAX_SCHEDULED_TRIGGERS; ++slot) {
-            if (!scheduledTriggers_[slot].used) {
-                scheduledTriggers_[slot].used = true;
-                scheduledTriggers_[slot].pad = pad;
-                scheduledTriggers_[slot].velocity = vel;
-                scheduledTriggers_[slot].delayFrames = delayFrames;
-                scheduledTriggers_[slot].gateHoldFrames = gateHold;
-                scheduledTriggers_[slot].pitchOffset = pitchOffset;
-                return;
-            }
+        const size_t slot = scheduledTriggers_.acquireIndex();
+        if (slot < MAX_SCHEDULED_TRIGGERS) {
+            auto& trig = scheduledTriggers_[slot];
+            trig.used = true;
+            trig.pad = pad;
+            trig.velocity = vel;
+            trig.delayFrames = delayFrames;
+            trig.gateHoldFrames = gateHold;
+            trig.pitchOffset = pitchOffset;
+            return;
         }
         // Fallback if queue full: fire immediately rather than drop note
         triggerPadImmediate(pad, vel, gateHold, pitchOffset);
@@ -3334,45 +3723,60 @@ void AudioEngine::scheduleTickBoundary(int32_t tickIndex, double baseStep16Frame
     for (uint8_t p = 0; p < NUM_PADS; ++p) {
         // 1. Notes on current tick with shift >= 0 (on-time or delayed FL-style)
         if (pattern_[p][tickIndex].active.load(std::memory_order_relaxed)) {
-            float sh = clampFloat(pattern_[p][tickIndex].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
-            if (sh >= 0.0f) {
-                float vel = pattern_[p][tickIndex].velocity.load(std::memory_order_relaxed);
-                uint16_t durTicks = std::max<uint16_t>(1, pattern_[p][tickIndex].durationTicks.load(std::memory_order_relaxed));
-                float pitchOff = pattern_[p][tickIndex].pitchOffset.load(std::memory_order_relaxed);
-                int32_t delay = static_cast<int32_t>(std::llround(static_cast<double>(sh) * curStep16Len));
-                int32_t gateHold = (padConfigs_[p].mode == PlayMode::Gate || padConfigs_[p].mode == PlayMode::Loop)
-                    ? std::max(64, static_cast<int32_t>(std::llround(static_cast<double>(durTicks) * (baseStep16Frames * 0.5))))
-                    : 0;
-                enqueueTrigger(p, vel, delay, gateHold, pitchOff);
+            if (suppressRecTick_[p] == tickIndex && totalRenderedFrames_ < suppressRecUntilFrame_[p]) {
+                // Skip one-shot replay of a note just recorded live while pressing this pad (Koala behavior!)
+                suppressRecTick_[p] = -1;
+                suppressRecUntilFrame_[p] = 0;
+            } else {
+                float sh = clampFloat(pattern_[p][tickIndex].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
+                if (sh >= 0.0f) {
+                    float vel = pattern_[p][tickIndex].velocity.load(std::memory_order_relaxed);
+                    uint16_t durTicks = std::max<uint16_t>(1, pattern_[p][tickIndex].durationTicks.load(std::memory_order_relaxed));
+                    float pitchOff = pattern_[p][tickIndex].pitchOffset.load(std::memory_order_relaxed);
+                    int32_t delay = static_cast<int32_t>(std::llround(static_cast<double>(sh) * curStep16Len));
+                    int32_t gateHold = (padConfigs_[p].mode == PlayMode::Gate || padConfigs_[p].mode == PlayMode::Loop)
+                        ? std::max(64, static_cast<int32_t>(std::llround(static_cast<double>(durTicks) * (baseStep16Frames * 0.5))))
+                        : 0;
+                    enqueueTrigger(p, vel, delay, gateHold, pitchOff);
+                }
             }
         }
 
         // 2. Lookahead next tick for notes with shift < 0 (rushed / advanced FL-style)
         if (pattern_[p][nextTick].active.load(std::memory_order_relaxed)) {
-            float shNext = clampFloat(pattern_[p][nextTick].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
-            if (shNext < 0.0f) {
-                int32_t nextStep16 = nextTick / 2;
-                double nextStep16Len = (nextStep16 % 2 == 0) ? (baseStep16Frames * (1.0 + curSwing))
-                                                             : (baseStep16Frames * (1.0 - curSwing));
-                float vel = pattern_[p][nextTick].velocity.load(std::memory_order_relaxed);
-                uint16_t durTicks = std::max<uint16_t>(1, pattern_[p][nextTick].durationTicks.load(std::memory_order_relaxed));
-                float pitchOff = pattern_[p][nextTick].pitchOffset.load(std::memory_order_relaxed);
-                int32_t delay = std::max(0, static_cast<int32_t>(std::llround(tickLen + static_cast<double>(shNext) * nextStep16Len)));
-                int32_t gateHold = (padConfigs_[p].mode == PlayMode::Gate || padConfigs_[p].mode == PlayMode::Loop)
-                    ? std::max(64, static_cast<int32_t>(std::llround(static_cast<double>(durTicks) * (baseStep16Frames * 0.5))))
-                    : 0;
-                enqueueTrigger(p, vel, delay, gateHold, pitchOff);
+            if (suppressRecTick_[p] == nextTick && totalRenderedFrames_ < suppressRecUntilFrame_[p]) {
+                suppressRecTick_[p] = -1;
+                suppressRecUntilFrame_[p] = 0;
+            } else {
+                float shNext = clampFloat(pattern_[p][nextTick].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
+                if (shNext < 0.0f) {
+                    int32_t nextStep16 = nextTick / 2;
+                    double nextStep16Len = (nextStep16 % 2 == 0) ? (baseStep16Frames * (1.0 + curSwing))
+                                                                 : (baseStep16Frames * (1.0 - curSwing));
+                    float vel = pattern_[p][nextTick].velocity.load(std::memory_order_relaxed);
+                    uint16_t durTicks = std::max<uint16_t>(1, pattern_[p][nextTick].durationTicks.load(std::memory_order_relaxed));
+                    float pitchOff = pattern_[p][nextTick].pitchOffset.load(std::memory_order_relaxed);
+                    int32_t delay = std::max(0, static_cast<int32_t>(std::llround(tickLen + static_cast<double>(shNext) * nextStep16Len)));
+                    int32_t gateHold = (padConfigs_[p].mode == PlayMode::Gate || padConfigs_[p].mode == PlayMode::Loop)
+                        ? std::max(64, static_cast<int32_t>(std::llround(static_cast<double>(durTicks) * (baseStep16Frames * 0.5))))
+                        : 0;
+                    enqueueTrigger(p, vel, delay, gateHold, pitchOff);
+                }
             }
         }
     }
 
-    // 3. Polyphonic / melodic piano-roll note pool
+    // 3. Polyphonic / melodic piano-roll note pool (with one-shot live-record suppression!)
     for (size_t m = 0; m < MAX_MELODIC_NOTES; ++m) {
         if (melodicNotes_[m].active.load(std::memory_order_relaxed) == 0) continue;
         uint8_t p = melodicNotes_[m].pad.load(std::memory_order_relaxed) % NUM_PADS;
         uint16_t t = melodicNotes_[m].tick.load(std::memory_order_relaxed);
         float sh = clampFloat(melodicNotes_[m].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
         if (t == static_cast<uint16_t>(tickIndex) && sh >= 0.0f) {
+            if (totalRenderedFrames_ < suppressMelodicUntilFrame_[m]) {
+                suppressMelodicUntilFrame_[m] = 0;
+                continue;
+            }
             float vel = melodicNotes_[m].velocity.load(std::memory_order_relaxed);
             uint16_t durTicks = std::max<uint16_t>(1, melodicNotes_[m].durationTicks.load(std::memory_order_relaxed));
             float pitchOff = melodicNotes_[m].pitchOffset.load(std::memory_order_relaxed);
@@ -3382,6 +3786,10 @@ void AudioEngine::scheduleTickBoundary(int32_t tickIndex, double baseStep16Frame
                 : 0;
             enqueueTrigger(p, vel, delay, gateHold, pitchOff);
         } else if (t == static_cast<uint16_t>(nextTick) && sh < 0.0f) {
+            if (totalRenderedFrames_ < suppressMelodicUntilFrame_[m]) {
+                suppressMelodicUntilFrame_[m] = 0;
+                continue;
+            }
             int32_t nextStep16 = nextTick / 2;
             double nextStep16Len = (nextStep16 % 2 == 0) ? (baseStep16Frames * (1.0 + curSwing))
                                                          : (baseStep16Frames * (1.0 - curSwing));
@@ -3732,7 +4140,8 @@ int32_t AudioEngine::getXRunCount() noexcept {
 
 void AudioEngine::onErrorBeforeClose(oboe::AudioStream *audioStream, oboe::Result error) {
     (void)error;
-    if (stream_.get() == audioStream) {
+    std::unique_lock<std::mutex> lock(streamMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || stream_.get() == audioStream) {
         isRunning_.store(false, std::memory_order_release);
     }
 }
@@ -3757,17 +4166,11 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     void *audioData,
     int32_t numFrames) noexcept {
 
-    // Enable hardware FTZ/DAZ (Flush-To-Zero / Denormals-Are-Zero) to eliminate subnormal CPU spikes
-#if defined(__aarch64__)
-    {
-        uint64_t fpcr;
-        asm volatile("mrs %0, fpcr" : "=r"(fpcr));
-        fpcr |= (1ULL << 24); // FZ bit
-        asm volatile("msr fpcr, %0" : : "r"(fpcr));
+    // Pin real-time Oboe audio callback thread to performance ("big") cores once at thread start.
+    if (!audioThreadPinned_.exchange(true, std::memory_order_acq_rel)) {
+        const bool ok = zampler::pinCurrentThreadToPerformanceCores(cpuTopology_);
+        audioThreadAffinityApplied_.store(ok, std::memory_order_relaxed);
     }
-#elif defined(__x86_64__) || defined(_M_X64)
-    _mm_setcsr(_mm_getcsr() | 0x8040); // FTZ | DAZ
-#endif
 
     // Enable hardware FTZ/DAZ (Flush-To-Zero / Denormals-Are-Zero) to eliminate subnormal CPU spikes
 #if defined(__aarch64__)
@@ -3780,11 +4183,16 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 #elif defined(__x86_64__) || defined(_M_X64)
     _mm_setcsr(_mm_getcsr() | 0x8040); // FTZ | DAZ
 #endif
+
+    if (!audioData || numFrames <= 0) {
+        (void)audioStream;
+        return oboe::DataCallbackResult::Continue;
+    }
 
     const auto startTime = std::chrono::steady_clock::now();
     float* outBuffer = static_cast<float*>(audioData);
 
-    if (isOfflineRendering_.load(std::memory_order_acquire)) {
+    if (shuttingDown_.load(std::memory_order_acquire) || isOfflineRendering_.load(std::memory_order_acquire)) {
         std::memset(outBuffer, 0, static_cast<size_t>(numFrames) * 2 * sizeof(float));
         (void)audioStream;
         return oboe::DataCallbackResult::Continue;
@@ -3798,47 +4206,57 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             case CommandType::NOTE_ON: {
                 uint8_t pad = cmd.padIndex % NUM_PADS;
                 const PadConfig& config = padConfigs_[pad];
-                const SampleData* sample = padSamples_[pad];
-
-                if (!sample || sample->frames <= 0) break;
-
-                // 1.1 Choke Group Fast Release
-                if (config.chokeGroup >= 0) {
-                    for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
-                        if (voices_[v].active && voices_[v].chokeGroup == config.chokeGroup) {
-                            voices_[v].fastRelease();
+                const bool isSynfonexPad = synfonexBank_.isPadEnabled(pad);
+                bool triggeredSound = false;
+                if (isSynfonexPad) {
+                    synfonexBank_.triggerVoice(pad, config.chokeGroup, cmd.velocity, config.pitchSemitones + cmd.value, ++voiceAgeCounter_);
+                    triggeredSound = true;
+                } else {
+                    const SampleData* sample = padSamples_[pad];
+                    if (sample && sample->frames > 0) {
+                        // 1.1 Choke Group Fast Release
+                        if (config.chokeGroup >= 0) {
+                            for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                                if (voices_[v].active && voices_[v].chokeGroup == config.chokeGroup) {
+                                    voices_[v].fastRelease();
+                                }
+                            }
                         }
+
+                        // 1.2 Find free voice or steal oldest active
+                        int32_t bestVoice = -1;
+                        uint64_t oldestAge = UINT64_MAX;
+
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (!voices_[v].active) {
+                                bestVoice = static_cast<int32_t>(v);
+                                break;
+                            }
+                            if (voices_[v].age < oldestAge) {
+                                oldestAge = voices_[v].age;
+                                bestVoice = static_cast<int32_t>(v);
+                            }
+                        }
+
+                        if (bestVoice >= 0) {
+                            voices_[bestVoice].trigger(
+                                pad,
+                                config,
+                                sample,
+                                cmd.velocity,
+                                static_cast<float>(sampleRate_),
+                                ++voiceAgeCounter_,
+                                cmd.value
+                            );
+                        }
+                        triggeredSound = true;
                     }
                 }
 
-                // 1.2 Find free voice or steal oldest active
-                int32_t bestVoice = -1;
-                uint64_t oldestAge = UINT64_MAX;
+                if (!triggeredSound) break;
 
-                for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
-                    if (!voices_[v].active) {
-                        bestVoice = static_cast<int32_t>(v);
-                        break;
-                    }
-                    if (voices_[v].age < oldestAge) {
-                        oldestAge = voices_[v].age;
-                        bestVoice = static_cast<int32_t>(v);
-                    }
-                }
-
-                if (bestVoice >= 0) {
-                    voices_[bestVoice].trigger(
-                        pad,
-                        config,
-                        sample,
-                        cmd.velocity,
-                        static_cast<float>(sampleRate_),
-                        ++voiceAgeCounter_,
-                        cmd.value
-                    );
-                }
-
-                // Live recording quantization into 32nd-tick grid if recording & playing
+                // Live recording into pattern grid with FREE (0), 1/16 (1), or 1/32 (2) quantize modes
+                // AND polyphonic melodic pool for Piano Pad / Synfonex notes + one-shot suppression!
                 if (isRecording_.load(std::memory_order_relaxed) && isPlaying_.load(std::memory_order_relaxed)) {
                     float curBpm = std::max(40.0f, std::min(300.0f, bpm_.load(std::memory_order_relaxed)));
                     float curSwing = std::max(0.0f, std::min(0.75f, swing_.load(std::memory_order_relaxed)));
@@ -3847,19 +4265,69 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                     if (patLen <= 0 || patLen > static_cast<int32_t>(MAX_STEPS)) patLen = 16;
                     int32_t totalTicks = patLen * 2;
                     int32_t step16 = currentTick_ / 2;
-                    double tickLen = ((step16 % 2 == 0) ? (baseStep16Frames * (1.0 + curSwing))
-                                                        : (baseStep16Frames * (1.0 - curSwing))) * 0.5;
-                    int32_t targetTick = currentTick_;
-                    if (tickLen > 0.0 && (stepFrameCounter_ / tickLen) >= 0.5) {
-                        targetTick = (currentTick_ + 1) % totalTicks;
+                    double curStep16Len = (step16 % 2 == 0) ? (baseStep16Frames * (1.0 + curSwing))
+                                                            : (baseStep16Frames * (1.0 - curSwing));
+                    double tickLen = curStep16Len * 0.5;
+                    const int32_t qMode = recQuantizeMode_.load(std::memory_order_relaxed);
+                    const double frac = (tickLen > 0.0) ? clampFloat(static_cast<float>(stepFrameCounter_ / tickLen), 0.0f, 1.0f) : 0.0;
+
+                    int32_t recTick = currentTick_;
+                    float recShift = 0.0f;
+                    if (qMode == 0) {
+                        // FREE mode: exact continuous micro-shift placement with zero snapping
+                        recTick = currentTick_;
+                        recShift = clampFloat(static_cast<float>(frac * 0.5), 0.0f, 0.49f);
+                    } else if (qMode == 2) {
+                        // 1/32 mode: nearest 32nd-note tick
+                        recTick = (frac >= 0.5) ? ((currentTick_ + 1) % totalTicks) : currentTick_;
+                        recShift = 0.0f;
+                    } else {
+                        // 1/16 mode (default): nearest 16th-note step
+                        int32_t targetTick = (frac >= 0.5) ? ((currentTick_ + 1) % totalTicks) : currentTick_;
+                        recTick = ((targetTick + 1) / 2) * 2;
+                        if (recTick >= totalTicks) recTick = 0;
+                        recShift = 0.0f;
                     }
-                    // Snap live pad hits cleanly to 16th-note boundaries unless odd 32nd is close
-                    int32_t snappedTick = (targetTick + 1) / 2 * 2;
-                    if (snappedTick >= totalTicks) snappedTick = 0;
-                    pattern_[pad][snappedTick].active.store(1, std::memory_order_relaxed);
-                    pattern_[pad][snappedTick].velocity.store(cmd.velocity, std::memory_order_relaxed);
-                    pattern_[pad][snappedTick].shift.store(0.0f, std::memory_order_relaxed);
-                    pattern_[pad][snappedTick].durationTicks.store(2, std::memory_order_relaxed);
+
+                    const bool isPitchedOrSynth = isSynfonexPad || (std::fabs(cmd.value) > 0.001f);
+                    const uint64_t suppressUntil = totalRenderedFrames_ + static_cast<uint64_t>(std::max(1024, sampleRate_ / 4));
+                    if (isPitchedOrSynth) {
+                        // Store polyphonically inside melodicNotes_[] so Piano Pad chords & rapid runs never overwrite each other
+                        int32_t targetSlot = -1;
+                        int32_t freeSlot = -1;
+                        for (size_t m = 0; m < MAX_MELODIC_NOTES; ++m) {
+                            if (melodicNotes_[m].active.load(std::memory_order_relaxed) == 0) {
+                                if (freeSlot < 0) freeSlot = static_cast<int32_t>(m);
+                                continue;
+                            }
+                            if (melodicNotes_[m].pad.load(std::memory_order_relaxed) == pad &&
+                                melodicNotes_[m].tick.load(std::memory_order_relaxed) == static_cast<uint16_t>(recTick) &&
+                                std::fabs(melodicNotes_[m].pitchOffset.load(std::memory_order_relaxed) - cmd.value) < 0.05f) {
+                                targetSlot = static_cast<int32_t>(m);
+                                break;
+                            }
+                        }
+                        if (targetSlot < 0) targetSlot = freeSlot;
+                        if (targetSlot >= 0) {
+                            melodicNotes_[targetSlot].pad.store(pad, std::memory_order_relaxed);
+                            melodicNotes_[targetSlot].tick.store(static_cast<uint16_t>(recTick), std::memory_order_relaxed);
+                            melodicNotes_[targetSlot].velocity.store(cmd.velocity, std::memory_order_relaxed);
+                            melodicNotes_[targetSlot].shift.store(recShift, std::memory_order_relaxed);
+                            melodicNotes_[targetSlot].durationTicks.store(2, std::memory_order_relaxed);
+                            melodicNotes_[targetSlot].pitchOffset.store(cmd.value, std::memory_order_relaxed);
+                            suppressMelodicUntilFrame_[targetSlot] = suppressUntil;
+                            melodicNotes_[targetSlot].active.store(1, std::memory_order_relaxed);
+                        }
+                    } else {
+                        pattern_[pad][recTick].active.store(1, std::memory_order_relaxed);
+                        pattern_[pad][recTick].velocity.store(cmd.velocity, std::memory_order_relaxed);
+                        pattern_[pad][recTick].shift.store(recShift, std::memory_order_relaxed);
+                        pattern_[pad][recTick].durationTicks.store(2, std::memory_order_relaxed);
+                        pattern_[pad][recTick].pitchOffset.store(0.0f, std::memory_order_relaxed);
+                        // Suppress sequencer re-trigger of this newly stamped note for ~260ms so it plays ONCE
+                        suppressRecTick_[pad] = recTick;
+                        suppressRecUntilFrame_[pad] = suppressUntil;
+                    }
                     patternVersion_.fetch_add(1, std::memory_order_relaxed);
                 }
                 break;
@@ -3867,6 +4335,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
             case CommandType::NOTE_OFF: {
                 uint8_t pad = cmd.padIndex % NUM_PADS;
+                if (synfonexBank_.isPadEnabled(pad)) {
+                    synfonexBank_.releasePad(pad);
+                }
                 for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
                     if (voices_[v].active && voices_[v].padIndex == pad) {
                         voices_[v].noteOff();
@@ -3909,19 +4380,51 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                         padConfigs_[pad].mode = static_cast<PlayMode>(static_cast<uint8_t>(cmd.value));
                         break;
                     case PAD_PARAM_PITCH:
-                        padConfigs_[pad].pitchSemitones = cmd.value;
+                        padConfigs_[pad].pitchSemitones = clampFloat(cmd.value, -36.0f, 36.0f);
+                        padLivePitch_[pad].store(padConfigs_[pad].pitchSemitones, std::memory_order_relaxed);
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (voices_[v].active && voices_[v].padIndex == pad) {
+                                voices_[v].updateLiveModulation(padConfigs_[pad]);
+                            }
+                        }
                         break;
                     case PAD_PARAM_GAIN:
-                        padConfigs_[pad].gain = std::max(0.0f, std::min(2.0f, cmd.value));
+                        padConfigs_[pad].gain = clampFloat(cmd.value, 0.0f, 2.0f);
+                        padLiveGain_[pad].store(padConfigs_[pad].gain, std::memory_order_relaxed);
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (voices_[v].active && voices_[v].padIndex == pad) {
+                                voices_[v].updateLiveModulation(padConfigs_[pad]);
+                            }
+                        }
                         break;
                     case PAD_PARAM_PAN:
-                        padConfigs_[pad].pan = std::max(-1.0f, std::min(1.0f, cmd.value));
+                        padConfigs_[pad].pan = clampFloat(cmd.value, -1.0f, 1.0f);
+                        padLivePan_[pad].store(padConfigs_[pad].pan, std::memory_order_relaxed);
+                        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                            if (voices_[v].active && voices_[v].padIndex == pad) {
+                                voices_[v].updateLiveModulation(padConfigs_[pad]);
+                            }
+                        }
                         break;
                     case PAD_PARAM_ATTACK:
                         padConfigs_[pad].attackMs = std::max(2.0f, cmd.value);
                         break;
+                    case PAD_PARAM_DECAY:
+                        padConfigs_[pad].decayMs = clampFloat(cmd.value, 5.0f, 4000.0f);
+                        break;
+                    case PAD_PARAM_SUSTAIN:
+                        padConfigs_[pad].sustain = clampFloat(cmd.value, 0.0f, 1.0f);
+                        break;
                     case PAD_PARAM_RELEASE:
                         padConfigs_[pad].releaseMs = std::max(2.0f, cmd.value);
+                        break;
+                    case PAD_PARAM_FILTER_CUTOFF:
+                        padConfigs_[pad].filterCutoffHz = clampFloat(cmd.value, 40.0f, 20000.0f);
+                        padLiveFilterCutoff_[pad].store(padConfigs_[pad].filterCutoffHz, std::memory_order_relaxed);
+                        break;
+                    case PAD_PARAM_FILTER_RES:
+                        padConfigs_[pad].filterRes = clampFloat(cmd.value, 0.0f, 0.92f);
+                        padLiveFilterRes_[pad].store(padConfigs_[pad].filterRes, std::memory_order_relaxed);
                         break;
                     case PAD_PARAM_CHOKE:
                         padConfigs_[pad].chokeGroup = static_cast<int8_t>(cmd.value);
@@ -3985,8 +4488,37 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             }
 
             case CommandType::STOP_ALL: {
+                // Koala-style instant STOP ALL: silence all voices, Synfonex, triggers, preview, and FX tails
+                // without muting any mixer channels so the next tap/play works immediately.
+                isPlaying_.store(false, std::memory_order_release);
+                isRecording_.store(false, std::memory_order_release);
+                wasPlaying_ = false;
+                clearScheduledTriggers();
                 for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
-                    voices_[v].fastRelease();
+                    voices_[v].init();
+                    activeGateFrames_[v] = 0;
+                }
+                synfonexBank_.stopAll();
+                previewVoice_.init();
+                previewPlaying_.store(false, std::memory_order_relaxed);
+                currentTick_ = 0;
+                stepFrameCounter_ = 0.0;
+                timelineBeatPos_ = 0.0;
+                currentPlayheadStep_.store(0, std::memory_order_relaxed);
+                currentPlayheadFloat_.store(0.0f, std::memory_order_relaxed);
+                timelinePlayheadBeat_.store(0.0f, std::memory_order_relaxed);
+                metronomeAmp_ = 0.0f;
+                const float curSr = static_cast<float>(sampleRate_ > 0 ? sampleRate_ : 48000);
+                delayFx_.init();
+                reverbFx_.init(curSr);
+                for (size_t i = 0; i < MAX_CHAN_DELAY_POOL; ++i) {
+                    if (delayPoolUsed_[i]) delayPool_[i].init();
+                }
+                for (size_t i = 0; i < MAX_CHAN_REVERB_POOL; ++i) {
+                    if (reverbPoolUsed_[i]) reverbPool_[i].init(curSr);
+                }
+                for (size_t i = 0; i < MAX_CHAN_CHORUS_POOL; ++i) {
+                    if (chorusPoolUsed_[i]) chorusPool_[i].init();
                 }
                 break;
             }
@@ -4102,6 +4634,47 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         }
     }
 
+#if defined(ZAMPLER_USE_RUST_CORE)
+    // 1b. Zero-copy Rust mmap slot swap delta (strictly wait-free: pointer swap + deferred retire only)
+    if (ZSlotPipeline* pipe = slotPipeline_.load(std::memory_order_acquire)) {
+        // Flush any previously buffered retires when the retire ring has headroom again.
+        size_t keep = 0;
+        for (size_t i = 0; i < retireRetryCount_; ++i) {
+            if (!zampler_push_retire(pipe, retireRetryBuf_[i])) {
+                retireRetryBuf_[keep++] = retireRetryBuf_[i];
+            }
+        }
+        retireRetryCount_ = keep;
+
+        ZSlotCmd sc{};
+        size_t slotCmds = 0;
+        while (slotCmds++ < MAX_COMMANDS_PER_BLOCK && zampler_pop_cmd(pipe, &sc)) {
+            if (sc.kind == ZSLOT_CMD_SWAP) {
+                const size_t idx = static_cast<size_t>(sc.slot.id % NUM_PADS);
+                const ZSlotHandle prev = activeSlot_[idx];
+                activeSlot_[idx] = sc.slot;
+                if ((prev.flags & ZSLOT_FLAG_VALID) != 0 && prev.token != 0) {
+                    const ZSlotRetire ret{prev.id, prev.gen, 0u, prev.token};
+                    if (!zampler_push_retire(pipe, ret)) {
+                        if (retireRetryCount_ < RETIRE_RETRY_CAPACITY) {
+                            retireRetryBuf_[retireRetryCount_++] = ret;
+                        } else {
+                            retireDropCount_.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            } else if (sc.kind == ZSLOT_CMD_STOP) {
+                const uint8_t pad = static_cast<uint8_t>(sc.slot.id % NUM_PADS);
+                for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                    if (voices_[v].active && voices_[v].padIndex == pad) {
+                        voices_[v].fastRelease();
+                    }
+                }
+            }
+        }
+    }
+#endif
+
     // 2. Render in <= MAX_AUDIO_CHUNK_FRAMES blocks for fixed stack/member bus routing
     int32_t offset = 0;
     float maxBlockPeak = 0.0f;
@@ -4173,11 +4746,25 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     peakLevel_.store(maxBlockPeak, std::memory_order_relaxed);
 
     const auto endTime = std::chrono::steady_clock::now();
-    const float renderDurationSec = std::chrono::duration<float>(endTime - startTime).count();
+    const int64_t renderDurationNs = std::chrono::duration_cast<std::chrono::nanoseconds>(endTime - startTime).count();
+    const float renderDurationSec = static_cast<float>(renderDurationNs) * 1e-9f;
     const float blockDurationSec = static_cast<float>(numFrames) / sr;
     const float load = (blockDurationSec > 0.0f) ? (renderDurationSec / blockDurationSec) : 0.0f;
     float prevLoad = cpuLoad_.load(std::memory_order_relaxed);
-    cpuLoad_.store(prevLoad * 0.9f + load * 0.1f, std::memory_order_relaxed);
+    const float smoothedLoad = prevLoad * 0.9f + load * 0.1f;
+    cpuLoad_.store(smoothedLoad, std::memory_order_relaxed);
+
+    // MNAT timing update + wait-free SPFC telemetry packet publication
+    mnatCoordinator_.recordCallback(numFrames, renderDurationNs);
+    SpfcTelemetryPacket telePkt;
+    telePkt.peakL = masterPeakL_.load(std::memory_order_relaxed);
+    telePkt.peakR = masterPeakR_.load(std::memory_order_relaxed);
+    telePkt.cpuLoad = smoothedLoad;
+    telePkt.sampleRateHz = sampleRate_;
+    telePkt.burstFrames = framesPerBurst_;
+    telePkt.callbackDurationNs = renderDurationNs;
+    telePkt.totalFrames = mnatCoordinator_.getTotalFrames();
+    spfcTelemetryRing_.pushOverwrite(telePkt);
 
     (void)audioStream;
 
@@ -4618,6 +5205,68 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
             }
             break;
         }
+        case MixerPluginType::VULF_COMP: {
+            const int16_t pidx = slot.poolIndex;
+            if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_VULF_POOL) {
+                vulfPool_[pidx].processBlock(buf, frames, slot.params, sr);
+                const VulfCompPoolItem& v = vulfPool_[pidx];
+                slot.meterValues[0].store(v.meterIn, std::memory_order_relaxed);
+                slot.meterValues[1].store(v.meterOut, std::memory_order_relaxed);
+                slot.meterValues[2].store(v.meterGr, std::memory_order_relaxed);
+                slot.meterValues[3].store(v.meterWow, std::memory_order_relaxed);
+                slot.meterValues[4].store(v.meterSat, std::memory_order_relaxed);
+            }
+            break;
+        }
+        case MixerPluginType::GHZ_TAPE: {
+            const int16_t pidx = slot.poolIndex;
+            if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_TAPE_POOL) {
+                tapePool_[pidx].processBlock(buf, frames, slot.params, sr);
+                const GhzTapePoolItem& t = tapePool_[pidx];
+                slot.meterValues[0].store(t.meterIn, std::memory_order_relaxed);
+                slot.meterValues[1].store(t.meterOut, std::memory_order_relaxed);
+                slot.meterValues[2].store(t.meterSat, std::memory_order_relaxed);
+                slot.meterValues[3].store(t.meterWowPhase, std::memory_order_relaxed);
+                slot.meterValues[4].store(t.meterFlut, std::memory_order_relaxed);
+            }
+            break;
+        }
+        case MixerPluginType::GHZ_TUPE: {
+            slot.ghzTupe.processBlock(buf, frames, slot.params, sr);
+            slot.meterValues[0].store(slot.ghzTupe.meterIn, std::memory_order_relaxed);
+            slot.meterValues[1].store(slot.ghzTupe.meterOut, std::memory_order_relaxed);
+            slot.meterValues[2].store(slot.ghzTupe.meterGlow, std::memory_order_relaxed);
+            slot.meterValues[3].store(slot.ghzTupe.meterTape, std::memory_order_relaxed);
+            slot.meterValues[4].store(slot.ghzTupe.meterThd, std::memory_order_relaxed);
+            break;
+        }
+        case MixerPluginType::PUNCHER: {
+            slot.puncherDsp.processBlock(buf, frames, slot.params, sr);
+            slot.meterValues[0].store(slot.puncherDsp.meterIn, std::memory_order_relaxed);
+            slot.meterValues[1].store(slot.puncherDsp.meterOut, std::memory_order_relaxed);
+            slot.meterValues[2].store(slot.puncherDsp.meterTransient, std::memory_order_relaxed);
+            slot.meterValues[3].store(slot.puncherDsp.meterSustain, std::memory_order_relaxed);
+            slot.meterValues[4].store(slot.puncherDsp.meterGain, std::memory_order_relaxed);
+            break;
+        }
+        case MixerPluginType::TRANSIENT_STEREO: {
+            slot.transientStereoDsp.processBlock(buf, frames, slot.params, sr);
+            slot.meterValues[0].store(slot.transientStereoDsp.meterIn, std::memory_order_relaxed);
+            slot.meterValues[1].store(slot.transientStereoDsp.meterOut, std::memory_order_relaxed);
+            slot.meterValues[2].store(slot.transientStereoDsp.meterTransient, std::memory_order_relaxed);
+            slot.meterValues[3].store(slot.transientStereoDsp.meterWidth, std::memory_order_relaxed);
+            slot.meterValues[4].store(slot.transientStereoDsp.meterSide, std::memory_order_relaxed);
+            break;
+        }
+        case MixerPluginType::KARBURATOR: {
+            slot.karburatorDsp.processBlock(buf, frames, slot.params, sr);
+            slot.meterValues[0].store(slot.karburatorDsp.meterIn, std::memory_order_relaxed);
+            slot.meterValues[1].store(slot.karburatorDsp.meterOut, std::memory_order_relaxed);
+            slot.meterValues[2].store(slot.karburatorDsp.meterDrive, std::memory_order_relaxed);
+            slot.meterValues[3].store(slot.karburatorDsp.meterCorr, std::memory_order_relaxed);
+            slot.meterValues[4].store(slot.karburatorDsp.meterGuard, std::memory_order_relaxed);
+            break;
+        }
         case MixerPluginType::NONE:
         default:
             break;
@@ -4643,8 +5292,27 @@ void AudioEngine::renderOutputChunk(float* chunkOut, int32_t outFrames, int32_t 
     const int32_t os = (osFactor >= 4) ? 4 : 2;
     const int32_t baseSr = (sampleRate_ > 0) ? sampleRate_ : 48000;
     const int32_t maxOutPerPass = std::max(1, MAX_AUDIO_CHUNK_FRAMES / os);
-    // Cascaded 2-stage lowpass cutoff at 0.42 * baseSr for anti-alias decimation
-    const float lpCoeff = 1.0f - std::exp((-2.0f * kPi * 0.42f) / static_cast<float>(os));
+
+    // Precompute linear-phase 31-tap Blackman-windowed sinc anti-aliasing FIR filter
+    // Cutoff = 0.45 * (baseSr / (baseSr * os)) = 0.45 / os (Nyquist-safe, razor-sharp highs!)
+    constexpr int32_t kTaps = DECIM_FIR_TAPS;
+    constexpr int32_t kHalf = kTaps / 2;
+    constexpr int32_t kMask = DECIM_FIR_RING - 1;
+    const float fc = 0.45f / static_cast<float>(os);
+    float fir[kTaps];
+    float firSum = 0.0f;
+    for (int32_t t = 0; t < kTaps; ++t) {
+        float m = static_cast<float>(t - kHalf);
+        float sinc = (std::abs(m) < 1e-6f) ? (2.0f * fc) : (std::sin(2.0f * kPi * fc * m) / (kPi * m));
+        float w = 0.42f - 0.50f * std::cos(2.0f * kPi * static_cast<float>(t) / static_cast<float>(kTaps - 1))
+                + 0.08f * std::cos(4.0f * kPi * static_cast<float>(t) / static_cast<float>(kTaps - 1));
+        fir[t] = sinc * w;
+        firSum += fir[t];
+    }
+    if (firSum > 1e-6f) {
+        const float inv = 1.0f / firSum;
+        for (int32_t t = 0; t < kTaps; ++t) fir[t] *= inv;
+    }
 
     sampleRate_ = baseSr * os;
     int32_t done = 0;
@@ -4657,15 +5325,18 @@ void AudioEngine::renderOutputChunk(float* chunkOut, int32_t outFrames, int32_t 
         for (int32_t i = 0; i < outSlice; ++i) {
             int32_t subBase = i * os;
             for (int32_t s = 0; s < os; ++s) {
-                float xL = osScratchBuffer_[(subBase + s) * 2];
-                float xR = osScratchBuffer_[(subBase + s) * 2 + 1];
-                decimLp1L_ = sanitizeFloat(decimLp1L_ + (xL - decimLp1L_) * lpCoeff);
-                decimLp1R_ = sanitizeFloat(decimLp1R_ + (xR - decimLp1R_) * lpCoeff);
-                decimLp2L_ = sanitizeFloat(decimLp2L_ + (decimLp1L_ - decimLp2L_) * lpCoeff);
-                decimLp2R_ = sanitizeFloat(decimLp2R_ + (decimLp1R_ - decimLp2R_) * lpCoeff);
+                decimFirIdx_ = (decimFirIdx_ + 1) & kMask;
+                decimFirL_[decimFirIdx_] = sanitizeFloat(osScratchBuffer_[(subBase + s) * 2]);
+                decimFirR_[decimFirIdx_] = sanitizeFloat(osScratchBuffer_[(subBase + s) * 2 + 1]);
             }
-            dst[i * 2]     = decimLp2L_;
-            dst[i * 2 + 1] = decimLp2R_;
+            float accL = 0.0f, accR = 0.0f;
+            for (int32_t t = 0; t < kTaps; ++t) {
+                int32_t idx = (decimFirIdx_ - t) & kMask;
+                accL += decimFirL_[idx] * fir[t];
+                accR += decimFirR_[idx] * fir[t];
+            }
+            dst[i * 2]     = accL;
+            dst[i * 2 + 1] = accR;
         }
         done += outSlice;
     }
@@ -4674,10 +5345,31 @@ void AudioEngine::renderOutputChunk(float* chunkOut, int32_t outFrames, int32_t 
 
 void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t resampleQuality) noexcept {
     const float sr = static_cast<float>(sampleRate_ > 0 ? sampleRate_ : 48000);
-    const float alpha = 1.0f - std::exp(-1.0f / (0.010f * sr));
+    if (sr != cachedAlphaSr_) {
+        cachedAlphaSr_ = sr;
+        cachedAlpha_ = 1.0f - std::exp(-1.0f / (0.010f * sr));
+    }
+    const float alpha = cachedAlpha_;
     const float curBpm = std::max(40.0f, std::min(300.0f, bpm_.load(std::memory_order_relaxed)));
 
+    totalRenderedFrames_ += static_cast<uint64_t>(std::max(0, chunkFrames));
     std::memset(chunkOut, 0, static_cast<size_t>(chunkFrames) * 2 * sizeof(float));
+
+    // Sync wait-free live pad modulation atomics onto padConfigs_ and sounding voices (zero queue lag!)
+    for (size_t p = 0; p < NUM_PADS; ++p) {
+        if (padLiveModDirty_[p].exchange(0, std::memory_order_acquire) != 0) {
+            padConfigs_[p].pitchSemitones = padLivePitch_[p].load(std::memory_order_relaxed);
+            padConfigs_[p].gain = padLiveGain_[p].load(std::memory_order_relaxed);
+            padConfigs_[p].pan = padLivePan_[p].load(std::memory_order_relaxed);
+            padConfigs_[p].filterCutoffHz = padLiveFilterCutoff_[p].load(std::memory_order_relaxed);
+            padConfigs_[p].filterRes = padLiveFilterRes_[p].load(std::memory_order_relaxed);
+            for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+                if (voices_[v].active && voices_[v].padIndex == p) {
+                    voices_[v].updateLiveModulation(padConfigs_[p]);
+                }
+            }
+        }
+    }
 
     bool padActive[NUM_PADS]{false};
     for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
@@ -4736,7 +5428,7 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         bool loopOn = timelineLoopEnabled_.load(std::memory_order_relaxed);
         double loopEnd = static_cast<double>(std::max(1.0f, timelineLoopEndBeat_.load(std::memory_order_relaxed)));
 
-        evaluateAutomationAtBeat(beat0);
+        evaluateAutomationAtBeat(beat0, true, activePatternIndex_.load(std::memory_order_relaxed), 4.0);
 
         for (size_t tr = 0; tr < MAX_TIMELINE_TRACKS; ++tr) {
             timelineTracks_[tr].renderAdd(chunkOut, chunkFrames, beat0, liveBpm, sr, anyTimelineSolo, resampleQuality);
@@ -4773,21 +5465,22 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
 
         int32_t framesRendered = 0;
         while (framesRendered < chunkFrames) {
-            for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                if (scheduledTriggers_[s].used && scheduledTriggers_[s].delayFrames <= 0) {
-                    triggerPadImmediate(
-                        scheduledTriggers_[s].pad,
-                        scheduledTriggers_[s].velocity,
-                        scheduledTriggers_[s].gateHoldFrames,
-                        scheduledTriggers_[s].pitchOffset
-                    );
-                    scheduledTriggers_[s].used = false;
+            if (!scheduledTriggers_.isEmpty()) {
+                for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
+                    if (scheduledTriggers_.isInUse(s) && scheduledTriggers_[s].delayFrames <= 0) {
+                        const auto trig = scheduledTriggers_[s];
+                        scheduledTriggers_[s].used = false;
+                        scheduledTriggers_.releaseIndex(s);
+                        triggerPadImmediate(trig.pad, trig.velocity, trig.gateHoldFrames, trig.pitchOffset);
+                    }
                 }
             }
             int32_t framesThisSlice = chunkFrames - framesRendered;
-            for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                if (scheduledTriggers_[s].used && scheduledTriggers_[s].delayFrames > 0 && scheduledTriggers_[s].delayFrames < framesThisSlice) {
-                    framesThisSlice = scheduledTriggers_[s].delayFrames;
+            if (!scheduledTriggers_.isEmpty()) {
+                for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
+                    if (scheduledTriggers_.isInUse(s) && scheduledTriggers_[s].delayFrames > 0 && scheduledTriggers_[s].delayFrames < framesThisSlice) {
+                        framesThisSlice = scheduledTriggers_[s].delayFrames;
+                    }
                 }
             }
             for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
@@ -4819,9 +5512,11 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
 
             renderMetronome(chunkOut + (framesRendered * 2), framesThisSlice);
 
-            for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                if (scheduledTriggers_[s].used) {
-                    scheduledTriggers_[s].delayFrames -= framesThisSlice;
+            if (!scheduledTriggers_.isEmpty()) {
+                for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
+                    if (scheduledTriggers_.isInUse(s)) {
+                        scheduledTriggers_[s].delayFrames -= framesThisSlice;
+                    }
                 }
             }
             framesRendered += framesThisSlice;
@@ -4849,6 +5544,22 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             scheduleTickBoundary(0, baseStep16Frames, curSwing, totalTicks);
         }
 
+        // Evaluate Pattern-Exclusive automation clips locked to the looping pattern beat
+        {
+            const int32_t step16Eval = currentTick_ / 2;
+            const double curStep16LenEval = (step16Eval % 2 == 0) ? (baseStep16Frames * (1.0 + curSwing))
+                                                                  : (baseStep16Frames * (1.0 - curSwing));
+            const double tickLenEval = std::max(1.0, curStep16LenEval * 0.5);
+            const double fracEval = std::max(0.0, std::min(0.999, stepFrameCounter_ / tickLenEval));
+            const double patternBeatEval = (static_cast<double>(currentTick_) + fracEval) * 0.125;
+            evaluateAutomationAtBeat(
+                patternBeatEval,
+                false,
+                activePatternIndex_.load(std::memory_order_relaxed),
+                static_cast<double>(patLen) * 0.25
+            );
+        }
+
         // Render Timeline audio tracks synced to continuous song beat position
         for (size_t tr = 0; tr < MAX_TIMELINE_TRACKS; ++tr) {
             timelineTracks_[tr].renderAdd(chunkOut, chunkFrames, timelineBeatPos_, liveBpm, sr, anyTimelineSolo, resampleQuality);
@@ -4859,15 +5570,14 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         int32_t framesRendered = 0;
         while (framesRendered < chunkFrames) {
             // Fire any scheduled micro-shifted triggers whose countdown hit <= 0
-            for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                if (scheduledTriggers_[s].used && scheduledTriggers_[s].delayFrames <= 0) {
-                    triggerPadImmediate(
-                        scheduledTriggers_[s].pad,
-                        scheduledTriggers_[s].velocity,
-                        scheduledTriggers_[s].gateHoldFrames,
-                        scheduledTriggers_[s].pitchOffset
-                    );
-                    scheduledTriggers_[s].used = false;
+            if (!scheduledTriggers_.isEmpty()) {
+                for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
+                    if (scheduledTriggers_.isInUse(s) && scheduledTriggers_[s].delayFrames <= 0) {
+                        const auto trig = scheduledTriggers_[s];
+                        scheduledTriggers_[s].used = false;
+                        scheduledTriggers_.releaseIndex(s);
+                        triggerPadImmediate(trig.pad, trig.velocity, trig.gateHoldFrames, trig.pitchOffset);
+                    }
                 }
             }
 
@@ -4882,10 +5592,12 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             int32_t framesThisSlice = std::min(chunkFrames - framesRendered, framesLeftInTick);
 
             // Split slice at nearest scheduled micro-shift trigger for sample-exact timing
-            for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                if (scheduledTriggers_[s].used && scheduledTriggers_[s].delayFrames > 0) {
-                    if (scheduledTriggers_[s].delayFrames < framesThisSlice) {
-                        framesThisSlice = scheduledTriggers_[s].delayFrames;
+            if (!scheduledTriggers_.isEmpty()) {
+                for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
+                    if (scheduledTriggers_.isInUse(s) && scheduledTriggers_[s].delayFrames > 0) {
+                        if (scheduledTriggers_[s].delayFrames < framesThisSlice) {
+                            framesThisSlice = scheduledTriggers_[s].delayFrames;
+                        }
                     }
                 }
             }
@@ -4920,9 +5632,11 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             renderMetronome(chunkOut + (framesRendered * 2), framesThisSlice);
 
             // Advance countdowns for pending shifted triggers
-            for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
-                if (scheduledTriggers_[s].used) {
-                    scheduledTriggers_[s].delayFrames -= framesThisSlice;
+            if (!scheduledTriggers_.isEmpty()) {
+                for (size_t s = 0; s < MAX_SCHEDULED_TRIGGERS; ++s) {
+                    if (scheduledTriggers_.isInUse(s)) {
+                        scheduledTriggers_[s].delayFrames -= framesThisSlice;
+                    }
                 }
             }
 
@@ -4946,6 +5660,29 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         currentPlayheadFloat_.store(static_cast<float>(currentTick_ + frac) * 0.5f, std::memory_order_relaxed);
     }
 
+    // 1c. Render active SYNFONEX wavetable synth voices directly into per-pad mix buffers
+    {
+        float sxPitch[NUM_PADS];
+        float sxGain[NUM_PADS];
+        float sxPan[NUM_PADS];
+        for (size_t p = 0; p < NUM_PADS; ++p) {
+            sxPitch[p] = padConfigs_[p].pitchSemitones;
+            sxGain[p] = padConfigs_[p].gain;
+            sxPan[p] = padConfigs_[p].pan;
+        }
+        currentParams_[PARAM_MASTER_PITCH] = params_[PARAM_MASTER_PITCH].load(std::memory_order_relaxed);
+        synfonexBank_.renderIntoPadBuffers<MAX_AUDIO_CHUNK_FRAMES * 2>(
+            padMixBuffers_,
+            padActive,
+            chunkFrames,
+            sr,
+            currentParams_[PARAM_MASTER_PITCH],
+            sxPitch,
+            sxGain,
+            sxPan
+        );
+    }
+
     // Check which mixer channels have pad audio OR active time-based FX tails (Delay/Reverb/Chorus)
     bool channelActive[NUM_MIXER_CHANNELS]{false};
     for (size_t c = 0; c < NUM_MIXER_CHANNELS; ++c) {
@@ -4963,11 +5700,58 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         }
     }
 
-    // 2. Apply Per-Pad 3-Band EQ (with Dynamic & Mask EQ) & Route each Pad to MAIN (-1) or Mixer Channel (0..9)
+    // 2. Per-Pad Mini Sidechain Key Envelope Pre-Pass (zero allocations, multi-source bitmask)
+    uint64_t activePadMask = 0ULL;
+    for (size_t p = 0; p < NUM_PADS; ++p) {
+        if (!padActive[p]) {
+            scPadChunkEnv_[p] = 0.0f;
+            continue;
+        }
+        activePadMask |= (uint64_t(1) << p);
+        const float* pBuf = padMixBuffers_[p];
+        float peak = 0.0f;
+        for (int32_t i = 0; i < chunkFrames; ++i) {
+            const float a = std::max(std::fabs(pBuf[i * 2]), std::fabs(pBuf[i * 2 + 1]));
+            if (a > peak) peak = a;
+        }
+        scPadChunkEnv_[p] = peak;
+    }
+
+    // 2.1 Apply Per-Pad 3-Band EQ (with Dynamic & Mask EQ) + Mini Sidechain & Route each Pad to MAIN (-1) or Mixer Channel (0..9)
     const int32_t monPadIdx = eqMonitorPad_.load(std::memory_order_relaxed);
     bool capturedMonitorThisChunk = false;
+    const float scMaskCoeff = clampFloat(1.0f - std::exp(-2.0f * 3.14159265f * 1400.0f / std::max(8000.0f, sr)), 0.01f, 0.85f);
+    const float scAdaptCoeff = clampFloat(1.0f - std::exp(-2.0f * 3.14159265f * 900.0f / std::max(8000.0f, sr)), 0.01f, 0.75f);
 
     for (size_t p = 0; p < NUM_PADS; ++p) {
+        const uint64_t srcMask = scSrcMask_[p].load(std::memory_order_relaxed);
+        const float duckAmt = scDuckAmt_[p].load(std::memory_order_relaxed);
+        const float maskAmt = scMaskAmt_[p].load(std::memory_order_relaxed);
+        const float adaptAmt = scAdaptAmt_[p].load(std::memory_order_relaxed);
+        if (srcMask != 0ULL && (duckAmt > 0.001f || maskAmt > 0.001f)) {
+            uint64_t activeSources = srcMask & activePadMask;
+            float keyPeak = 0.0f;
+            while (activeSources != 0ULL) {
+                const unsigned long sIdx = static_cast<unsigned long>(__builtin_ctzll(activeSources));
+                activeSources &= (activeSources - 1ULL);
+                if (sIdx < NUM_PADS && scPadChunkEnv_[sIdx] > keyPeak) {
+                    keyPeak = scPadChunkEnv_[sIdx];
+                }
+            }
+            const float relMsRaw = scReleaseMs_[p].load(std::memory_order_relaxed);
+            const float relMs = (relMsRaw < 1.0f) ? 120.0f : relMsRaw;
+            const float chunkMs = (static_cast<float>(chunkFrames) * 1000.0f) / std::max(8000.0f, sr);
+            const float attCoef = clampFloat(1.0f - std::exp(-chunkMs / 2.5f), 0.1f, 1.0f);
+            const float relCoef = clampFloat(1.0f - std::exp(-chunkMs / std::max(15.0f, relMs)), 0.01f, 1.0f);
+            const float target = clampFloat(keyPeak * 1.45f, 0.0f, 1.0f);
+            if (target > scEnv_[p]) scEnv_[p] += (target - scEnv_[p]) * attCoef;
+            else scEnv_[p] += (target - scEnv_[p]) * relCoef;
+            scGrRead_[p].store(clampFloat(scEnv_[p] * std::max(duckAmt, maskAmt), 0.0f, 1.0f), std::memory_order_relaxed);
+        } else {
+            scEnv_[p] *= 0.80f;
+            scGrRead_[p].store(0.0f, std::memory_order_relaxed);
+        }
+
         if (!padActive[p]) continue;
 
         float* pBuf = padMixBuffers_[p];
@@ -4978,6 +5762,62 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             for (int32_t i = 0; i < chunkFrames; ++i) {
                 eqPreRing_[(monWriteStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (pBuf[i * 2] + pBuf[i * 2 + 1]);
             }
+        }
+
+        // Apply per-pad Mini Sidechain DSP: DUCK + dynamic mid MASK + Gullfoss-style ADAPT tonal balance
+        if (scEnv_[p] > 0.002f && (duckAmt > 0.001f || maskAmt > 0.001f)) {
+            const float gainDuck = clampFloat(1.0f - scEnv_[p] * duckAmt * 0.96f, 0.04f, 1.0f);
+            const float maskDip = clampFloat(scEnv_[p] * maskAmt * 0.85f, 0.0f, 0.85f);
+            float lpL = scMaskLpL_[p];
+            float lpR = scMaskLpR_[p];
+            for (int32_t i = 0; i < chunkFrames; ++i) {
+                float sL = pBuf[i * 2];
+                float sR = pBuf[i * 2 + 1];
+                if (maskDip > 0.002f) {
+                    lpL += scMaskCoeff * (sL - lpL);
+                    lpR += scMaskCoeff * (sR - lpR);
+                    const float hiL = sL - lpL;
+                    const float hiR = sR - lpR;
+                    // Dip upper-mid/presence masking band smoothly so vocals/synths stay clear under kick/snare
+                    sL = lpL + hiL * (1.0f - maskDip * 0.72f);
+                    sR = lpR + hiR * (1.0f - maskDip * 0.72f);
+                }
+                pBuf[i * 2] = sL * gainDuck;
+                pBuf[i * 2 + 1] = sR * gainDuck;
+            }
+            scMaskLpL_[p] = lpL;
+            scMaskLpR_[p] = lpR;
+        }
+        if (adaptAmt > 0.005f) {
+            float lpL = scAdaptLpL_[p];
+            float lpR = scAdaptLpR_[p];
+            float eLo = scAdaptEnvLo_[p];
+            float eHi = scAdaptEnvHi_[p];
+            const float envAlpha = 0.005f;
+            for (int32_t i = 0; i < chunkFrames; ++i) {
+                const float sL = pBuf[i * 2];
+                const float sR = pBuf[i * 2 + 1];
+                lpL += scAdaptCoeff * (sL - lpL);
+                lpR += scAdaptCoeff * (sR - lpR);
+                const float hiL = sL - lpL;
+                const float hiR = sR - lpR;
+                const float loMag = 0.5f * (std::fabs(lpL) + std::fabs(lpR));
+                const float hiMag = 0.5f * (std::fabs(hiL) + std::fabs(hiR));
+                eLo += (loMag - eLo) * envAlpha;
+                eHi += (hiMag - eHi) * envAlpha;
+                const float sum = eLo + eHi + 1e-4f;
+                const float hiRatio = eHi / sum;
+                // Gentle Gullfoss-like recover/tame tilt around 0.48 balanced ratio
+                const float tilt = clampFloat((0.48f - hiRatio) * 1.4f, -0.45f, 0.45f) * adaptAmt;
+                const float hiGain = 1.0f + tilt;
+                const float loGain = 1.0f - tilt * 0.45f;
+                pBuf[i * 2] = clampFloat(lpL * loGain + hiL * hiGain, -2.0f, 2.0f);
+                pBuf[i * 2 + 1] = clampFloat(lpR * loGain + hiR * hiGain, -2.0f, 2.0f);
+            }
+            scAdaptLpL_[p] = lpL;
+            scAdaptLpR_[p] = lpR;
+            scAdaptEnvLo_[p] = eLo;
+            scAdaptEnvHi_[p] = eHi;
         }
 
         bool eqEn = (padEqParams_[p].enabled.load(std::memory_order_relaxed) != 0);
@@ -4996,6 +5836,15 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             &padEqParams_[p]
         );
 
+        // Lightweight per-pad LP filter (skipped completely when default 20kHz / 0% res)
+        const float pfCut = padConfigs_[p].filterCutoffHz;
+        const float pfRes = padConfigs_[p].filterRes;
+        if (pfCut < 19500.0f || pfRes > 0.01f) {
+            for (int32_t i = 0; i < chunkFrames; ++i) {
+                padFilters_[p].processSample(pBuf[i * 2], pBuf[i * 2 + 1], pfCut, pfRes, 0.0f, 1.0f, 0.0f, sr, alpha);
+            }
+        }
+
         if (isMonitored) {
             for (int32_t i = 0; i < chunkFrames; ++i) {
                 eqPostRing_[(monWriteStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (pBuf[i * 2] + pBuf[i * 2 + 1]);
@@ -5007,17 +5856,12 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         int8_t destCh = padConfigs_[p].mixerChannel;
         if (destCh >= 0 && destCh < static_cast<int8_t>(NUM_MIXER_CHANNELS)) {
             if (!channelActive[destCh]) {
-                std::memset(channelMixBuffers_[destCh], 0, static_cast<size_t>(chunkFrames) * 2 * sizeof(float));
+                simd::clearBuffer(channelMixBuffers_[destCh], chunkFrames * 2);
                 channelActive[destCh] = true;
             }
-            float* cBuf = channelMixBuffers_[destCh];
-            for (int32_t i = 0; i < chunkFrames * 2; ++i) {
-                cBuf[i] += pBuf[i];
-            }
+            simd::mixAdd(channelMixBuffers_[destCh], pBuf, chunkFrames * 2);
         } else {
-            for (int32_t i = 0; i < chunkFrames * 2; ++i) {
-                chunkOut[i] += pBuf[i];
-            }
+            simd::mixAdd(chunkOut, pBuf, chunkFrames * 2);
         }
     }
 
@@ -5058,6 +5902,16 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
     for (size_t c = 0; c < NUM_MIXER_CHANNELS; ++c) {
         MixerChannelDsp& ch = mixerChannels_[c];
         if (!channelActive[c]) {
+            // Drain silent zeros into Pro-Q 4 monitor ring so its FFT decays cleanly instead of freezing
+            if (static_cast<int32_t>(c) == proEqMonitorCh_.load(std::memory_order_relaxed)) {
+                const uint32_t wStart = proEqRingWriteIdx_.load(std::memory_order_relaxed);
+                for (int32_t i = 0; i < chunkFrames; ++i) {
+                    const uint32_t idx = (wStart + static_cast<uint32_t>(i)) & EQ_RING_MASK;
+                    proEqPreRing_[idx] = 0.0f;
+                    proEqPostRing_[idx] = 0.0f;
+                }
+                proEqRingWriteIdx_.store((wStart + static_cast<uint32_t>(chunkFrames)) & EQ_RING_MASK, std::memory_order_release);
+            }
             float prevPeak = ch.peakLevel.load(std::memory_order_relaxed);
             float prevL = ch.peakLevelL.load(std::memory_order_relaxed);
             float prevR = ch.peakLevelR.load(std::memory_order_relaxed);
@@ -5082,17 +5936,23 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
 
         float chPeakL = 0.0f;
         float chPeakR = 0.0f;
-        for (int32_t i = 0; i < chunkFrames; ++i) {
-            ch.smoothGainL += (targetGL - ch.smoothGainL) * alpha;
-            ch.smoothGainR += (targetGR - ch.smoothGainR) * alpha;
-            float outL = cBuf[i * 2]     * ch.smoothGainL;
-            float outR = cBuf[i * 2 + 1] * ch.smoothGainR;
-            chunkOut[i * 2]     += outL;
-            chunkOut[i * 2 + 1] += outR;
-            float aL = std::abs(outL);
-            float aR = std::abs(outR);
-            if (aL > chPeakL) chPeakL = aL;
-            if (aR > chPeakR) chPeakR = aR;
+        if (std::abs(targetGL - ch.smoothGainL) < 1e-4f && std::abs(targetGR - ch.smoothGainR) < 1e-4f) {
+            ch.smoothGainL = targetGL;
+            ch.smoothGainR = targetGR;
+            simd::mixScaleAddStereo(chunkOut, cBuf, chunkFrames, targetGL, targetGR, chPeakL, chPeakR);
+        } else {
+            for (int32_t i = 0; i < chunkFrames; ++i) {
+                ch.smoothGainL += (targetGL - ch.smoothGainL) * alpha;
+                ch.smoothGainR += (targetGR - ch.smoothGainR) * alpha;
+                float outL = cBuf[i * 2]     * ch.smoothGainL;
+                float outR = cBuf[i * 2 + 1] * ch.smoothGainR;
+                chunkOut[i * 2]     += outL;
+                chunkOut[i * 2 + 1] += outR;
+                float aL = std::abs(outL);
+                float aR = std::abs(outR);
+                if (aL > chPeakL) chPeakL = aL;
+                if (aR > chPeakR) chPeakR = aR;
+            }
         }
         float chPeak = std::max(chPeakL, chPeakR);
         float prevPeak = ch.peakLevel.load(std::memory_order_relaxed);
@@ -5165,8 +6025,24 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             right *= drive;
         }
 
-        float finalL = std::tanh(left);
-        float finalR = std::tanh(right);
+        float finalL = left;
+        float finalR = right;
+        if (drive > 1.01f) {
+            finalL = std::tanh(left);
+            finalR = std::tanh(right);
+        } else {
+            // Transparent linear-to-0.89 soft-knee limiter (zero distortion on clean mixes!)
+            constexpr float kKnee = 0.89f;
+            constexpr float kHead = 0.995f - kKnee;
+            if (std::abs(finalL) > kKnee) {
+                float s = finalL >= 0.0f ? 1.0f : -1.0f;
+                finalL = s * (kKnee + kHead * std::tanh((std::abs(finalL) - kKnee) / kHead));
+            }
+            if (std::abs(finalR) > kKnee) {
+                float s = finalR >= 0.0f ? 1.0f : -1.0f;
+                finalR = s * (kKnee + kHead * std::tanh((std::abs(finalR) - kKnee) / kHead));
+            }
+        }
         chunkOut[i * 2]     = finalL;
         chunkOut[i * 2 + 1] = finalR;
 

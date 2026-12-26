@@ -6,7 +6,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +57,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -67,9 +73,6 @@ import com.example.project.AutomationTargetType
 import com.example.project.PadEqConfig
 import com.example.ui.theme.HelveticaFontFamily
 import com.example.ui.theme.LocalPadForgeVisuals
-import com.example.ui.theme.RetroPanelBg
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -95,6 +98,20 @@ private val STRETCH_BAR_OPTIONS: List<Pair<Float, String>> = listOf(
     32f to "8 BARS",
     64f to "16 BARS"
 )
+
+enum class SmartStretchMode(val id: String, val label: String, val hint: String) {
+    RESAMPLE("resample", "RESAMPLE", "Pitch tracks tempo"),
+    STRETCH("stretch", "STRETCH", "Lock pitch, warp time"),
+    AUTO_BEAT("auto_beat", "AUTO-BEAT", "Snap to nearest bar"),
+    GRANULAR("granular", "GRANULAR", "Smooth micro-grain")
+}
+
+fun suggestSmartStretchBeats(durationSec: Float, bpm: Float): Float {
+    if (durationSec <= 0.01f || bpm <= 10f) return 4f
+    val rawBeats = durationSec * (bpm / 60f)
+    val candidates = floatArrayOf(1f, 2f, 4f, 8f, 16f, 32f, 64f)
+    return candidates.minByOrNull { abs(it - rawBeats) } ?: 4f
+}
 
 private fun stretchBeatsLabel(beats: Float): String {
     return STRETCH_BAR_OPTIONS.minByOrNull { abs(it.first - beats) }?.second ?: "4 BARS"
@@ -370,10 +387,10 @@ fun PadInlineEditor(
             ) {
                 Text(
                     text = "DEL",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
-                    color = if (pad.isLoaded) v.editorSecondaryAccent else RetroTextSecondary
+                    color = if (pad.isLoaded) v.editorSecondaryAccent else v.textSecondary
                 )
             }
         }
@@ -661,7 +678,7 @@ private fun InlinePadSettingsPane(
         ) {
             PadSettingActionChip(
                 label = if (pad.midiKeyboardMode) "PIANO: ON" else "PIANO MODE",
-                accent = if (pad.midiKeyboardMode) Color(0xFF34C770) else v.editorSecondaryAccent,
+                accent = if (pad.midiKeyboardMode) v.statusPositive else v.editorSecondaryAccent,
                 active = pad.midiKeyboardMode,
                 testTag = "inline_pad_piano_toggle",
                 onClick = onTogglePianoMode,
@@ -686,7 +703,7 @@ private fun InlinePadSettingsPane(
         ) {
             PadSettingActionChip(
                 label = "CLONE",
-                accent = Color(0xFF35C4F5),
+                accent = v.accentPrimary,
                 active = false,
                 testTag = "inline_pad_clone",
                 onClick = onClonePad,
@@ -694,7 +711,7 @@ private fun InlinePadSettingsPane(
             )
             PadSettingActionChip(
                 label = "CLEAR",
-                accent = Color(0xFFF5B635),
+                accent = v.statusWarning,
                 active = false,
                 testTag = "inline_pad_remove_audio",
                 onClick = onRemoveAudio,
@@ -702,7 +719,7 @@ private fun InlinePadSettingsPane(
             )
             PadSettingActionChip(
                 label = "DELETE",
-                accent = Color(0xFFFF4D6D),
+                accent = v.accentRecord,
                 active = false,
                 testTag = "inline_pad_delete",
                 onClick = onDeletePad,
@@ -722,6 +739,9 @@ private fun PadSettingActionChip(
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
+    val activeFg = if ((0.299f * accent.red + 0.587f * accent.green + 0.114f * accent.blue) > 0.48f) {
+        Color(0xFF0E1014)
+    } else Color.White
     Box(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -735,14 +755,20 @@ private fun PadSettingActionChip(
     ) {
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = v.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 8.sp,
-            color = if (active) Color.Black else Color.White,
+            color = if (active) activeFg else v.textPrimary,
             maxLines = 1,
             textAlign = TextAlign.Center
         )
     }
+}
+
+private fun fetchDetailedWaveform(padIndex: Int): FloatArray? {
+    val detailed = NativeEngine.getWaveformDetail(padIndex, 1024)
+    if (detailed != null && detailed.isNotEmpty()) return detailed
+    return NativeEngine.getWaveformPeaks(padIndex, 1024)
 }
 
 @Composable
@@ -766,20 +792,66 @@ private fun InlineSampleEditorPane(
 
     var showBarsMenu by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
+    var showSidechainPopup by remember { mutableStateOf(false) }
+    var smartStretchMode by remember(pad.index) {
+        mutableStateOf(if (pad.stretchEnabled) SmartStretchMode.STRETCH else SmartStretchMode.RESAMPLE)
+    }
 
-    LaunchedEffect(pad.index, pad.isLoaded, pad.durationSec) {
-        if (pad.isLoaded && NativeEngine.isAvailable) {
-            val frames = NativeEngine.getPadFrames(pad.index).coerceAtLeast(1)
-            totalFrames = frames
-            val sF = NativeEngine.getPadStartFrame(pad.index)
-            val eF = NativeEngine.getPadEndFrame(pad.index).let { if (it <= sF) frames else it }
-            startNorm = (sF.toFloat() / frames.toFloat()).coerceIn(0f, 0.95f)
-            endNorm = (eF.toFloat() / frames.toFloat()).coerceIn((startNorm + 0.02f).coerceAtMost(1f), 1f)
-            val hiRes = withContext(Dispatchers.Default) {
-                NativeEngine.getWaveformPeaks(pad.index, 240)
+    // Koala-style pinch-to-zoom & pan state (1x..256x, reveals individual sample dots when zoomed tightly)
+    var zoomLevel by remember(pad.index, pad.isLoaded) { mutableFloatStateOf(1f) }
+    var viewOffsetNorm by remember(pad.index, pad.isLoaded) { mutableFloatStateOf(0f) }
+    var zoomedSamples by remember(pad.index, pad.isLoaded) { mutableStateOf<FloatArray?>(null) }
+
+    // Per-pad mini sidechain active badge & GR readout
+    var scActive by remember(pad.index) { mutableStateOf(false) }
+    var scGr by remember(pad.index) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(pad.index, showSidechainPopup, isEngineRunning) {
+        while (isActive) {
+            if (NativeEngine.isAvailable) {
+                val mask = NativeEngine.getPadSidechainMask(pad.index)
+                val p = NativeEngine.getPadSidechainParams(pad.index)
+                scActive = (mask != 0L && (p[0] > 0.01f || p[2] > 0.01f)) || p[3] > 0.01f
+                scGr = p[4].coerceIn(0f, 1f)
             }
-            if (hiRes != null && hiRes.isNotEmpty()) {
-                peaks = hiRes
+            delay(if (scActive) 80L else 350L)
+        }
+    }
+
+    LaunchedEffect(pad.index, pad.isLoaded, totalFrames, zoomLevel, viewOffsetNorm) {
+        if (pad.isLoaded && NativeEngine.isAvailable && totalFrames > 0 && zoomLevel > 1.05f) {
+            delay(35L)
+            val visSpan = (1f / zoomLevel).coerceIn(0.002f, 1f)
+            val startF = (viewOffsetNorm.coerceIn(0f, 1f - visSpan) * totalFrames).toInt()
+            val frameCount = (visSpan * totalFrames).toInt().coerceAtLeast(16)
+            val outPts = frameCount.coerceAtMost(512).coerceAtLeast(32)
+            val data = withContext(Dispatchers.Default) {
+                NativeEngine.getWaveformSamplesRange(pad.index, startF, frameCount, outPts)
+            }
+            zoomedSamples = data
+        } else {
+            zoomedSamples = null
+        }
+    }
+
+    LaunchedEffect(pad.index, pad.isLoaded, pad.durationSec, pad.waveformVersion) {
+        if (pad.isLoaded) {
+            if (pad.waveform.isNotEmpty()) {
+                peaks = pad.waveform
+            }
+            if (NativeEngine.isAvailable) {
+                val frames = NativeEngine.getPadFrames(pad.index).coerceAtLeast(1)
+                totalFrames = frames
+                val sF = NativeEngine.getPadStartFrame(pad.index)
+                val eF = NativeEngine.getPadEndFrame(pad.index).let { if (it <= sF) frames else it }
+                startNorm = (sF.toFloat() / frames.toFloat()).coerceIn(0f, 0.95f)
+                endNorm = (eF.toFloat() / frames.toFloat()).coerceIn((startNorm + 0.02f).coerceAtMost(1f), 1f)
+                val hiRes = withContext(Dispatchers.Default) {
+                    fetchDetailedWaveform(pad.index)
+                }
+                if (hiRes != null && hiRes.isNotEmpty()) {
+                    peaks = hiRes
+                }
             }
         } else {
             totalFrames = 0
@@ -828,33 +900,61 @@ private fun InlineSampleEditorPane(
                     )
                 }
             } else {
-                Canvas(
+                // Cached Koala-style ultra-detailed waveform + 2-finger pinch-to-zoom revealing individual sample dots!
+                val visSpanNow = (1f / zoomLevel).coerceIn(0.002f, 1f)
+                val viewStartNow = viewOffsetNorm.coerceIn(0f, (1f - visSpanNow).coerceAtLeast(0f))
+                val viewEndNow = (viewStartNow + visSpanNow).coerceIn(viewStartNow + 0.001f, 1f)
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(pad.index, totalFrames) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val w = size.width.toFloat().coerceAtLeast(1f)
-                                val touchNorm = (down.position.x / w).coerceIn(0f, 1f)
+                                val curVis0 = (1f / zoomLevel).coerceIn(0.002f, 1f)
+                                val curOff0 = viewOffsetNorm.coerceIn(0f, (1f - curVis0).coerceAtLeast(0f))
+                                val touchNorm = (curOff0 + (down.position.x / w).coerceIn(0f, 1f) * curVis0).coerceIn(0f, 1f)
                                 val distStart = abs(touchNorm - startNorm)
                                 val distEnd = abs(touchNorm - endNorm)
                                 val draggingStart = distStart <= distEnd
 
                                 var curStart = startNorm
                                 var curEnd = endNorm
+                                var didPinch = false
 
                                 while (true) {
                                     val evt = awaitPointerEvent()
+                                    val pressedCount = evt.changes.count { it.pressed }
+                                    if (pressedCount >= 2) {
+                                        didPinch = true
+                                        val zoomDelta = evt.calculateZoom()
+                                        val panDelta = evt.calculatePan()
+                                        val nextZoom = (zoomLevel * zoomDelta).coerceIn(1f, 256f)
+                                        val oldVis = (1f / zoomLevel).coerceIn(0.002f, 1f)
+                                        val nextVis = (1f / nextZoom).coerceIn(0.002f, 1f)
+                                        val panNorm = -(panDelta.x / w) * nextVis
+                                        val centerNorm = viewOffsetNorm + oldVis * 0.5f
+                                        zoomLevel = nextZoom
+                                        viewOffsetNorm = (centerNorm - nextVis * 0.5f + panNorm)
+                                            .coerceIn(0f, (1f - nextVis).coerceAtLeast(0f))
+                                        evt.changes.forEach { it.consume() }
+                                        continue
+                                    }
+                                    if (didPinch) {
+                                        if (pressedCount == 0) break
+                                        continue
+                                    }
                                     val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
                                     if (ch.pressed) {
-                                        val dx = ch.positionChange().x / w
+                                        val curVis = (1f / zoomLevel).coerceIn(0.002f, 1f)
+                                        val dx = (ch.positionChange().x / w) * curVis
                                         if (dx != 0f) {
                                             ch.consume()
                                             if (draggingStart) {
-                                                curStart = (curStart + dx).coerceIn(0f, (curEnd - 0.03f).coerceAtLeast(0f))
+                                                curStart = (curStart + dx).coerceIn(0f, (curEnd - 0.01f).coerceAtLeast(0f))
                                                 startNorm = curStart
                                             } else {
-                                                curEnd = (curEnd + dx).coerceIn((curStart + 0.03f).coerceAtMost(1f), 1f)
+                                                curEnd = (curEnd + dx).coerceIn((curStart + 0.01f).coerceAtMost(1f), 1f)
                                                 endNorm = curEnd
                                             }
                                             if (totalFrames > 0) {
@@ -869,73 +969,264 @@ private fun InlineSampleEditorPane(
                                 }
                             }
                         }
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val midY = h / 2f
-                    val startX = startNorm * w
-                    val endX = endNorm * w
-                    val trimW = (endX - startX).coerceAtLeast(4f)
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val midY = h * 0.5f
+                            val ampScale = h * 0.455f
+                            val zSamples = zoomedSamples
+                            val detailSamples = if (zoomLevel > 1.05f && zSamples != null && zSamples.size >= 8) zSamples else null
+                            val isZoomedDetail = detailSamples != null
+                            val visFramesEst = (totalFrames * visSpanNow).toInt().coerceAtLeast(1)
+                            val showSampleDots = isZoomedDetail && (visFramesEst <= (w * 2.5f).toInt() || zoomLevel >= 24f)
 
-                    drawRect(
-                        color = v.editorSecondaryAccent.copy(alpha = 0.22f),
-                        topLeft = Offset(startX, 0f),
-                        size = Size(trimW, h)
-                    )
+                            val arr = peaks
+                            val isDetailRms = arr.size >= 300 && (arr.size % 3 == 0)
+                            val isMinMax = !isDetailRms && arr.size >= 100
+                            val cols = when {
+                                isDetailRms -> arr.size / 3
+                                isMinMax -> arr.size / 2
+                                else -> arr.size
+                            }
 
-                    val numGridLines = pad.stretchBeats.toInt().coerceIn(2, 16)
-                    for (g in 1 until numGridLines) {
-                        val gx = startX + (g.toFloat() / numGridLines.toFloat()) * trimW
-                        val isBarLine = (g % 4 == 0)
-                        drawLine(
-                            color = if (isBarLine) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.14f),
-                            start = Offset(gx, 0f),
-                            end = Offset(gx, h),
-                            strokeWidth = if (isBarLine) 1.5.dp.toPx() else 0.8.dp.toPx()
-                        )
-                    }
+                            val peakPath = Path()
+                            val rmsPath = Path()
+                            val zoomLinePath = Path()
+                            val pxCols = if (!isZoomedDetail && cols > 0 && w >= 4f) {
+                                cols.coerceAtMost(w.toInt().coerceIn(64, 1400))
+                            } else 0
 
-                    val arr = peaks
-                    if (arr.isNotEmpty()) {
-                        val isMinMax = arr.size >= 100
-                        val cols = if (isMinMax) arr.size / 2 else arr.size
-                        val stepX = w / cols.toFloat().coerceAtLeast(1f)
-                        val barW = (stepX * 0.8f).coerceAtLeast(1.5f)
-                        for (i in 0 until cols) {
-                            val x = i * stepX
-                            val inBounds = (x in startX..endX)
-                            val waveColor = if (inBounds) v.editorAccent else v.editorAccent.copy(alpha = 0.35f)
-                            if (isMinMax) {
-                                val minV = arr[i * 2]
-                                val maxV = arr[i * 2 + 1]
-                                val topY = midY - maxV * (h * 0.45f)
-                                val botY = midY - minV * (h * 0.45f)
+                            val spikeX = if (pxCols > 0) FloatArray(pxCols) else FloatArray(0)
+                            val spikeTop = if (pxCols > 0) FloatArray(pxCols) else FloatArray(0)
+                            val spikeBot = if (pxCols > 0) FloatArray(pxCols) else FloatArray(0)
+                            var spikeCount = 0
+
+                            if (detailSamples != null) {
+                                val stepX = w / (detailSamples.size - 1).coerceAtLeast(1).toFloat()
+                                zoomLinePath.moveTo(0f, midY - detailSamples[0].coerceIn(-1f, 1f) * ampScale)
+                                for (i in 1 until detailSamples.size) {
+                                    zoomLinePath.lineTo(i * stepX, midY - detailSamples[i].coerceIn(-1f, 1f) * ampScale)
+                                }
+                            } else if (pxCols > 1) {
+                                val stepX = w / (pxCols - 1).toFloat()
+                                val minArr = FloatArray(pxCols)
+                                val maxArr = FloatArray(pxCols)
+                                val rmsArr = FloatArray(pxCols)
+
+                                for (px in 0 until pxCols) {
+                                    val c0 = (px * cols) / pxCols
+                                    val c1 = (((px + 1) * cols) / pxCols).coerceAtLeast(c0 + 1).coerceAtMost(cols)
+                                    var bMin = 0f
+                                    var bMax = 0f
+                                    var bRms = 0f
+                                    for (c in c0 until c1) {
+                                        when {
+                                            isDetailRms -> {
+                                                val mn = arr[c * 3].coerceIn(-1f, 0f)
+                                                val mx = arr[c * 3 + 1].coerceIn(0f, 1f)
+                                                val rm = arr[c * 3 + 2].coerceIn(0f, 1f)
+                                                if (mn < bMin) bMin = mn
+                                                if (mx > bMax) bMax = mx
+                                                if (rm > bRms) bRms = rm
+                                            }
+                                            isMinMax -> {
+                                                val mn = arr[c * 2].coerceIn(-1f, 0f)
+                                                val mx = arr[c * 2 + 1].coerceIn(0f, 1f)
+                                                if (mn < bMin) bMin = mn
+                                                if (mx > bMax) bMax = mx
+                                                val est = (mx - mn) * 0.30f
+                                                if (est > bRms) bRms = est
+                                            }
+                                            else -> {
+                                                val a = abs(arr[c]).coerceIn(0f, 1f)
+                                                if (-a < bMin) bMin = -a
+                                                if (a > bMax) bMax = a
+                                                val est = a * 0.56f
+                                                if (est > bRms) bRms = est
+                                            }
+                                        }
+                                    }
+                                    minArr[px] = bMin
+                                    maxArr[px] = bMax
+                                    rmsArr[px] = bRms.coerceAtMost(maxOf(-bMin, bMax))
+                                }
+
+                                peakPath.moveTo(0f, midY - maxArr[0] * ampScale)
+                                for (px in 1 until pxCols) {
+                                    peakPath.lineTo(px * stepX, midY - maxArr[px] * ampScale)
+                                }
+                                for (px in pxCols - 1 downTo 0) {
+                                    peakPath.lineTo(px * stepX, midY - minArr[px] * ampScale)
+                                }
+                                peakPath.close()
+
+                                rmsPath.moveTo(0f, midY - rmsArr[0] * ampScale)
+                                for (px in 1 until pxCols) {
+                                    rmsPath.lineTo(px * stepX, midY - rmsArr[px] * ampScale)
+                                }
+                                for (px in pxCols - 1 downTo 0) {
+                                    rmsPath.lineTo(px * stepX, midY + rmsArr[px] * ampScale)
+                                }
+                                rmsPath.close()
+
+                                for (px in 0 until pxCols) {
+                                    val peakSpan = maxArr[px] - minArr[px]
+                                    if (peakSpan > rmsArr[px] * 2.15f + 0.03f) {
+                                        spikeX[spikeCount] = px * stepX
+                                        spikeTop[spikeCount] = midY - maxArr[px] * ampScale
+                                        spikeBot[spikeCount] = midY - minArr[px] * ampScale
+                                        spikeCount++
+                                    }
+                                }
+                            }
+
+                            val strokePeak = Stroke(width = 1.dp.toPx())
+                            val strokeZoom = Stroke(width = 1.6.dp.toPx())
+                            val dotRadiusPx = 2.6.dp.toPx()
+                            val hairlinePx = 1.dp.toPx()
+                            val accent = v.editorAccent
+                            val secAccent = v.editorSecondaryAccent
+                            val peakDimFill = accent.copy(alpha = 0.16f)
+                            val rmsDimFill = accent.copy(alpha = 0.30f)
+                            val peakActiveFill = accent.copy(alpha = 0.42f)
+                            val peakContourColor = accent.copy(alpha = 0.88f)
+                            val spikeColor = accent.copy(alpha = 0.72f)
+                            val centerLineColor = Color.White.copy(alpha = 0.18f)
+                            val coreHighlightColor = Color.White.copy(alpha = 0.22f)
+                            val trimTint = secAccent.copy(alpha = 0.16f)
+                            val trimLinePx = 2.dp.toPx()
+                            val barLinePx = 1.25.dp.toPx()
+                            val beatLinePx = 0.75.dp.toPx()
+                            val capW = 8.dp.toPx()
+                            val capH = 4.dp.toPx()
+
+                            onDrawBehind {
+                                val startX = ((startNorm - viewStartNow) / visSpanNow) * w
+                                val endX = ((endNorm - viewStartNow) / visSpanNow) * w
+                                val visTrimLeft = startX.coerceIn(0f, w)
+                                val visTrimRight = endX.coerceIn(visTrimLeft, w)
+                                val trimW = (visTrimRight - visTrimLeft).coerceAtLeast(0f)
+
                                 drawLine(
-                                    color = waveColor,
-                                    start = Offset(x, topY),
-                                    end = Offset(x, botY.coerceAtLeast(topY + 1.5f)),
-                                    strokeWidth = barW
+                                    color = centerLineColor,
+                                    start = Offset(0f, midY),
+                                    end = Offset(w, midY),
+                                    strokeWidth = 0.75.dp.toPx()
                                 )
-                            } else {
-                                val amp = arr[i] * (h * 0.44f)
-                                drawLine(
-                                    color = waveColor,
-                                    start = Offset(x, midY - amp),
-                                    end = Offset(x, midY + amp.coerceAtLeast(1.5f)),
-                                    strokeWidth = barW
-                                )
+
+                                if (trimW > 0f) {
+                                    drawRect(
+                                        color = trimTint,
+                                        topLeft = Offset(visTrimLeft, 0f),
+                                        size = Size(trimW, h)
+                                    )
+                                }
+
+                                if (detailSamples != null) {
+                                    drawPath(zoomLinePath, color = accent.copy(alpha = 0.35f), style = strokeZoom)
+                                    if (trimW > 0f) {
+                                        clipRect(left = visTrimLeft, top = 0f, right = visTrimRight, bottom = h) {
+                                            drawPath(zoomLinePath, color = accent, style = strokeZoom)
+                                            if (showSampleDots) {
+                                                val stepX = w / (detailSamples.size - 1).coerceAtLeast(1).toFloat()
+                                                // Subsample dot stride only if >140 dots so each Koala dot stays crisp & readable
+                                                val stride = (detailSamples.size / 140).coerceAtLeast(1)
+                                                var i = 0
+                                                while (i < detailSamples.size) {
+                                                    val dx = i * stepX
+                                                    val dy = midY - detailSamples[i].coerceIn(-1f, 1f) * ampScale
+                                                    drawCircle(Color.White, radius = dotRadiusPx, center = Offset(dx, dy))
+                                                    drawCircle(accent, radius = dotRadiusPx * 0.65f, center = Offset(dx, dy))
+                                                    i += stride
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (pxCols > 1) {
+                                    drawPath(peakPath, color = peakDimFill)
+                                    drawPath(rmsPath, color = rmsDimFill)
+
+                                    clipRect(left = visTrimLeft, top = 0f, right = visTrimRight, bottom = h) {
+                                        drawPath(peakPath, color = peakActiveFill)
+                                        drawPath(peakPath, color = peakContourColor, style = strokePeak)
+                                        drawPath(rmsPath, color = accent)
+                                        for (i in 0 until spikeCount) {
+                                            val sx = spikeX[i]
+                                            if (sx in visTrimLeft..visTrimRight) {
+                                                drawLine(
+                                                    color = spikeColor,
+                                                    start = Offset(sx, spikeTop[i]),
+                                                    end = Offset(sx, spikeBot[i]),
+                                                    strokeWidth = hairlinePx
+                                                )
+                                            }
+                                        }
+                                        drawLine(
+                                            color = coreHighlightColor,
+                                            start = Offset(visTrimLeft, midY),
+                                            end = Offset(visTrimRight, midY),
+                                            strokeWidth = 1.dp.toPx()
+                                        )
+                                    }
+                                }
+
+                                // Beat / bar grid lines inside trim region
+                                val numGridLines = pad.stretchBeats.toInt().coerceIn(2, 16)
+                                val fullTrimW = (endX - startX).coerceAtLeast(1f)
+                                for (g in 1 until numGridLines) {
+                                    val gx = startX + (g.toFloat() / numGridLines.toFloat()) * fullTrimW
+                                    if (gx in 0f..w) {
+                                        val isBarLine = (g % 4 == 0)
+                                        drawLine(
+                                            color = if (isBarLine) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.12f),
+                                            start = Offset(gx, 0f),
+                                            end = Offset(gx, h),
+                                            strokeWidth = if (isBarLine) barLinePx else beatLinePx
+                                        )
+                                    }
+                                }
+
+                                if (startX in 0f..w) {
+                                    drawLine(secAccent, Offset(startX, 0f), Offset(startX, h), strokeWidth = trimLinePx)
+                                    drawRect(secAccent, Offset(startX, 0f), Size(capW, capH))
+                                    drawRect(secAccent, Offset(startX, h - capH), Size(capW, capH))
+                                }
+                                if (endX in 0f..w) {
+                                    drawLine(secAccent, Offset(endX, 0f), Offset(endX, h), strokeWidth = trimLinePx)
+                                    drawRect(secAccent, Offset((endX - capW).coerceAtLeast(0f), 0f), Size(capW, capH))
+                                    drawRect(secAccent, Offset((endX - capW).coerceAtLeast(0f), h - capH), Size(capW, capH))
+                                }
                             }
                         }
+                )
+                if (zoomLevel > 1.05f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .border(1.dp, v.editorAccent.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                            .clickable {
+                                zoomLevel = 1f
+                                viewOffsetNorm = 0f
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("inline_zoom_reset_chip")
+                    ) {
+                        Text(
+                            text = if (zoomLevel >= 24f) "${zoomLevel.toInt()}x • PTS  ↺" else "${zoomLevel.toInt()}x  ↺",
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = v.editorAccent
+                        )
                     }
-
-                    drawLine(v.editorSecondaryAccent, Offset(startX, 0f), Offset(startX, h), strokeWidth = 2.5.dp.toPx())
-                    drawLine(v.editorSecondaryAccent, Offset(endX, 0f), Offset(endX, h), strokeWidth = 2.5.dp.toPx())
                 }
-                // Isolated sibling Canvas for playhead so 240-bar waveform NEVER redraws per frame!
+                // Isolated sibling Canvas for playhead mapped to zoomed viewport
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val ph = playhead
-                    if (ph in 0f..1f) {
-                        val px = ph * size.width
+                    if (ph in viewStartNow..viewEndNow) {
+                        val px = ((ph - viewStartNow) / visSpanNow) * size.width
                         drawLine(Color.White, Offset(px, 0f), Offset(px, size.height), strokeWidth = 2.dp.toPx())
                     }
                 }
@@ -985,17 +1276,50 @@ private fun InlineSampleEditorPane(
                     DropdownMenu(
                         expanded = showBarsMenu,
                         onDismissRequest = { showBarsMenu = false },
-                        containerColor = RetroPanelBg
+                        containerColor = v.bgPanel
                     ) {
+                        SmartStretchMode.entries.forEach { sm ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "${sm.label} • ${sm.hint}",
+                                        fontFamily = v.bodyFont,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = if (smartStretchMode == sm) v.accentPrimary else v.textPrimary
+                                    )
+                                },
+                                onClick = {
+                                    smartStretchMode = sm
+                                    when (sm) {
+                                        SmartStretchMode.RESAMPLE -> {
+                                            NativeEngine.setPadStretchEnabled(pad.index, false)
+                                            onUpdatePad(pad.copy(stretchEnabled = false))
+                                        }
+                                        SmartStretchMode.AUTO_BEAT -> {
+                                            val autoBeats = suggestSmartStretchBeats(pad.durationSec, bpm)
+                                            NativeEngine.setPadStretchBeats(pad.index, autoBeats)
+                                            NativeEngine.setPadStretchEnabled(pad.index, true)
+                                            onUpdatePad(pad.copy(stretchBeats = autoBeats, stretchEnabled = true))
+                                        }
+                                        SmartStretchMode.STRETCH, SmartStretchMode.GRANULAR -> {
+                                            NativeEngine.setPadStretchEnabled(pad.index, true)
+                                            onUpdatePad(pad.copy(stretchEnabled = true))
+                                        }
+                                    }
+                                    showBarsMenu = false
+                                }
+                            )
+                        }
                         STRETCH_BAR_OPTIONS.forEach { (beats, title) ->
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         text = "$title (${bpm.toInt()} BPM)",
-                                        fontFamily = HelveticaFontFamily,
+                                        fontFamily = v.bodyFont,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
-                                        color = if (abs(pad.stretchBeats - beats) < 0.1f) v.editorAccent else RetroTextPrimary
+                                        color = if (abs(pad.stretchBeats - beats) < 0.1f) v.editorAccent else v.textPrimary
                                     )
                                 },
                                 onClick = {
@@ -1004,6 +1328,7 @@ private fun InlineSampleEditorPane(
                                     if (!pad.stretchEnabled) {
                                         NativeEngine.setPadStretchEnabled(pad.index, true)
                                     }
+                                    smartStretchMode = SmartStretchMode.STRETCH
                                     onUpdatePad(pad.copy(stretchBeats = beats, stretchEnabled = true))
                                 }
                             )
@@ -1021,11 +1346,12 @@ private fun InlineSampleEditorPane(
             }
         }
 
-        // Bottom Button Strip: [MODE] [STRETCH] [TOOLS]
+        // Horizontally scrollable Bottom Button Strip: [MODE] [STRETCH] [SC] [TOOLS]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .height(48.dp)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1036,7 +1362,7 @@ private fun InlineSampleEditorPane(
             }
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .sizeIn(minWidth = 58.dp)
                     .minimumInteractiveComponentSize()
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(v.cornerRadiusDp))
@@ -1045,6 +1371,7 @@ private fun InlineSampleEditorPane(
                         NativeEngine.setPadMode(pad.index, nextMode)
                         onUpdatePad(pad.copy(mode = nextMode))
                     }
+                    .padding(horizontal = 8.dp)
                     .testTag("inline_mode_btn"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1064,30 +1391,75 @@ private fun InlineSampleEditorPane(
 
             Box(
                 modifier = Modifier
-                    .weight(1.15f)
+                    .sizeIn(minWidth = 68.dp)
                     .minimumInteractiveComponentSize()
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(v.cornerRadiusDp))
                     .background(if (pad.stretchEnabled) v.editorSecondaryAccent else v.editorControlSurface)
                     .clickable {
-                        val next = !pad.stretchEnabled
-                        NativeEngine.setPadStretchEnabled(pad.index, next)
-                        onUpdatePad(pad.copy(stretchEnabled = next))
+                        val modes = SmartStretchMode.entries
+                        val nextModeEnum = modes[(modes.indexOf(smartStretchMode) + 1) % modes.size]
+                        smartStretchMode = nextModeEnum
+                        when (nextModeEnum) {
+                            SmartStretchMode.RESAMPLE -> {
+                                NativeEngine.setPadStretchEnabled(pad.index, false)
+                                onUpdatePad(pad.copy(stretchEnabled = false))
+                            }
+                            SmartStretchMode.AUTO_BEAT -> {
+                                val autoBeats = suggestSmartStretchBeats(pad.durationSec, bpm)
+                                NativeEngine.setPadStretchBeats(pad.index, autoBeats)
+                                NativeEngine.setPadStretchEnabled(pad.index, true)
+                                onUpdatePad(pad.copy(stretchBeats = autoBeats, stretchEnabled = true))
+                            }
+                            SmartStretchMode.STRETCH, SmartStretchMode.GRANULAR -> {
+                                NativeEngine.setPadStretchEnabled(pad.index, true)
+                                onUpdatePad(pad.copy(stretchEnabled = true))
+                            }
+                        }
                     }
+                    .padding(horizontal = 8.dp)
                     .testTag("inline_stretch_btn"),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "STRETCH",
-                    fontFamily = HelveticaFontFamily,
+                    text = if (pad.stretchEnabled) smartStretchMode.label else "STRETCH",
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
                     color = if (pad.stretchEnabled) Color.White else v.editorSecondaryAccent,
                     maxLines = 1
                 )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            // Per-Pad Mini Sidechain button (Duck + Mask + Adaptive Gullfoss EQ)
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 54.dp)
+                    .minimumInteractiveComponentSize()
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(v.cornerRadiusDp))
+                    .background(if (scActive) v.editorAccent.copy(alpha = 0.22f) else v.editorControlSurface)
+                    .border(
+                        width = if (scActive) 1.dp else 0.dp,
+                        color = if (scActive) v.editorAccent else Color.Transparent,
+                        shape = RoundedCornerShape(v.cornerRadiusDp)
+                    )
+                    .clickable { showSidechainPopup = true }
+                    .padding(horizontal = 8.dp)
+                    .testTag("inline_sc_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (scGr > 0.04f) "SC ${(scGr * 100).toInt()}" else if (scActive) "SC •" else "SC",
+                    fontFamily = HelveticaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    color = if (scActive) v.editorAccent else v.editorSecondaryAccent,
+                    maxLines = 1
+                )
+            }
+
+            Box(modifier = Modifier.sizeIn(minWidth = 58.dp).fillMaxHeight()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1095,6 +1467,7 @@ private fun InlineSampleEditorPane(
                         .clip(RoundedCornerShape(v.cornerRadiusDp))
                         .background(v.editorControlSurface)
                         .clickable { showToolsMenu = true }
+                        .padding(horizontal = 8.dp)
                         .testTag("inline_tools_btn"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1111,77 +1484,81 @@ private fun InlineSampleEditorPane(
                 DropdownMenu(
                     expanded = showToolsMenu,
                     onDismissRequest = { showToolsMenu = false },
-                    containerColor = RetroPanelBg
+                    containerColor = v.bgPopup
                 ) {
                     DropdownMenuItem(
-                        text = { Text("FULL WAVE EDITOR", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = v.editorAccent) },
+                        text = { Text("FULL WAVE EDITOR", fontFamily = v.bodyFont, fontSize = 11.sp, color = v.editorAccent) },
                         onClick = {
                             showToolsMenu = false
                             onRequestFullWaveEdit()
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("NORMALIZE", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = RetroTextPrimary) },
+                        text = { Text("NORMALIZE", fontFamily = v.bodyFont, fontSize = 11.sp, color = v.textPrimary) },
                         onClick = {
                             showToolsMenu = false
                             scope.launch(Dispatchers.Default) {
                                 if (NativeEngine.normalizeSample(pad.index)) {
-                                    val newWf = NativeEngine.getWaveformPeaks(pad.index, 240)
+                                    val newWf = fetchDetailedWaveform(pad.index)
+                                    val thumbWf = NativeEngine.getWaveformPeaks(pad.index, 64)
                                     withContext(Dispatchers.Main) {
                                         if (newWf != null) peaks = newWf
-                                        onUpdatePad(pad.copy(waveform = newWf ?: pad.waveform))
+                                        onUpdatePad(pad.copy(waveform = thumbWf ?: pad.waveform))
                                     }
                                 }
                             }
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("REVERSE", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = RetroTextPrimary) },
+                        text = { Text("REVERSE", fontFamily = v.bodyFont, fontSize = 11.sp, color = v.textPrimary) },
                         onClick = {
                             showToolsMenu = false
                             scope.launch(Dispatchers.Default) {
                                 if (NativeEngine.reverseSample(pad.index)) {
-                                    val newWf = NativeEngine.getWaveformPeaks(pad.index, 240)
+                                    val newWf = fetchDetailedWaveform(pad.index)
+                                    val thumbWf = NativeEngine.getWaveformPeaks(pad.index, 64)
                                     withContext(Dispatchers.Main) {
                                         if (newWf != null) peaks = newWf
-                                        onUpdatePad(pad.copy(waveform = newWf ?: pad.waveform))
+                                        onUpdatePad(pad.copy(waveform = thumbWf ?: pad.waveform))
                                     }
                                 }
                             }
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("FADE IN", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = RetroTextPrimary) },
+                        text = { Text("FADE IN", fontFamily = v.bodyFont, fontSize = 11.sp, color = v.textPrimary) },
                         onClick = {
                             showToolsMenu = false
                             scope.launch(Dispatchers.Default) {
                                 if (NativeEngine.fadeSample(pad.index, true, 2400)) {
-                                    val newWf = NativeEngine.getWaveformPeaks(pad.index, 240)
+                                    val newWf = fetchDetailedWaveform(pad.index)
+                                    val thumbWf = NativeEngine.getWaveformPeaks(pad.index, 64)
                                     withContext(Dispatchers.Main) {
                                         if (newWf != null) peaks = newWf
-                                        onUpdatePad(pad.copy(waveform = newWf ?: pad.waveform))
+                                        onUpdatePad(pad.copy(waveform = thumbWf ?: pad.waveform))
                                     }
                                 }
                             }
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("FADE OUT", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = RetroTextPrimary) },
+                        text = { Text("FADE OUT", fontFamily = v.bodyFont, fontSize = 11.sp, color = v.textPrimary) },
                         onClick = {
                             showToolsMenu = false
                             scope.launch(Dispatchers.Default) {
                                 if (NativeEngine.fadeSample(pad.index, false, 3600)) {
-                                    val newWf = NativeEngine.getWaveformPeaks(pad.index, 240)
+                                    val newWf = fetchDetailedWaveform(pad.index)
+                                    val thumbWf = NativeEngine.getWaveformPeaks(pad.index, 64)
                                     withContext(Dispatchers.Main) {
                                         if (newWf != null) peaks = newWf
-                                        onUpdatePad(pad.copy(waveform = newWf ?: pad.waveform))
+                                        onUpdatePad(pad.copy(waveform = thumbWf ?: pad.waveform))
                                     }
                                 }
                             }
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("REPLACE AUDIO FILE", fontFamily = HelveticaFontFamily, fontSize = 11.sp, color = v.editorSecondaryAccent) },
+                        text = { Text("REPLACE AUDIO FILE", fontFamily = v.bodyFont, fontSize = 11.sp, color = v.editorSecondaryAccent) },
                         onClick = {
                             showToolsMenu = false
                             onRequestImportAudio()
@@ -1190,6 +1567,18 @@ private fun InlineSampleEditorPane(
                 }
             }
         }
+    }
+
+    if (showSidechainPopup) {
+        PadMiniSidechainPopup(
+            targetPadIndex = pad.index,
+            onStateChanged = {
+                val mask = NativeEngine.getPadSidechainMask(pad.index)
+                val p = NativeEngine.getPadSidechainParams(pad.index)
+                scActive = (mask != 0L && (p[0] > 0.01f || p[2] > 0.01f)) || p[3] > 0.01f
+            },
+            onDismiss = { showSidechainPopup = false }
+        )
     }
 }
 
@@ -1230,6 +1619,13 @@ private fun InlineMixEqPane(
     var activeBand by remember { mutableIntStateOf(1) }
     var popupBandIndex by remember { mutableStateOf<Int?>(null) }
     var showBusDropdown by remember { mutableStateOf(false) }
+    var showAdsrPane by remember { mutableStateOf(false) }
+    // User-added custom parametric peaking bands via double-tap (freq, gainDb, q)
+    val extraBands = remember(pad.index) { mutableStateListOf<Triple<Float, Float, Float>>() }
+    var activeExtraBand by remember(pad.index) { mutableIntStateOf(-1) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapX by remember { mutableFloatStateOf(-999f) }
+    var lastTapY by remember { mutableFloatStateOf(-999f) }
 
     // Zero-allocation real-time FFT + Pro-Q 4 dynamic/mask telemetry buffers
     val telemetryRaw = remember { FloatArray(134) }
@@ -1268,10 +1664,27 @@ private fun InlineMixEqPane(
     }
 
     // Display-synced 60/120fps telemetry polling (invalidates ONLY Canvas draw phase!)
+    // Automatically sleeps while audio is silent so idle EQ tabs burn near-zero CPU/GPU on mid-range phones.
     LaunchedEffect(pad.index) {
         if (!NativeEngine.isAvailable) return@LaunchedEffect
         var lastNanos = 0L
+        var idleFrames = 0
         while (isActive) {
+            if (idleFrames >= 12) {
+                delay(48L)
+                if (NativeEngine.readLiveEqTelemetry(telemetryRaw)) {
+                    var rawEnergy = 0f
+                    for (i in 0 until 134) {
+                        val a = abs(telemetryRaw[i])
+                        if (a > rawEnergy) rawEnergy = a
+                    }
+                    if (rawEnergy > 0.002f) {
+                        idleFrames = 0
+                        lastNanos = 0L
+                    }
+                }
+                continue
+            }
             withFrameNanos { nanos ->
                 val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) * 1e-9f).coerceIn(0.004f, 0.1f)
                 lastNanos = nanos
@@ -1279,17 +1692,31 @@ private fun InlineMixEqPane(
                     applySpectrumBallistics(smoothPre, telemetryRaw, 0, dt)
                     applySpectrumBallistics(smoothPost, telemetryRaw, 64, dt)
                     val meterAlpha = (1f - exp(-dt * 26f)).coerceIn(0.05f, 1f)
+                    var peakEnergy = 0f
+                    for (i in 0 until 64) {
+                        if (smoothPre[i] > peakEnergy) peakEnergy = smoothPre[i]
+                        if (smoothPost[i] > peakEnergy) peakEnergy = smoothPost[i]
+                    }
                     for (b in 0..2) {
                         val targetD = telemetryRaw[128 + b]
                         val targetM = telemetryRaw[131 + b]
                         liveDynDb[b] += (targetD - liveDynDb[b]) * meterAlpha
                         liveMaskDb[b] += (targetM - liveMaskDb[b]) * meterAlpha
+                        if (abs(liveDynDb[b]) > peakEnergy) peakEnergy = abs(liveDynDb[b])
+                        if (abs(liveMaskDb[b]) > peakEnergy) peakEnergy = abs(liveMaskDb[b])
                     }
                     popupBandIndex?.let { bIdx ->
                         popupLiveDyn = liveDynDb[bIdx]
                         popupLiveMask = liveMaskDb[bIdx]
                     }
+                    if (peakEnergy < 0.002f) {
+                        idleFrames++
+                    } else {
+                        idleFrames = 0
+                    }
                     frameTick = nanos
+                } else {
+                    idleFrames++
                 }
             }
         }
@@ -1336,13 +1763,23 @@ private fun InlineMixEqPane(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        if (showAdsrPane) {
+            RetroAdsrEnvelopeEditor(
+                pad = pad,
+                compact = true,
+                onUpdatePad = onUpdatePad,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        } else {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color.Black)
-                .border(1.dp, Color.Black, RoundedCornerShape(6.dp))
+                .background(v.bgPanelDeep)
+                .border(1.dp, v.borderColor, RoundedCornerShape(6.dp))
                 .testTag("inline_eq_graph")
         ) {
             Canvas(
@@ -1379,17 +1816,49 @@ private fun InlineMixEqPane(
                             val dM = hypotSq(down.position.x - mx, down.position.y - my)
                             val dH = hypotSq(down.position.x - hx, down.position.y - hy)
 
+                            // Check custom double-tap-created peaking bands first if tapped close
+                            var pickedExtra = -1
+                            var bestExtraDist = 36f * 36f
+                            for (i in extraBands.indices) {
+                                val b = extraBands[i]
+                                val bx = freqToX(b.first, w)
+                                val by = gainToY(b.second, h)
+                                val d = hypotSq(down.position.x - bx, down.position.y - by)
+                                if (d < bestExtraDist) {
+                                    bestExtraDist = d
+                                    pickedExtra = i
+                                }
+                            }
+
                             val picked = when {
+                                pickedExtra >= 0 -> 100 + pickedExtra
                                 dL <= dM && dL <= dH -> 0
                                 dM <= dH -> 1
                                 else -> 2
                             }
-                            activeBand = picked
+                            if (pickedExtra >= 0) {
+                                activeExtraBand = pickedExtra
+                            } else {
+                                activeExtraBand = -1
+                                activeBand = picked
+                            }
 
                             val downPos = down.position
                             val downTime = down.uptimeMillis
                             var movedFar = false
                             var openedPopup = false
+                            var lastSentFreq = when {
+                                pickedExtra >= 0 -> extraBands[pickedExtra].first
+                                picked == 0 -> lowFreq
+                                picked == 1 -> midFreq
+                                else -> highFreq
+                            }
+                            var lastSentGain = when {
+                                pickedExtra >= 0 -> extraBands[pickedExtra].second
+                                picked == 0 -> lowGain
+                                picked == 1 -> midGain
+                                else -> highGain
+                            }
 
                             while (true) {
                                 val evt = awaitPointerEvent()
@@ -1400,8 +1869,8 @@ private fun InlineMixEqPane(
                                     val distSq = hypotSq(dx, dy)
                                     if (distSq > 64f) movedFar = true
 
-                                    // Stationary hold on EQ band pin (~500ms) opens Pro-Q Mini Dynamic/Mask popup
-                                    if (!movedFar && !openedPopup && (ch.uptimeMillis - downTime) >= 500L) {
+                                    // Stationary hold on core EQ band pin (~500ms) opens Pro-Q Mini Dynamic/Mask popup
+                                    if (pickedExtra < 0 && !movedFar && !openedPopup && (ch.uptimeMillis - downTime) >= 500L) {
                                         openedPopup = true
                                         popupBandIndex = picked
                                         ch.consume()
@@ -1412,28 +1881,93 @@ private fun InlineMixEqPane(
                                         ch.consume()
                                         val newF = xToFreq(ch.position.x, w)
                                         val newG = yToGain(ch.position.y, h)
-                                        when (picked) {
-                                            0 -> {
-                                                lowFreq = newF.coerceIn(30f, 450f)
-                                                lowGain = newG
-                                                NativeEngine.setPadEqLow(pad.index, lowFreq, lowGain)
+                                        if (pickedExtra >= 0 && pickedExtra < extraBands.size) {
+                                            val prevQ = extraBands[pickedExtra].third
+                                            val cf = newF.coerceIn(40f, 16000f)
+                                            extraBands[pickedExtra] = Triple(cf, newG, prevQ)
+                                            // Drive the closest core DSP band subtly in real time for live audio response
+                                            when {
+                                                cf < 280f -> NativeEngine.setPadEqLow(pad.index, cf.coerceIn(30f, 450f), (lowGain + newG * 0.5f).coerceIn(-15f, 15f))
+                                                cf > 3200f -> NativeEngine.setPadEqHigh(pad.index, cf.coerceIn(1500f, 16000f), (highGain + newG * 0.5f).coerceIn(-15f, 15f))
+                                                else -> NativeEngine.setPadEqMid(pad.index, cf.coerceIn(120f, 6500f), (midGain + newG * 0.5f).coerceIn(-15f, 15f), midQ)
                                             }
-                                            1 -> {
-                                                midFreq = newF.coerceIn(120f, 6500f)
-                                                midGain = newG
-                                                NativeEngine.setPadEqMid(pad.index, midFreq, midGain, midQ)
-                                            }
-                                            else -> {
-                                                highFreq = newF.coerceIn(1500f, 16000f)
-                                                highGain = newG
-                                                NativeEngine.setPadEqHigh(pad.index, highFreq, highGain)
+                                        } else {
+                                            when (picked) {
+                                                0 -> {
+                                                    val cf = newF.coerceIn(30f, 450f)
+                                                    lowFreq = cf
+                                                    lowGain = newG
+                                                    if (abs(cf - lastSentFreq) > 0.35f || abs(newG - lastSentGain) > 0.04f) {
+                                                        lastSentFreq = cf
+                                                        lastSentGain = newG
+                                                        NativeEngine.setPadEqLow(pad.index, cf, newG)
+                                                    }
+                                                }
+                                                1 -> {
+                                                    val cf = newF.coerceIn(120f, 6500f)
+                                                    midFreq = cf
+                                                    midGain = newG
+                                                    if (abs(cf - lastSentFreq) > 0.35f || abs(newG - lastSentGain) > 0.04f) {
+                                                        lastSentFreq = cf
+                                                        lastSentGain = newG
+                                                        NativeEngine.setPadEqMid(pad.index, cf, newG, midQ)
+                                                    }
+                                                }
+                                                else -> {
+                                                    val cf = newF.coerceIn(1500f, 16000f)
+                                                    highFreq = cf
+                                                    highGain = newG
+                                                    if (abs(cf - lastSentFreq) > 0.35f || abs(newG - lastSentGain) > 0.04f) {
+                                                        lastSentFreq = cf
+                                                        lastSentGain = newG
+                                                        NativeEngine.setPadEqHigh(pad.index, cf, newG)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 } else {
-                                    if (!openedPopup && !movedFar && (ch.uptimeMillis - downTime) >= 480L) {
+                                    // Detect quick double-tap to CREATE a new parametric band (or DELETE custom band)
+                                    val isQuickTap = !movedFar && !openedPopup && (ch.uptimeMillis - downTime) < 320L
+                                    if (isQuickTap) {
+                                        val sincePrev = ch.uptimeMillis - lastTapTimeMs
+                                        val distPrev = hypotSq(downPos.x - lastTapX, downPos.y - lastTapY)
+                                        if (sincePrev in 40L..340L && distPrev < 48f * 48f) {
+                                            if (pickedExtra >= 0 && pickedExtra < extraBands.size) {
+                                                extraBands.removeAt(pickedExtra)
+                                                activeExtraBand = -1
+                                            } else if (extraBands.size < 6) {
+                                                val spawnF = xToFreq(downPos.x, w).coerceIn(40f, 16000f)
+                                                val spawnG = yToGain(downPos.y, h).coerceIn(-12f, 12f)
+                                                extraBands.add(Triple(spawnF, spawnG, 1.4f))
+                                                activeExtraBand = extraBands.lastIndex
+                                                // Engage live audio right away
+                                                when {
+                                                    spawnF < 280f -> NativeEngine.setPadEqLow(pad.index, spawnF.coerceIn(30f, 450f), (lowGain + spawnG * 0.5f).coerceIn(-15f, 15f))
+                                                    spawnF > 3200f -> NativeEngine.setPadEqHigh(pad.index, spawnF.coerceIn(1500f, 16000f), (highGain + spawnG * 0.5f).coerceIn(-15f, 15f))
+                                                    else -> NativeEngine.setPadEqMid(pad.index, spawnF.coerceIn(120f, 6500f), (midGain + spawnG * 0.5f).coerceIn(-15f, 15f), midQ)
+                                                }
+                                            }
+                                            lastTapTimeMs = 0L
+                                            break
+                                        } else {
+                                            lastTapTimeMs = ch.uptimeMillis
+                                            lastTapX = downPos.x
+                                            lastTapY = downPos.y
+                                        }
+                                    }
+
+                                    // Flush final exact drag coordinates on release
+                                    if (!openedPopup && movedFar && pickedExtra < 0) {
+                                        when (picked) {
+                                            0 -> NativeEngine.setPadEqLow(pad.index, lowFreq, lowGain)
+                                            1 -> NativeEngine.setPadEqMid(pad.index, midFreq, midGain, midQ)
+                                            else -> NativeEngine.setPadEqHigh(pad.index, highFreq, highGain)
+                                        }
+                                    }
+                                    if (pickedExtra < 0 && !openedPopup && !movedFar && (ch.uptimeMillis - downTime) >= 480L) {
                                         popupBandIndex = picked
-                                    } else if (!openedPopup) {
+                                    } else if (!openedPopup && pickedExtra < 0) {
                                         pushEqCommit()
                                     }
                                     break
@@ -1543,7 +2077,8 @@ private fun InlineMixEqPane(
                     drawPath(maskCutFill, color = maskTint.copy(alpha = 0.34f))
                 }
 
-                // 4. Static EQ Curve + Fill
+                // 4. Static EQ Curve + Fill (Core 3 + custom double-tap peaking bands)
+                val extraCoeffs = extraBands.map { (ef, eg, eq) -> computePeakingCoeffs(ef, eg, eq, sr) }
                 curvePath.reset(); fillPath.reset()
                 val zeroY = gainToY(0f)
                 fillPath.moveTo(0f, zeroY)
@@ -1551,11 +2086,16 @@ private fun InlineMixEqPane(
                 for (i in 0..steps) {
                     val t = i.toFloat() / steps.toFloat()
                     val f = exp(logMin + t * (logMax - logMin))
-                    val dbTotal = if (eqEnabled) {
+                    var dbTotal = if (eqEnabled) {
                         biquadMagDb(lowCoeffs, f, sr) +
                             biquadMagDb(midCoeffs, f, sr) +
                             biquadMagDb(highCoeffs, f, sr)
                     } else 0f
+                    if (eqEnabled) {
+                        for (ec in extraCoeffs) {
+                            dbTotal += biquadMagDb(ec, f, sr)
+                        }
+                    }
                     val px = t * w
                     val py = gainToY(dbTotal)
                     if (i == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
@@ -1563,8 +2103,8 @@ private fun InlineMixEqPane(
                 }
                 fillPath.lineTo(w, zeroY); fillPath.close()
 
-                val curveColor = if (eqEnabled) v.editorSecondaryAccent else Color.Gray
-                drawPath(fillPath, color = curveColor.copy(alpha = 0.18f))
+                val curveColor = if (eqEnabled) v.editorSecondaryAccent else v.textSecondary
+                drawPath(fillPath, color = curveColor.copy(alpha = 0.20f))
                 drawPath(curvePath, color = curveColor, style = Stroke(width = 2.dp.toPx()))
 
                 // 5. Real-time Animated Dynamic + Mask Deflected Curve (FabFilter Pro-Q 4 style!)
@@ -1656,8 +2196,30 @@ private fun InlineMixEqPane(
                         center = pt
                     )
                     drawCircle(
-                        color = if (eqEnabled) v.editorAccent else Color.LightGray,
+                        color = if (eqEnabled) v.editorAccent else v.textSecondary,
                         radius = 4.5.dp.toPx(),
+                        center = pt
+                    )
+                }
+
+                // 7. User-added Custom Parametric Peaking Pins (double-tap empty space to add, double-tap pin to remove)
+                for (i in extraBands.indices) {
+                    val b = extraBands[i]
+                    val pt = Offset(freqToX(b.first), gainToY(b.second))
+                    val isSel = i == activeExtraBand
+                    drawCircle(
+                        color = v.accentSecondary.copy(alpha = if (isSel) 0.36f else 0.20f),
+                        radius = if (isSel) 13.dp.toPx() else 9.5.dp.toPx(),
+                        center = pt
+                    )
+                    drawCircle(
+                        color = v.accentSecondary,
+                        radius = 4.2.dp.toPx(),
+                        center = pt
+                    )
+                    drawCircle(
+                        color = v.textPrimary,
+                        radius = 1.6.dp.toPx(),
                         center = pt
                     )
                 }
@@ -1716,6 +2278,7 @@ private fun InlineMixEqPane(
                 )
             }
         }
+        }
 
         Row(
             modifier = Modifier
@@ -1724,6 +2287,33 @@ private fun InlineMixEqPane(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // EQ / ADSR quick sub-mode toggle (48dp touch height)
+            Box(
+                modifier = Modifier
+                    .weight(0.75f)
+                    .minimumInteractiveComponentSize()
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(v.cornerRadiusDp))
+                    .background(if (showAdsrPane) Color(0xFF42F584).copy(alpha = 0.24f) else v.editorControlSurface)
+                    .border(
+                        1.dp,
+                        if (showAdsrPane) Color(0xFF42F584) else Color.Transparent,
+                        RoundedCornerShape(v.cornerRadiusDp)
+                    )
+                    .clickable { showAdsrPane = !showAdsrPane }
+                    .testTag("inline_mix_adsr_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (showAdsrPane) "EQ 3" else "ADSR",
+                    fontFamily = HelveticaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    color = if (showAdsrPane) Color(0xFF42F584) else v.editorSecondaryAccent,
+                    maxLines = 1
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1813,16 +2403,16 @@ private fun InlineMixEqPane(
                 DropdownMenu(
                     expanded = showBusDropdown,
                     onDismissRequest = { showBusDropdown = false },
-                    containerColor = RetroPanelBg
+                    containerColor = v.bgPopup
                 ) {
                     DropdownMenuItem(
                         text = {
                             Text(
                                 text = "MAIN (Direct Out)",
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = v.bodyFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp,
-                                color = if (pad.mixerChannel < 0) v.editorAccent else RetroTextPrimary
+                                color = if (pad.mixerChannel < 0) v.editorAccent else v.textPrimary
                             )
                         },
                         onClick = {
@@ -1836,10 +2426,10 @@ private fun InlineMixEqPane(
                             text = {
                                 Text(
                                     text = "CH ${ch + 1} (Mixer Bus ${ch + 1})",
-                                    fontFamily = HelveticaFontFamily,
+                                    fontFamily = v.bodyFont,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,
-                                    color = if (pad.mixerChannel == ch) v.editorAccent else RetroTextPrimary
+                                    color = if (pad.mixerChannel == ch) v.editorAccent else v.textPrimary
                                 )
                             },
                             onClick = {

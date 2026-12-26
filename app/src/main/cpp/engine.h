@@ -11,12 +11,19 @@
 #include <vector>
 #include <string>
 #include "LockFreeQueue.h"
+#include "SpfcRingBuffer.h"
+#include "SimdMix.h"
+#include "StaticMemoryPool.h"
+#include "ThreadAffinity.h"
 #include "dsp_modules.h"
+#include "rust_bridge.h"
+#include "synfonex_dsp.h"
+#include "zampler_rack_dsp.h"
 
 constexpr size_t VOICE_POOL_SIZE = 48;
 constexpr size_t NUM_PADS = 64;
 constexpr size_t MAX_BUILTIN_SAMPLES = 16;
-constexpr size_t MAX_COMMANDS_PER_BLOCK = 64;
+constexpr size_t MAX_COMMANDS_PER_BLOCK = 128;
 constexpr size_t MAX_PARAMS = 64;
 
 constexpr size_t MAX_STEPS = 256;
@@ -35,7 +42,8 @@ enum class EnvelopeState : uint8_t {
     ATTACK = 1,
     SUSTAIN = 2,
     RELEASE = 3,
-    FAST_RELEASE = 4 // 2ms clickless choke/steal fade-out
+    FAST_RELEASE = 4, // 2ms clickless choke/steal fade-out
+    DECAY = 5
 };
 
 enum class CommandType : uint8_t {
@@ -93,7 +101,11 @@ enum PadParamId : uint8_t {
     PAD_PARAM_EQ_HIGH_DYN_THRESH = 41,
     PAD_PARAM_EQ_HIGH_DYN_RANGE = 42,
     PAD_PARAM_EQ_HIGH_MASK = 43,
-    PAD_PARAM_EQ_HIGH_MASK_SENS = 44
+    PAD_PARAM_EQ_HIGH_MASK_SENS = 44,
+    PAD_PARAM_DECAY = 45,          // ms (5..4000)
+    PAD_PARAM_SUSTAIN = 46,        // 0.0..1.0
+    PAD_PARAM_FILTER_CUTOFF = 47,  // Hz (40..20000)
+    PAD_PARAM_FILTER_RES = 48      // 0.0..0.92
 };
 
 // Global Parameter IDs for setParam(id, value)
@@ -196,7 +208,11 @@ struct PadConfig {
     float pitchSemitones{0.0f};
     PlayMode mode{PlayMode::OneShot};
     float attackMs{2.0f};   // Minimum 2 ms to prevent clicks
+    float decayMs{250.0f};  // ADSR decay time
+    float sustain{1.0f};    // ADSR sustain level (0..1)
     float releaseMs{45.0f}; // Minimum 2 ms
+    float filterCutoffHz{20000.0f}; // Per-pad LP filter (20k = bypass)
+    float filterRes{0.0f};          // Per-pad filter resonance (0..0.92)
     int8_t chokeGroup{-1};  // -1: none, 0+: exclusive choke group
     int8_t mixerChannel{-1}; // -1: MAIN, 0..9: Mixer CH 1..CH 10
     bool stretchEnabled{false};
@@ -213,7 +229,12 @@ struct Voice {
     double position{0.0};
     double increment{1.0};
     double pitchIncrement{1.0};
+    double targetPitchIncrement{1.0};
+    double baseSrRatio{1.0};
     float pitchSemitones{0.0f};
+    float extraPitchSemitones{0.0f};
+    float voiceVelocity{1.0f};
+    float pitchSmoothingRate{0.012f};
     float engineSampleRate{48000.0f};
     int32_t startFrame{0};
     int32_t endFrame{0};
@@ -229,6 +250,8 @@ struct Voice {
     EnvelopeState envelopeState{EnvelopeState::OFF};
     float envelopeLevel{0.0f};
     float attackStep{0.01f};
+    float decayStep{0.001f};
+    float sustainLevel{1.0f};
     float releaseStep{0.01f};
     float fastReleaseStep{0.01f};
 
@@ -249,7 +272,12 @@ struct Voice {
         position = 0.0;
         increment = 1.0;
         pitchIncrement = 1.0;
+        targetPitchIncrement = 1.0;
+        baseSrRatio = 1.0;
         pitchSemitones = 0.0f;
+        extraPitchSemitones = 0.0f;
+        voiceVelocity = 1.0f;
+        pitchSmoothingRate = 0.012f;
         engineSampleRate = 48000.0f;
         startFrame = 0;
         endFrame = 0;
@@ -262,6 +290,8 @@ struct Voice {
         envelopeState = EnvelopeState::OFF;
         envelopeLevel = 0.0f;
         attackStep = 0.01f;
+        decayStep = 0.001f;
+        sustainLevel = 1.0f;
         releaseStep = 0.01f;
         fastReleaseStep = 0.01f;
         targetGainL = 1.0f;
@@ -278,7 +308,7 @@ struct Voice {
                  float velocity,
                  float engSampleRate,
                  uint64_t currentAge,
-                 float extraPitchSemitones = 0.0f) noexcept {
+                 float extraPitchSemitonesArg = 0.0f) noexcept {
         if (!sampleData || sampleData->frames <= 0 || !sampleData->left) {
             active = false;
             return;
@@ -290,6 +320,8 @@ struct Voice {
         sample = sampleData;
         age = currentAge;
         engineSampleRate = std::max(8000.0f, engSampleRate);
+        extraPitchSemitones = extraPitchSemitonesArg;
+        voiceVelocity = std::max(0.01f, std::min(1.0f, velocity));
         pitchSemitones = config.pitchSemitones + extraPitchSemitones;
         stretchEnabled = config.stretchEnabled;
         stretchBeats = std::max(0.25f, config.stretchBeats);
@@ -302,9 +334,12 @@ struct Voice {
         position = static_cast<double>(startFrame);
 
         // Pitch calculations: ratio = 2^(semitones / 12) * (sampleRate / engineRate)
+        baseSrRatio = static_cast<double>(sample->sampleRate) / static_cast<double>(engineSampleRate);
         double pitchRatio = std::pow(2.0, static_cast<double>(pitchSemitones) / 12.0);
-        pitchIncrement = (static_cast<double>(sample->sampleRate) / static_cast<double>(engineSampleRate)) * pitchRatio;
+        pitchIncrement = baseSrRatio * pitchRatio;
+        targetPitchIncrement = pitchIncrement;
         increment = pitchIncrement;
+        pitchSmoothingRate = std::max(0.002f, std::min(0.05f, 1.0f / (0.004f * engineSampleRate)));
 
         double trimLen = std::max(16.0, static_cast<double>(endFrame - startFrame));
         grainSizeFrames = std::min(2048.0, std::max(256.0, trimLen * 0.25));
@@ -315,19 +350,22 @@ struct Voice {
         // Equal power stereo panning law
         float panClamped = std::max(-1.0f, std::min(1.0f, config.pan));
         float panRad = (panClamped + 1.0f) * (0.25f * 3.14159265359f); // 0 to PI/2
-        float effectiveGain = config.gain * std::max(0.01f, std::min(1.0f, velocity));
+        float effectiveGain = config.gain * voiceVelocity;
 
         targetGainL = std::cos(panRad) * effectiveGain;
         targetGainR = std::sin(panRad) * effectiveGain;
         currentGainL = targetGainL;
         currentGainR = targetGainR;
 
-        // Click-free envelopes: minimum 2 ms fade-in and fade-out
+        // Click-free ADSR envelopes: minimum 2 ms fade-in and fade-out
         float minSamples2ms = std::max(96.0f, 0.002f * engineSampleRate);
         float attackSamples = std::max(minSamples2ms, (config.attackMs * 0.001f) * engineSampleRate);
+        float decaySamples = std::max(minSamples2ms, (std::max(5.0f, config.decayMs) * 0.001f) * engineSampleRate);
         float releaseSamples = std::max(minSamples2ms, (config.releaseMs * 0.001f) * engineSampleRate);
 
+        sustainLevel = std::max(0.0f, std::min(1.0f, config.sustain));
         attackStep = 1.0f / attackSamples;
+        decayStep = (1.0f - sustainLevel) / decaySamples;
         releaseStep = 1.0f / releaseSamples;
         fastReleaseStep = 1.0f / minSamples2ms; // 2 ms clickless choke / voice steal
 
@@ -350,6 +388,21 @@ struct Voice {
         if (envelopeState != EnvelopeState::FAST_RELEASE) {
             envelopeState = EnvelopeState::FAST_RELEASE;
         }
+    }
+
+    /** Updates live pitch/gain/pan targets smoothly while a voice is sounding (zero click/jump). */
+    inline void updateLiveModulation(const PadConfig& config) noexcept {
+        if (!active || !sample) return;
+        const float nextPitch = config.pitchSemitones + extraPitchSemitones;
+        if (std::abs(nextPitch - pitchSemitones) > 1e-4f) {
+            pitchSemitones = nextPitch;
+            targetPitchIncrement = baseSrRatio * std::pow(2.0, static_cast<double>(pitchSemitones) / 12.0);
+        }
+        const float panClamped = std::max(-1.0f, std::min(1.0f, config.pan));
+        const float panRad = (panClamped + 1.0f) * (0.25f * 3.14159265359f);
+        const float effectiveGain = config.gain * voiceVelocity;
+        targetGainL = std::cos(panRad) * effectiveGain;
+        targetGainR = std::sin(panRad) * effectiveGain;
     }
 
     inline float interpolateSample(const float* buffer, double pos, int32_t totalFrames, int32_t quality = 0) const noexcept {
@@ -395,11 +448,17 @@ struct Voice {
         }
 
         for (int32_t i = 0; i < numFrames; ++i) {
-            // 1. Advance Envelope State Machine
+            // 1. Advance ADSR Envelope State Machine
             if (envelopeState == EnvelopeState::ATTACK) {
                 envelopeLevel += attackStep;
                 if (envelopeLevel >= 1.0f) {
                     envelopeLevel = 1.0f;
+                    envelopeState = (sustainLevel < 0.999f) ? EnvelopeState::DECAY : EnvelopeState::SUSTAIN;
+                }
+            } else if (envelopeState == EnvelopeState::DECAY) {
+                envelopeLevel -= decayStep;
+                if (envelopeLevel <= sustainLevel) {
+                    envelopeLevel = sustainLevel;
                     envelopeState = EnvelopeState::SUSTAIN;
                 }
             } else if (envelopeState == EnvelopeState::RELEASE) {
@@ -458,6 +517,14 @@ struct Voice {
                 grainPosA += pitchIncrement;
                 grainPosB += pitchIncrement;
                 position += timeAdvanceStep;
+            }
+
+            // Smooth real-time pitch glide (silky Koala-style pitch bends, zero zipper noise)
+            const double pDiff = targetPitchIncrement - pitchIncrement;
+            if (std::abs(pDiff) > 1e-7) {
+                pitchIncrement += pDiff * static_cast<double>(pitchSmoothingRate);
+            } else {
+                pitchIncrement = targetPitchIncrement;
             }
 
             // 3. Smooth gains & accumulate into stereo buffer
@@ -922,6 +989,12 @@ struct MixerPluginSlotDsp {
     uint32_t erosionRng{0x12345678u};
     float freeClipInMeter{0.0f}, freeClipOutMeter{0.0f}, freeClipGrMeter{0.0f};
     float freeClipDpcMeter{0.0f}, freeClipErosionMeter{0.0f};
+    // Goodhertz Tupe inline state
+    GhzTupeState ghzTupe;
+    // Zampler Rack inline DSP states (zero heap, lock-free)
+    Zampler::PuncherDSP puncherDsp;
+    Zampler::TransientStereoDSP transientStereoDsp;
+    Zampler::KarburatorDSP karburatorDsp;
 
     void init() noexcept {
         activeType = MixerPluginType::NONE;
@@ -952,6 +1025,10 @@ struct MixerPluginSlotDsp {
         erosionRng = 0x12345678u;
         freeClipInMeter = freeClipOutMeter = freeClipGrMeter = 0.0f;
         freeClipDpcMeter = freeClipErosionMeter = 0.0f;
+        ghzTupe.reset();
+        puncherDsp.reset();
+        transientStereoDsp.reset();
+        karburatorDsp.reset();
         for (int i = 0; i < 5; ++i) {
             meterValues[i].store(0.0f, std::memory_order_relaxed);
         }
@@ -1216,7 +1293,8 @@ enum AutomationTargetType : uint8_t {
     AUTO_MIXER_SLOT_PARAM = 6,
     AUTO_TIMELINE_TRACK_GAIN = 7,
     AUTO_TIMELINE_TRACK_PITCH = 8,
-    AUTO_TIMELINE_TRACK_PAN = 9
+    AUTO_TIMELINE_TRACK_PAN = 9,
+    AUTO_SYNFONEX_PARAM = 10
 };
 
 struct AutomationPointDsp {
@@ -1236,6 +1314,7 @@ struct AutomationClipDsp {
     float minVal{0.0f};
     float maxVal{1.0f};
     int32_t pointCount{0};
+    int16_t patternIndex{-1}; // -1 = Song/Timeline global, >=0 = Pattern-Exclusive
     AutomationPointDsp points[MAX_AUTOMATION_POINTS];
 };
 
@@ -1268,6 +1347,49 @@ public:
     void drainFreeQueue() noexcept;
     void drainRetiredPoolQueue() noexcept;
 
+    // Optional Rust zero-copy mmap slot swap pipeline (active when ZAMPLER_USE_RUST_CORE=1)
+    void setRustSlotPipeline(ZSlotPipeline* pipeline) noexcept {
+        slotPipeline_.store(pipeline, std::memory_order_release);
+    }
+    bool isSlotInUse(uint64_t id, uint32_t gen) const noexcept {
+        for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
+            if (voiceSlotId_[v].load(std::memory_order_acquire) == id &&
+                voiceSlotGen_[v].load(std::memory_order_acquire) == gen) {
+                return true;
+            }
+        }
+        return false;
+    }
+    uint32_t getRetireDropCount() const noexcept {
+        return retireDropCount_.load(std::memory_order_relaxed);
+    }
+
+    // SYNFONEX 3-Oscillator Wavetable Synth Plugin API (lock-free atomics)
+    void setSynfonexEnabled(uint8_t padIndex, bool enabled) noexcept {
+        synfonexBank_.setPadEnabled(padIndex, enabled);
+    }
+    bool isSynfonexEnabled(uint8_t padIndex) const noexcept {
+        return synfonexBank_.isPadEnabled(padIndex);
+    }
+    void setSynfonexParam(uint8_t padIndex, uint8_t paramId, float value) noexcept {
+        if (padIndex < NUM_PADS) synfonexBank_.instance(padIndex).setParam(paramId, value);
+    }
+    float getSynfonexParam(uint8_t padIndex, uint8_t paramId) const noexcept {
+        return (padIndex < NUM_PADS) ? synfonexBank_.instance(padIndex).getParam(paramId) : 0.0f;
+    }
+    void loadSynfonexPreset(uint8_t padIndex, int32_t presetId) noexcept {
+        if (padIndex < NUM_PADS) synfonexBank_.instance(padIndex).loadPreset(presetId);
+    }
+    bool pushSynfonexAutoEvent(uint8_t padIndex, uint8_t paramId, double tickPos, float value, uint8_t scope) noexcept {
+        zampler::SynfonexAutoEvent ev{};
+        ev.padId = padIndex;
+        ev.paramId = paramId;
+        ev.tickPosition = tickPos;
+        ev.value = value;
+        ev.scope = (scope == 1) ? zampler::SynfonexAutoScope::TIMELINE : zampler::SynfonexAutoScope::PATTERN;
+        return synfonexBank_.pushAutoEvent(ev);
+    }
+
     // Mixer 10-Channel x 10-Slot Control API (control thread / atomic)
     bool setMixerChannelVolume(uint8_t ch, float vol) noexcept;
     float getMixerChannelVolume(uint8_t ch) const noexcept;
@@ -1289,6 +1411,7 @@ public:
     float getMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx) const noexcept;
     void getMixerSlotMeters(uint8_t ch, uint8_t slot, float* outMeters5) const noexcept;
     void getOttMeters(uint8_t ch, uint8_t slot, float* outMeters9) const noexcept;
+    void getSidechainMeters(uint8_t ch, uint8_t slot, float* outMeters10) const noexcept;
     void setMixerEqMonitorSlot(int32_t ch, int32_t slot) noexcept;
     bool readMixerEqTelemetry(float* out138) const noexcept;
 
@@ -1340,7 +1463,8 @@ public:
         const int32_t* mutes,
         const int32_t* pointCounts,
         const float* flatPointBeats,
-        const float* flatPointValues) noexcept;
+        const float* flatPointValues,
+        const int32_t* patternIndices = nullptr) noexcept;
 
     // Koala Pad Swap / Copy / Merge API
     bool swapPads(uint8_t padA, uint8_t padB) noexcept;
@@ -1401,7 +1525,12 @@ public:
         uint8_t targetPadIdx,
         bool includeInsertsAndSends,
         bool includeMasterFx,
-        int32_t targetSampleRate) noexcept;
+        int32_t targetSampleRate,
+        float tailMs = 250.0f,
+        float maxTailFlushMs = 2000.0f,
+        bool preserveLoopMode = true,
+        float* outMipmapPeaks1344 = nullptr,
+        int32_t* outFrames = nullptr) noexcept;
 
     // Master Bus Live Performance Recorder (lock-free SPSC ring drained by background writer)
     bool startMasterRecording(const char* tempRawPath, bool recordMasterBus) noexcept;
@@ -1432,6 +1561,42 @@ public:
     bool setPadBounds(uint8_t padIndex, int32_t startFrame, int32_t endFrame) noexcept;
     int32_t findZeroCrossing(uint8_t padIndex, int32_t targetFrame, int32_t searchRadius) const noexcept;
     bool getWaveformPeaks(uint8_t padIndex, int32_t numPoints, float* outMinMax) const noexcept;
+    bool getWaveformDetail(uint8_t padIndex, int32_t numPoints, float* outMinMaxRms) const noexcept;
+    bool getWaveformSamplesRange(uint8_t padIndex, int32_t startFrame, int32_t frameCount, int32_t outCount, float* outSamples) const noexcept;
+
+    // Per-Pad Mini Sidechain (Duck + Dynamic Mask + Gullfoss Adaptive EQ) — lock-free, multi-source bitmask
+    void setPadSidechainSource(uint8_t targetPad, uint8_t sourcePad, bool enabled) noexcept {
+        if (targetPad >= NUM_PADS || sourcePad >= NUM_PADS || targetPad == sourcePad) return;
+        const uint64_t bit = (uint64_t(1) << sourcePad);
+        if (enabled) scSrcMask_[targetPad].fetch_or(bit, std::memory_order_relaxed);
+        else scSrcMask_[targetPad].fetch_and(~bit, std::memory_order_relaxed);
+    }
+    uint64_t getPadSidechainMask(uint8_t targetPad) const noexcept {
+        return (targetPad < NUM_PADS) ? scSrcMask_[targetPad].load(std::memory_order_relaxed) : 0ULL;
+    }
+    void setPadSidechainParams(uint8_t targetPad, float duckAmt, float releaseMs, float maskAmt, float adaptAmt) noexcept {
+        if (targetPad >= NUM_PADS) return;
+        scDuckAmt_[targetPad].store(duckAmt < 0.0f ? 0.0f : (duckAmt > 1.0f ? 1.0f : duckAmt), std::memory_order_relaxed);
+        scReleaseMs_[targetPad].store(releaseMs < 15.0f ? 15.0f : (releaseMs > 600.0f ? 600.0f : releaseMs), std::memory_order_relaxed);
+        scMaskAmt_[targetPad].store(maskAmt < 0.0f ? 0.0f : (maskAmt > 1.0f ? 1.0f : maskAmt), std::memory_order_relaxed);
+        scAdaptAmt_[targetPad].store(adaptAmt < 0.0f ? 0.0f : (adaptAmt > 1.0f ? 1.0f : adaptAmt), std::memory_order_relaxed);
+    }
+    void getPadSidechainParams(uint8_t targetPad, float* out5) const noexcept {
+        if (!out5) return;
+        if (targetPad >= NUM_PADS) {
+            for (int i = 0; i < 5; ++i) out5[i] = 0.0f;
+            return;
+        }
+        const float relRaw = scReleaseMs_[targetPad].load(std::memory_order_relaxed);
+        out5[0] = scDuckAmt_[targetPad].load(std::memory_order_relaxed);
+        out5[1] = (relRaw < 1.0f) ? 120.0f : relRaw;
+        out5[2] = scMaskAmt_[targetPad].load(std::memory_order_relaxed);
+        out5[3] = scAdaptAmt_[targetPad].load(std::memory_order_relaxed);
+        out5[4] = scGrRead_[targetPad].load(std::memory_order_relaxed);
+    }
+    float getPadSidechainGr(uint8_t targetPad) const noexcept {
+        return (targetPad < NUM_PADS) ? scGrRead_[targetPad].load(std::memory_order_relaxed) : 0.0f;
+    }
 
     // Offline DSP operations (called on background thread; swapSample handles lock-free audio thread swap)
     bool normalizeSample(uint8_t padIndex) noexcept;
@@ -1444,12 +1609,16 @@ public:
     bool isPlaying() const noexcept { return isPlaying_.load(std::memory_order_relaxed); }
     bool setRecording(bool rec) noexcept;
     bool isRecording() const noexcept { return isRecording_.load(std::memory_order_relaxed); }
+    void setRecQuantizeMode(int32_t mode) noexcept { recQuantizeMode_.store(mode < 0 ? 0 : (mode > 2 ? 2 : mode), std::memory_order_relaxed); }
+    int32_t getRecQuantizeMode() const noexcept { return recQuantizeMode_.load(std::memory_order_relaxed); }
     bool setBpm(float bpm) noexcept;
     float getBpm() const noexcept { return bpm_.load(std::memory_order_relaxed); }
     bool setSwing(float swing) noexcept;
     float getSwing() const noexcept { return swing_.load(std::memory_order_relaxed); }
     bool setPatternLength(int32_t length) noexcept;
     int32_t getPatternLength() const noexcept { return patternLength_.load(std::memory_order_relaxed); }
+    void setActivePatternIndex(int32_t idx) noexcept { activePatternIndex_.store(idx < 0 ? 0 : idx, std::memory_order_relaxed); }
+    int32_t getActivePatternIndex() const noexcept { return activePatternIndex_.load(std::memory_order_relaxed); }
     int32_t getCurrentStep() const noexcept { return currentPlayheadStep_.load(std::memory_order_relaxed); }
     void setMetronome(bool enable) noexcept { metronomeEnabled_.store(enable, std::memory_order_relaxed); }
     bool isMetronomeEnabled() const noexcept { return metronomeEnabled_.load(std::memory_order_relaxed); }
@@ -1474,6 +1643,17 @@ public:
     bool loadPresetPattern(int32_t presetId) noexcept;
     uint32_t getPatternVersion() const noexcept { return patternVersion_.load(std::memory_order_relaxed); }
     bool getMelodicNote(size_t slotIndex, uint8_t& outPad, uint16_t& outTick, float& outVel, float& outShift, uint16_t& outDur, float& outPitch) const noexcept;
+
+    // CPU Topology & Thread Affinity helpers (graceful fallback if unavailable)
+    bool pinBackgroundThreadToEfficiencyCores() const noexcept {
+        return zampler::pinCurrentThreadToEfficiencyCores(cpuTopology_);
+    }
+    bool isAudioThreadPinnedToBigCores() const noexcept {
+        return audioThreadAffinityApplied_.load(std::memory_order_relaxed);
+    }
+    void getCpuTopologySummary(char* outBuf, size_t outCap) const noexcept {
+        zampler::formatTopologySummary(cpuTopology_, outBuf, outCap);
+    }
 
     // Oboe callbacks (Real-time Audio Thread)
     oboe::DataCallbackResult onAudioReady(
@@ -1521,6 +1701,15 @@ private:
     PadConfig padConfigs_[NUM_PADS];
     PadEqParams padEqParams_[NUM_PADS];
     ThreeBandEqDsp padEqDsps_[NUM_PADS];
+    SVFilter padFilters_[NUM_PADS];
+
+    // Wait-free live pad modulation atomics (never flood/drop in commandQueue_ during 120Hz drags)
+    alignas(64) std::atomic<float> padLivePitch_[NUM_PADS];
+    alignas(64) std::atomic<float> padLiveGain_[NUM_PADS];
+    alignas(64) std::atomic<float> padLivePan_[NUM_PADS];
+    alignas(64) std::atomic<float> padLiveFilterCutoff_[NUM_PADS];
+    alignas(64) std::atomic<float> padLiveFilterRes_[NUM_PADS];
+    alignas(64) std::atomic<uint8_t> padLiveModDirty_[NUM_PADS];
 
     // Lock-free real-time Pre/Post EQ FFT monitor ring (zero alloc, zero mutex)
     static constexpr uint32_t EQ_RING_SIZE = 1024;
@@ -1539,6 +1728,11 @@ private:
     std::atomic<int32_t> liveOversampling_{1};
     float decimLp1L_{0.0f}, decimLp1R_{0.0f};
     float decimLp2L_{0.0f}, decimLp2R_{0.0f};
+    static constexpr int32_t DECIM_FIR_TAPS = 31;
+    static constexpr int32_t DECIM_FIR_RING = 32;
+    float decimFirL_[DECIM_FIR_RING]{};
+    float decimFirR_[DECIM_FIR_RING]{};
+    int32_t decimFirIdx_{0};
 
     // 10-Channel Mixer + MAIN Master Bus (index 10), each with 10 Plugin Slots + preallocated DSP pools
     alignas(64) MixerChannelDsp mixerChannels_[TOTAL_MIXER_BUSES];
@@ -1554,6 +1748,10 @@ private:
     bool proEqPoolUsed_[MAX_CHAN_PROEQ_POOL]{false};
     OttPoolItem ottPool_[MAX_CHAN_OTT_POOL];
     bool ottPoolUsed_[MAX_CHAN_OTT_POOL]{false};
+    VulfCompPoolItem vulfPool_[MAX_CHAN_VULF_POOL];
+    bool vulfPoolUsed_[MAX_CHAN_VULF_POOL]{false};
+    GhzTapePoolItem tapePool_[MAX_CHAN_TAPE_POOL];
+    bool tapePoolUsed_[MAX_CHAN_TAPE_POOL]{false};
 
     // Lock-free real-time Pre/Post FFT monitor ring for Pro EQ 4V popup
     std::atomic<int32_t> proEqMonitorCh_{-1};
@@ -1564,6 +1762,19 @@ private:
 
     // Pad active sample pointers (swapped lock-free via commandQueue_)
     SampleData* padSamples_[NUM_PADS];
+
+    // Pre-allocated SYNFONEX wavetable synth bank (64 pad slots, 24 poly voices, zero RT malloc)
+    alignas(64) zampler::SynfonexBank synfonexBank_;
+
+    // Zero-copy Rust mmap slot handles & fixed-size RT retire retry buffer (zero heap alloc)
+    static constexpr size_t RETIRE_RETRY_CAPACITY = 64;
+    std::atomic<ZSlotPipeline*> slotPipeline_{nullptr};
+    ZSlotHandle activeSlot_[NUM_PADS]{};
+    ZSlotRetire retireRetryBuf_[RETIRE_RETRY_CAPACITY]{};
+    size_t retireRetryCount_{0};
+    std::atomic<uint64_t> voiceSlotId_[VOICE_POOL_SIZE]{};
+    std::atomic<uint32_t> voiceSlotGen_[VOICE_POOL_SIZE]{};
+    std::atomic<uint32_t> retireDropCount_{0};
 
     // Timeline audio tracks (up to 8 stereo tracks synced to project BPM) + FL Pattern Arrangement
     TimelineTrackDsp timelineTracks_[MAX_TIMELINE_TRACKS];
@@ -1579,7 +1790,7 @@ private:
     std::mutex automationMutex_;
     AutomationSnapshot automationBuffers_[2];
     std::atomic<int32_t> activeAutomationBuf_{0};
-    void evaluateAutomationAtBeat(double beat) noexcept;
+    void evaluateAutomationAtBeat(double beat, bool isSongMode, int32_t activePatternIndex, double patternLengthBeats) noexcept;
     void performPadSwap(uint8_t padA, uint8_t padB) noexcept;
 
     // Browser Audio Preview state
@@ -1625,14 +1836,18 @@ private:
     // Step Sequencer & Pattern storage (64 pads x 256 32nd-note ticks + melodic polyphonic note slots)
     StepData pattern_[NUM_PADS][MAX_TICKS];
     MelodicStepData melodicNotes_[MAX_MELODIC_NOTES];
-    ScheduledStepTrigger scheduledTriggers_[MAX_SCHEDULED_TRIGGERS];
+    // Cache-line aligned static pool for O(1) micro-shifted trigger enqueue/release (zero malloc/free)
+    alignas(64) zampler::StaticMemoryPool<ScheduledStepTrigger, MAX_SCHEDULED_TRIGGERS> scheduledTriggers_;
 
     // Sequencer atomics
     std::atomic<bool> isPlaying_{false};
     std::atomic<bool> isRecording_{false};
+    // 0 = FREE (continuous micro-shift), 1 = 1/16 grid, 2 = 1/32 grid
+    std::atomic<int32_t> recQuantizeMode_{1};
     std::atomic<float> bpm_{120.0f};
     std::atomic<float> swing_{0.0f};
     std::atomic<int32_t> patternLength_{16};
+    std::atomic<int32_t> activePatternIndex_{0};
     std::atomic<int32_t> currentPlayheadStep_{0};
     std::atomic<float> currentPlayheadFloat_{0.0f};
     std::atomic<bool> metronomeEnabled_{false};
@@ -1642,6 +1857,26 @@ private:
     int32_t currentTick_{0};
     double stepFrameCounter_{0.0};
     bool wasPlaying_{false};
+    uint64_t totalRenderedFrames_{0};
+    int32_t suppressRecTick_[NUM_PADS]{};
+    uint64_t suppressRecUntilFrame_[NUM_PADS]{};
+    uint64_t suppressMelodicUntilFrame_[MAX_MELODIC_NOTES]{};
+
+    // Per-Pad Mini Sidechain (Duck + Mask + Adaptive Gullfoss EQ) — zero heap allocs
+    std::atomic<uint64_t> scSrcMask_[NUM_PADS]{};
+    std::atomic<float> scDuckAmt_[NUM_PADS]{};
+    std::atomic<float> scReleaseMs_[NUM_PADS]{};
+    std::atomic<float> scMaskAmt_[NUM_PADS]{};
+    std::atomic<float> scAdaptAmt_[NUM_PADS]{};
+    std::atomic<float> scGrRead_[NUM_PADS]{};
+    float scEnv_[NUM_PADS]{};
+    float scPadChunkEnv_[NUM_PADS]{};
+    float scMaskLpL_[NUM_PADS]{};
+    float scMaskLpR_[NUM_PADS]{};
+    float scAdaptLpL_[NUM_PADS]{};
+    float scAdaptLpR_[NUM_PADS]{};
+    float scAdaptEnvLo_[NUM_PADS]{};
+    float scAdaptEnvHi_[NUM_PADS]{};
 
     // Metronome click synthesis
     float metronomePhase_{0.0f};
@@ -1649,10 +1884,12 @@ private:
     float metronomeAmp_{0.0f};
     float metronomeDecay_{0.0f};
 
-    // Lock-free command & reclamation queues
+    // Lock-free command, SPFC telemetry & reclamation queues
     LockFreeQueue<EngineCommand, 512> commandQueue_;
     LockFreeQueue<SampleData*, 128> freeQueue_;
     LockFreeQueue<RetiredPoolItem, 64> retiredPoolQueue_;
+    SpfcRingBuffer<SpfcTelemetryPacket, 128> spfcTelemetryRing_;
+    MnatAudioTimingCoordinator mnatCoordinator_;
 
     // Direct atomic parameters read once per block and smoothed per sample
     alignas(64) std::atomic<float> params_[MAX_PARAMS];
@@ -1680,6 +1917,13 @@ private:
     std::atomic<float> latencyMillis_{0.0f};
     std::atomic<int32_t> activeVoiceCount_{0};
     alignas(64) std::atomic<float> padPlayhead_[NUM_PADS];
+
+    // CPU topology & one-shot audio-thread affinity state
+    zampler::CpuTopology cpuTopology_{};
+    std::atomic<bool> audioThreadPinned_{false};
+    std::atomic<bool> audioThreadAffinityApplied_{false};
+    float cachedAlphaSr_{0.0f};
+    float cachedAlpha_{0.00208f};
 
     // Tuning state (non-audio thread, protected by streamMutex_)
     int32_t lastKnownXRuns_{0};

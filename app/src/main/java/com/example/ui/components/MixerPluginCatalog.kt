@@ -183,16 +183,16 @@ enum class MixerPluginId(
     ),
     SIDECHAIN(
         id = 11,
-        title = "Sidechain Duck & Mask",
+        title = "Sidechain Pro (Duck / Soothe / Gullfoss)",
         shortName = "SIDECHAIN",
         accentColor = KoalaCyan,
         category = "DYNAMICS",
         params = listOf(
-            MixerPluginParamSpec("SENS", 0.45f) { "%.0fdB".format(-2f - it * 42f) },
-            MixerPluginParamSpec("DEPTH", 0.75f) { "%.0f%%".format(it * 100f) },
-            MixerPluginParamSpec("ATT", 0.15f) { "%.0fms".format(1f + it * 79f) },
-            MixerPluginParamSpec("REL", 0.35f) { "%.0fms".format(15f + it * 585f) },
-            MixerPluginParamSpec("MODE", 0.50f) { sidechainModeLabel(it) },
+            MixerPluginParamSpec("SENS", 0.62f) { "%.0fdB".format(-2f - it * 42f) },
+            MixerPluginParamSpec("DEPTH", 0.85f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("ATT", 0.04f) { "%.1fms".format(0.5f + it * 79.5f) },
+            MixerPluginParamSpec("REL", 0.28f) { "%.0fms".format(15f + it * 585f) },
+            MixerPluginParamSpec("MODE", 0.00f) { sidechainModeLabel(it) },
             MixerPluginParamSpec("SOURCE", 11f / 74f) { sidechainSourceShortLabel(sidechainSourceCodeFromNorm(it)) }
         )
     ),
@@ -231,7 +231,7 @@ enum class MixerPluginId(
             add(MixerPluginParamSpec("B2 SHP", 0.00f) { proEqShapeLabel(it, 1) })
             add(MixerPluginParamSpec("B3 SHP", 0.00f) { proEqShapeLabel(it, 2) })
             add(MixerPluginParamSpec("B4 SHP", 0.66f) { proEqShapeLabel(it, 3) })
-            add(MixerPluginParamSpec("RES", 0.20f) { "%.0f%%".format(it * 100f) })
+            add(MixerPluginParamSpec("RES", 0.00f) { "%.0f%%".format(it * 100f) })
             add(MixerPluginParamSpec("SENS", 0.55f) { "%.0f%%".format(it * 100f) })
             add(MixerPluginParamSpec("OUT", 0.50f) { "%+.1fdB".format((it - 0.5f) * 24f) })
             add(MixerPluginParamSpec("MON", 0.00f) { proEqMsLabel(it) })
@@ -260,16 +260,112 @@ enum class MixerPluginId(
             MixerPluginParamSpec("M BIAS", 0.50f) { "%.0f%%".format(it * 100f) },
             MixerPluginParamSpec("H BIAS", 0.50f) { "%.0f%%".format(it * 100f) }
         )
+    ),
+    VULF_COMP(
+        id = 15,
+        title = "Vulf Compressor",
+        shortName = "VULF",
+        accentColor = Color(0xFFD99B26),
+        category = "DYNAMICS",
+        params = listOf(
+            MixerPluginParamSpec("COMP", 0.45f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("LO-FI", 0.25f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("WOW", 0.18f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("DRIVE", 0.30f) { "%.1fx".format(1f + it * 3.8f) },
+            MixerPluginParamSpec("MIX", 0.85f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("OUT", 0.50f) { "%+.1fdB".format((it - 0.5f) * 24f) }
+        )
+    ),
+    GHZ_TAPE(
+        id = 16,
+        title = "Ghz Tape",
+        shortName = "GHZ TAPE",
+        accentColor = Color(0xFF7B9E6B),
+        category = "COLOR",
+        params = listOf(
+            MixerPluginParamSpec("DRIVE", 0.35f) { "%.1fx".format(1f + it * 4.5f) },
+            MixerPluginParamSpec("WOW", 0.22f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("FLUT", 0.16f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("TONE", 0.60f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("HISS", 0.12f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("SPEED", 0.50f) { ghzSpeedLabel(it) },
+            MixerPluginParamSpec("MIX", 0.90f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("OUT", 0.50f) { "%+.1fdB".format((it - 0.5f) * 24f) }
+        )
+    ),
+    GHZ_TUPE(
+        id = 17,
+        title = "Ghz Tupe",
+        shortName = "GHZ TUPE",
+        accentColor = Color(0xFFD66A3E),
+        category = "COLOR",
+        params = listOf(
+            MixerPluginParamSpec("DRIVE", 0.32f) { "+%.1fdB".format(it * 24f) },
+            MixerPluginParamSpec("TUBE", 0.55f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("TAPE", 0.42f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("EMPH", 0.55f) { "%+.0f%%".format((it - 0.5f) * 200f) },
+            MixerPluginParamSpec("BIAS", 0.52f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("MODE", 1.00f) { ghzTupeModeLabel(it) },
+            MixerPluginParamSpec("MIX", 0.85f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("OUT", 0.50f) { "%+.1fdB".format((it - 0.5f) * 24f) }
+        )
+    ),
+    PUNCHER(
+        id = 18,
+        title = "Puncher",
+        shortName = "PUNCHER",
+        accentColor = Color(0xFF22C55E),
+        category = "DYNAMICS",
+        params = listOf(
+            MixerPluginParamSpec("ATTACK", 0.50f) { "%+.0f%%".format((it - 0.5f) * 200f) },
+            MixerPluginParamSpec("SUSTAIN", 0.50f) { "%+.0f%%".format((it - 0.5f) * 200f) },
+            MixerPluginParamSpec("BIAS", 0.50f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) }
+        )
+    ),
+    TRANSIENT_STEREO(
+        id = 19,
+        title = "Transient Stereo",
+        shortName = "TRN ST",
+        accentColor = Color(0xFF38BDF8),
+        category = "STEREO",
+        params = listOf(
+            MixerPluginParamSpec("THRESH", 0.25f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("TRN W", 0.65f) { "%.0f%%".format(it * 200f) },
+            MixerPluginParamSpec("BODY W", 0.50f) { "%.0f%%".format(it * 200f) },
+            MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) }
+        )
+    ),
+    KARBURATOR(
+        id = 20,
+        title = "Karburator",
+        shortName = "KARB",
+        accentColor = Color(0xFFF97316),
+        category = "COLOR",
+        params = listOf(
+            MixerPluginParamSpec("MODE", 0.333f) { karburatorModeLabel(it) },
+            MixerPluginParamSpec("DRIVE", 0.35f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("COLOR", 0.50f) { "%+.0f%%".format((it - 0.5f) * 200f) },
+            MixerPluginParamSpec("TURBO", 0.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("SAFE", 0.55f) { "%+.2f".format(it - 0.5f) }
+        )
     );
 
     companion object {
         fun fromId(id: Int): MixerPluginId = entries.find { it.id == id } ?: NONE
         val selectablePlugins: List<MixerPluginId> =
-            listOf(OTT, PRO_EQ_4V, FREE_CLIP, SIDECHAIN) + entries.filter {
-                it != NONE && it != SIDECHAIN && it != FREE_CLIP && it != PRO_EQ_4V && it != OTT
+            listOf(PUNCHER, TRANSIENT_STEREO, KARBURATOR, OTT, PRO_EQ_4V, FREE_CLIP, SIDECHAIN, VULF_COMP, GHZ_TAPE, GHZ_TUPE) + entries.filter {
+                it != NONE && it != SIDECHAIN && it != FREE_CLIP && it != PRO_EQ_4V && it != OTT &&
+                    it != VULF_COMP && it != GHZ_TAPE && it != GHZ_TUPE &&
+                    it != PUNCHER && it != TRANSIENT_STEREO && it != KARBURATOR
             }
     }
 }
+
+val KARBURATOR_MODE_LABELS: List<String> = listOf("FUZZ", "TUBE", "TAPE", "SP404")
+fun karburatorModeIndex(norm: Float): Int = (norm.coerceIn(0f, 1f) * 3f + 0.5f).toInt().coerceIn(0, 3)
+fun karburatorModeLabel(norm: Float): String = KARBURATOR_MODE_LABELS[karburatorModeIndex(norm)]
 
 val PRO_EQ_RES_FREQS_HZ: FloatArray = floatArrayOf(160f, 380f, 900f, 2100f, 4400f, 8200f)
 val PRO_EQ_BAND_COLORS: List<Color> = listOf(
@@ -428,8 +524,57 @@ fun freeClipShapeSample(u: Float, clipType: Int): Float = when (clipType) {
 
 fun sidechainModeLabel(norm: Float): String = when {
     norm < 0.25f -> "DUCK"
-    norm < 0.75f -> "MASK"
-    else -> "DUAL"
+    norm < 0.75f -> "SOOTHE"
+    else -> "GULLFOSS"
+}
+
+fun sidechainModeSubtitle(norm: Float): String = when {
+    norm < 0.25f -> "Broadband pumping • Clean zero-EQ ducking"
+    norm < 0.75f -> "Soothe2 resonance tamer • Keyed or Master self"
+    else -> "Adaptive EQ • Dynamic Recover & Tame balance"
+}
+
+fun ghzSpeedIndex(norm: Float): Int = when {
+    norm < 0.33f -> 0
+    norm < 0.67f -> 1
+    else -> 2
+}
+
+fun ghzSpeedLabel(norm: Float): String = when (ghzSpeedIndex(norm)) {
+    0 -> "7.5 IPS"
+    1 -> "15 IPS"
+    else -> "30 IPS"
+}
+
+val GHZ_TUPE_MODE_LABELS: List<String> = listOf("OPTO", "TRIODE", "TAPE", "BOTH")
+
+fun ghzTupeModeIndex(norm: Float): Int =
+    round(norm.coerceIn(0f, 1f) * 3f).toInt().coerceIn(0, 3)
+
+fun ghzTupeModeLabel(norm: Float): String = GHZ_TUPE_MODE_LABELS[ghzTupeModeIndex(norm)]
+
+fun evaluateGhzTupeCurve(x: Float, driveNorm: Float, tubeNorm: Float, tapeNorm: Float, biasNorm: Float, modeIdx: Int): Float {
+    val driveGain = 10f.pow((driveNorm.coerceIn(0f, 1f) * 24f) * 0.05f)
+    val biasOff = (biasNorm.coerceIn(0f, 1f) - 0.5f) * 0.42f
+    val tubeGain = if (modeIdx == 2) 0f else (tubeNorm * if (modeIdx == 0) 0.7f else 1f)
+    val tapeGain = if (modeIdx == 1) 0f else (tapeNorm * if (modeIdx == 0) 0.55f else 1f)
+    var v = x * driveGain
+    if (tubeGain > 0.005f) {
+        val b = v * (1f + tubeGain * 2.8f) + biasOff
+        val t = if (b >= 0f) tanh((b * 1.25f).toDouble()).toFloat() else b / (1f + kotlin.math.abs(b) * 0.65f)
+        v = v * (1f - tubeGain) + t * tubeGain
+    }
+    if (tapeGain > 0.005f) {
+        val tp = tanh((v * (1f + tapeGain * 2.1f)).toDouble()).toFloat() * 0.96f
+        v = v * (1f - tapeGain) + tp * tapeGain
+    }
+    return (v / sqrt(driveGain)).coerceIn(-1.2f, 1.2f)
+}
+
+fun evaluateVulfCompGainDb(inDb: Float, compNorm: Float): Float {
+    val threshDb = -4f - compNorm.coerceIn(0f, 1f) * 30f
+    val ratio = 2f + compNorm.coerceIn(0f, 1f) * 10f
+    return if (inDb > threshDb) threshDb + (inDb - threshDb) / ratio else inDb
 }
 
 fun sidechainSourceCodeFromNorm(norm: Float): Int =
@@ -532,5 +677,87 @@ fun cloneMixerPluginChain(slots: List<MixerSlotConfig>): List<MixerSlotConfig> =
         val src = slots.getOrNull(idx)
         if (src == null) MixerSlotConfig(slotIndex = idx)
         else src.copy(slotIndex = idx, params = src.params.toList())
+    }
+
+/**
+ * Deep-copies a single plugin slot for pasting onto any slot/channel.
+ */
+fun cloneMixerSlot(slot: MixerSlotConfig, targetSlotIndex: Int): MixerSlotConfig =
+    slot.copy(slotIndex = targetSlotIndex, params = slot.params.toList())
+
+/**
+ * Moves or swaps a plugin slot between two channels (drag-out / drag-in).
+ * When the destination slot is empty, the plugin moves cleanly leaving source empty.
+ * Returns Pair(updatedSourceSlots, updatedDestSlots).
+ */
+fun swapSlotsAcrossChannels(
+    srcSlots: List<MixerSlotConfig>,
+    srcSlotIdx: Int,
+    dstSlots: List<MixerSlotConfig>,
+    dstSlotIdx: Int
+): Pair<List<MixerSlotConfig>, List<MixerSlotConfig>> {
+    val srcPadded = MutableList(10) { idx -> srcSlots.getOrElse(idx) { MixerSlotConfig(slotIndex = idx) } }
+    val dstPadded = MutableList(10) { idx -> dstSlots.getOrElse(idx) { MixerSlotConfig(slotIndex = idx) } }
+    if (srcSlotIdx !in 0 until 10 || dstSlotIdx !in 0 until 10) return srcPadded to dstPadded
+    val a = srcPadded[srcSlotIdx]
+    val b = dstPadded[dstSlotIdx]
+    srcPadded[srcSlotIdx] = b.copy(slotIndex = srcSlotIdx, params = b.params.toList())
+    dstPadded[dstSlotIdx] = a.copy(slotIndex = dstSlotIdx, params = a.params.toList())
+    return srcPadded to dstPadded
+}
+
+sealed class SlotDropResult {
+    data object None : SlotDropResult()
+    data object DeleteToTrash : SlotDropResult()
+    data class MoveToSlot(val channelIndex: Int, val slotIndex: Int) : SlotDropResult()
+}
+
+/**
+ * Resolves the active drop target for a dragged mixer plugin slot.
+ * Trash drop zone takes priority over underlying slots so deletion always feels decisive.
+ */
+fun resolveSlotDropTarget(
+    slotBounds: Map<Pair<Int, Int>, androidx.compose.ui.geometry.Rect>,
+    trashBounds: androidx.compose.ui.geometry.Rect?,
+    pointerRootPos: androidx.compose.ui.geometry.Offset,
+    sourceKey: Pair<Int, Int>
+): SlotDropResult {
+    if (trashBounds != null && trashBounds.inflate(14f).contains(pointerRootPos)) {
+        return SlotDropResult.DeleteToTrash
+    }
+    for ((key, rect) in slotBounds) {
+        if (rect.contains(pointerRootPos)) {
+            return if (key == sourceKey) SlotDropResult.None
+            else SlotDropResult.MoveToSlot(key.first, key.second)
+        }
+    }
+    return SlotDropResult.None
+}
+
+/**
+ * Returns true if at least one insert slot on the channel holds an active plugin.
+ */
+fun hasLoadedSlots(slots: List<MixerSlotConfig>): Boolean =
+    slots.any { MixerPluginId.fromId(it.pluginType) != MixerPluginId.NONE }
+
+/**
+ * Returns true when the channel has at least one loaded plugin and ALL loaded plugins are bypassed.
+ */
+fun allLoadedSlotsBypassed(slots: List<MixerSlotConfig>): Boolean {
+    val loaded = slots.filter { MixerPluginId.fromId(it.pluginType) != MixerPluginId.NONE }
+    return loaded.isNotEmpty() && loaded.all { it.bypassed }
+}
+
+/**
+ * Sets bypassed flag on all loaded insert slots of a channel while preserving empty slots cleanly.
+ */
+fun setAllSlotsBypass(slots: List<MixerSlotConfig>, bypassed: Boolean): List<MixerSlotConfig> =
+    List(10) { idx ->
+        val slot = slots.getOrNull(idx) ?: MixerSlotConfig(slotIndex = idx)
+        if (MixerPluginId.fromId(slot.pluginType) != MixerPluginId.NONE) {
+            slot.copy(slotIndex = idx, bypassed = bypassed, params = slot.params.toList())
+        } else {
+            slot.copy(slotIndex = idx, params = slot.params.toList())
+        }
     }
 

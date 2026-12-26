@@ -256,6 +256,34 @@ object WaveformMipmapEngine {
         }
     }
 
+    /**
+     * Synchronously stores precomputed flat absolute peak buckets `[64, 256, 1024]` into the mipmap
+     * cache and evicts stale tiles so waveforms redraw instantaneously after consolidate/bounce.
+     */
+    @Synchronized
+    fun storeMipmapFromFlatBuckets(
+        sampleId: String,
+        totalFrames: Int,
+        peaks64: FloatArray,
+        peaks256: FloatArray,
+        peaks1024: FloatArray
+    ): WaveformMipmap {
+        evictTilesLocked(sampleId)
+        fun symmetricLevel(blockSize: Int, flat: FloatArray): WaveformMipmapLevel {
+            val mins = FloatArray(flat.size) { i -> -flat[i].coerceIn(0f, 1f) }
+            val maxs = FloatArray(flat.size) { i -> flat[i].coerceIn(0f, 1f) }
+            return WaveformMipmapLevel(blockSize, mins, maxs)
+        }
+        val levels = listOf(
+            symmetricLevel(1024, peaks64),
+            symmetricLevel(256, peaks256),
+            symmetricLevel(64, peaks1024)
+        ).sortedBy { it.samplesPerBlock }
+        val mip = WaveformMipmap(sampleId, totalFrames.coerceAtLeast(1), levels)
+        mipmaps[sampleId] = mip
+        return mip
+    }
+
     @Synchronized
     fun getCachedTileCount(): Int = tileCache.size
 

@@ -200,6 +200,8 @@ object ProjectManager {
                     put("rootNote", pad.rootNote)
                     put("scale", pad.scale)
                     put("eq", eqObj)
+                    put("isSynfonex", pad.isSynfonex)
+                    put("synfonexPresetId", pad.synfonexPresetId)
                 }
                 padsArray.put(padObj)
 
@@ -377,6 +379,8 @@ object ProjectManager {
                     put("maxValue", ac.maxValue.toDouble())
                     put("mute", ac.mute)
                     put("colorHex", ac.colorHex)
+                    if (ac.patternIndex != null) put("patternIndex", ac.patternIndex)
+                    else put("patternIndex", JSONObject.NULL)
                     put("points", ptsArr)
                 })
             }
@@ -540,6 +544,14 @@ object ProjectManager {
                 val midiKeyboardMode = padObj?.optBoolean("midiKeyboardMode", false) ?: false
                 val rootNote = padObj?.optString("rootNote", "C") ?: "C"
                 val scale = padObj?.optString("scale", "PENTATONIC_MINOR") ?: "PENTATONIC_MINOR"
+                val isSynfonex = padObj?.optBoolean("isSynfonex", false) ?: false
+                val synfonexPresetId = padObj?.optInt("synfonexPresetId", 0) ?: 0
+                if (isSynfonex) {
+                    NativeEngine.setSynfonexEnabled(i, true)
+                    NativeEngine.loadSynfonexPreset(i, synfonexPresetId)
+                } else {
+                    NativeEngine.setSynfonexEnabled(i, false)
+                }
                 val eqObj = padObj?.optJSONObject("eq")
                 val eqConfig = PadEqConfig(
                     enabled = eqObj?.optBoolean("enabled", true) ?: true,
@@ -615,7 +627,9 @@ object ProjectManager {
                         midiKeyboardMode = midiKeyboardMode,
                         rootNote = rootNote,
                         scale = scale,
-                        eq = eqConfig
+                        eq = eqConfig,
+                        isSynfonex = isSynfonex,
+                        synfonexPresetId = synfonexPresetId
                     )
                 )
             }
@@ -849,7 +863,13 @@ object ProjectManager {
                             maxValue = acObj.optDouble("maxValue", 1.0).toFloat(),
                             points = ptsList.sortedBy { it.beatOffset },
                             mute = acObj.optBoolean("mute", false),
-                            colorHex = acObj.optLong("colorHex", 0xFFFFB300L)
+                            colorHex = acObj.optLong("colorHex", 0xFFFFB300L),
+                            patternIndex = if (acObj.has("patternIndex") && !acObj.isNull("patternIndex")) {
+                                val rawPatIdx = acObj.optInt("patternIndex", -1)
+                                if (rawPatIdx in 0..23) rawPatIdx else null
+                            } else {
+                                null
+                            }
                         )
                     )
                 }

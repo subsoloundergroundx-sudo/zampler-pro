@@ -51,12 +51,7 @@ import com.example.core.AppDispatchers
 import com.example.core.PerformanceScheduler
 import com.example.project.AutomationTargetType
 import com.example.project.MixerSlotConfig
-import com.example.ui.theme.HelveticaFontFamily
-import com.example.ui.theme.KoalaCyan
-import com.example.ui.theme.RetroDarkBg
-import com.example.ui.theme.RetroTextDisabled
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
+import com.example.ui.theme.LocalPadForgeVisuals
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -79,6 +74,7 @@ fun ProEq4vPopupBody(
     onParamCommit: (Int, Float) -> Unit
 ) {
     val plugin = MixerPluginId.PRO_EQ_4V
+    val v = LocalPadForgeVisuals.current
     val chTag = if (channelIndex == NativeEngine.MASTER_BUS_CHANNEL) "MAIN" else "CH${channelIndex + 1}"
 
     // Read synced defaults from slot.params (length up to 24)
@@ -119,12 +115,14 @@ fun ProEq4vPopupBody(
         mutableFloatStateOf(slot.params.getOrElse(23) { plugin.params[23].defaultNorm })
     }
 
-    // Activate lock-free C++ FFT monitor ring for this channel/slot while popup is visible
+    // Activate lock-free C++ FFT monitor ring & high-priority scheduler boost while popup is visible
     DisposableEffect(channelIndex, slotIndex) {
+        PerformanceScheduler.setPopupBoostActive(true)
         if (NativeEngine.isAvailable) {
             NativeEngine.setMixerEqMonitorSlot(channelIndex, slotIndex)
         }
         onDispose {
+            PerformanceScheduler.setPopupBoostActive(false)
             if (NativeEngine.isAvailable) {
                 NativeEngine.setMixerEqMonitorSlot(-1, -1)
             }
@@ -134,6 +132,7 @@ fun ProEq4vPopupBody(
     // Real-time FFT & resonance telemetry polled off-thread on AppDispatchers.Telemetry
     val preSpec = remember { FloatArray(64) }
     val postSpec = remember { FloatArray(64) }
+    val peakHoldSpec = remember { FloatArray(64) }
     val resCutDb6 = remember { FloatArray(6) }
     val rawTelemetry = remember { FloatArray(138) }
     var midRms by remember { mutableFloatStateOf(0f) }
@@ -148,11 +147,15 @@ fun ProEq4vPopupBody(
                     NativeEngine.readMixerEqTelemetry(rawTelemetry)
                 }
                 if (ok) {
-                    applySpectrumBallistics(preSpec, rawTelemetry, targetOffset = 0, dtSec = 0.033f)
-                    applySpectrumBallistics(postSpec, rawTelemetry, targetOffset = 64, dtSec = 0.033f)
+                    applySpectrumBallistics(preSpec, rawTelemetry, targetOffset = 0, dtSec = 0.022f)
+                    applySpectrumBallistics(postSpec, rawTelemetry, targetOffset = 64, dtSec = 0.022f)
+                    for (i in 0 until 64) {
+                        val p = postSpec[i]
+                        peakHoldSpec[i] = if (p >= peakHoldSpec[i]) p else (peakHoldSpec[i] - 0.008f).coerceAtLeast(p)
+                    }
                     for (r in 0 until 6) {
                         val tgt = rawTelemetry[128 + r]
-                        resCutDb6[r] += (tgt - resCutDb6[r]) * 0.42f
+                        resCutDb6[r] += (tgt - resCutDb6[r]) * 0.45f
                         if (abs(resCutDb6[r]) < 0.04f) resCutDb6[r] = 0f
                     }
                     midRms = rawTelemetry[134].coerceIn(0f, 1.5f)
@@ -161,32 +164,35 @@ fun ProEq4vPopupBody(
                 }
             } else {
                 for (i in 0 until 64) {
-                    preSpec[i] *= 0.80f
-                    postSpec[i] *= 0.80f
+                    preSpec[i] *= 0.82f
+                    postSpec[i] *= 0.82f
+                    peakHoldSpec[i] *= 0.86f
                 }
                 for (r in 0 until 6) {
-                    resCutDb6[r] *= 0.78f
+                    resCutDb6[r] *= 0.80f
                 }
-                midRms *= 0.80f
-                sideRms *= 0.80f
-                totalSupDb *= 0.78f
+                midRms *= 0.82f
+                sideRms *= 0.82f
+                totalSupDb *= 0.80f
             }
             meterTick++
-            delay(PerformanceScheduler.telemetryIntervalMs(isPlaying = isEngineRunning && !slot.bypassed))
+            // High-priority 50fps FFT polling while Pro-Q 4 popup is actively visible
+            delay(if (isEngineRunning && !slot.bypassed) 20L else 60L)
         }
     }
 
-    val eqBg = Color(0xFF0D111A)
-    val eqBorder = Color(0xFF283348)
-    val goldCurve = Color(0xFFFFD54F)
-    val resPurple = Color(0xFFE040FB)
-    val fftPostColor = Color(0xFF4DD0E1)
+    val eqBg = v.bgPanelDeep
+    val eqBorder = v.borderColor
+    val goldCurve = v.accentPrimary
+    val resPurple = v.accentRecord
+    val fftPostColor = v.accentSecondary
     val dashedEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) }
     val dottedEffect = remember { PathEffect.dashPathEffect(floatArrayOf(3f, 5f), 0f) }
     val prePath = remember { Path() }
     val preFill = remember { Path() }
     val postPath = remember { Path() }
     val postFill = remember { Path() }
+    val peakPath = remember { Path() }
     val compositeStroke = remember { Path() }
     val compositeFill = remember { Path() }
     val resTop = remember { Path() }
@@ -220,7 +226,7 @@ fun ProEq4vPopupBody(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isSel) chipAccent else RetroDarkBg)
+                            .background(if (isSel) chipAccent else v.bgPrimary)
                             .border(1.dp, if (isSel) chipAccent else eqBorder, RoundedCornerShape(6.dp))
                             .clickable {
                                 monitorNorm = normVal
@@ -233,10 +239,10 @@ fun ProEq4vPopupBody(
                     ) {
                         Text(
                             text = lbl,
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = v.bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 9.sp,
-                            color = if (isSel) Color.Black else RetroTextPrimary
+                            color = if (isSel) Color.Black else v.textPrimary
                         )
                     }
                 }
@@ -245,16 +251,16 @@ fun ProEq4vPopupBody(
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = if (totalSupDb > 0.1f && !slot.bypassed) "RES -%.1fdB".format(totalSupDb) else "RES IDLE",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.sp,
-                    color = if (totalSupDb > 0.1f && !slot.bypassed) resPurple else RetroTextSecondary
+                    color = if (totalSupDb > 0.1f && !slot.bypassed) resPurple else v.textSecondary
                 )
                 // Compact M/S ratio meter bar
                 val msTotal = (midRms + sideRms).coerceAtLeast(0.001f)
                 val sideFrac = (sideRms / msTotal).coerceIn(0f, 1f)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("M", fontFamily = HelveticaFontFamily, fontSize = 7.sp, color = Color(0xFF4FC3F7))
+                    Text("M", fontFamily = v.bodyFont, fontSize = 7.sp, color = Color(0xFF4FC3F7))
                     Box(
                         modifier = Modifier
                             .width(54.dp)
@@ -278,7 +284,7 @@ fun ProEq4vPopupBody(
                                 .background(Color(0xFFCE93D8))
                         )
                     }
-                    Text("S", fontFamily = HelveticaFontFamily, fontSize = 7.sp, color = Color(0xFFCE93D8))
+                    Text("S", fontFamily = v.bodyFont, fontSize = 7.sp, color = Color(0xFFCE93D8))
                 }
             }
         }
@@ -423,12 +429,12 @@ fun ProEq4vPopupBody(
                     )
                 }
 
-                // Live Pre-EQ FFT silhouette (subtle cool slate)
+                // Live Pre-EQ FFT silhouette (subtle warm/neutral reference)
                 prePath.reset()
                 preFill.reset()
                 for (k in 0 until 64) {
                     val x = (k / 63f) * w
-                    val y = h - preSpec[k].coerceIn(0f, 1f) * (h * 0.90f)
+                    val y = h - preSpec[k].coerceIn(0f, 1f) * (h * 0.92f)
                     if (k == 0) {
                         prePath.moveTo(x, y)
                         preFill.moveTo(0f, h)
@@ -442,26 +448,30 @@ fun ProEq4vPopupBody(
                 preFill.close()
                 drawPath(
                     path = preFill,
-                    color = Color.White.copy(alpha = 0.055f)
+                    color = v.textPrimary.copy(alpha = 0.08f)
                 )
                 drawPath(
                     path = prePath,
-                    color = Color.White.copy(alpha = 0.16f),
+                    color = v.textPrimary.copy(alpha = 0.24f),
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // Live Post-EQ FFT spectrum (FabFilter luminous cyan)
+                // Live Post-EQ FFT spectrum (high-contrast luminous theme accent fill + peak hold)
                 postPath.reset()
                 postFill.reset()
+                peakPath.reset()
                 for (k in 0 until 64) {
                     val x = (k / 63f) * w
-                    val y = h - postSpec[k].coerceIn(0f, 1f) * (h * 0.90f)
+                    val y = h - postSpec[k].coerceIn(0f, 1f) * (h * 0.92f)
+                    val py = h - peakHoldSpec[k].coerceIn(0f, 1f) * (h * 0.92f)
                     if (k == 0) {
                         postPath.moveTo(x, y)
+                        peakPath.moveTo(x, py)
                         postFill.moveTo(0f, h)
                         postFill.lineTo(x, y)
                     } else {
                         postPath.lineTo(x, y)
+                        peakPath.lineTo(x, py)
                         postFill.lineTo(x, y)
                     }
                 }
@@ -471,7 +481,8 @@ fun ProEq4vPopupBody(
                     path = postFill,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            fftPostColor.copy(alpha = if (slot.bypassed) 0.04f else 0.24f),
+                            fftPostColor.copy(alpha = if (slot.bypassed) 0.06f else 0.36f),
+                            fftPostColor.copy(alpha = if (slot.bypassed) 0.02f else 0.06f),
                             Color.Transparent
                         ),
                         startY = 0f,
@@ -480,8 +491,13 @@ fun ProEq4vPopupBody(
                 )
                 drawPath(
                     path = postPath,
-                    color = fftPostColor.copy(alpha = if (slot.bypassed) 0.15f else 0.62f),
-                    style = Stroke(width = 1.25.dp.toPx())
+                    color = fftPostColor.copy(alpha = if (slot.bypassed) 0.20f else 0.88f),
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+                drawPath(
+                    path = peakPath,
+                    color = fftPostColor.copy(alpha = if (slot.bypassed) 0.08f else 0.42f),
+                    style = Stroke(width = 1.dp.toPx())
                 )
 
                 // Precompute 4 band responses across 88 horizontal samples (reused cached Paths + staticYBuf)
@@ -594,7 +610,7 @@ fun ProEq4vPopupBody(
                     path = compositeFill,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            (if (slot.bypassed) RetroTextDisabled else goldCurve).copy(alpha = 0.16f),
+                            (if (slot.bypassed) v.textSecondary.copy(alpha = 0.55f) else goldCurve).copy(alpha = 0.16f),
                             Color.Transparent
                         ),
                         startY = 0f,
@@ -603,7 +619,7 @@ fun ProEq4vPopupBody(
                 )
                 drawPath(
                     path = compositeStroke,
-                    color = if (slot.bypassed) RetroTextDisabled else goldCurve,
+                    color = if (slot.bypassed) v.textSecondary.copy(alpha = 0.55f) else goldCurve,
                     style = Stroke(width = 2.3.dp.toPx())
                 )
 
@@ -635,7 +651,7 @@ fun ProEq4vPopupBody(
                         )
                     }
                     drawCircle(
-                        color = if (slot.bypassed) RetroTextDisabled else col,
+                        color = if (slot.bypassed) v.textSecondary.copy(alpha = 0.55f) else col,
                         radius = if (isSel) 7.5.dp.toPx() else 6.dp.toPx(),
                         center = Offset(bx, by)
                     )
@@ -658,7 +674,7 @@ fun ProEq4vPopupBody(
                 listOf("20", "100", "500", "1k", "5k", "20k").forEach { lbl ->
                     Text(
                         text = lbl,
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = v.bodyFont,
                         fontSize = 7.sp,
                         color = Color.White.copy(alpha = 0.42f)
                     )
@@ -681,7 +697,7 @@ fun ProEq4vPopupBody(
                         selQ,
                         proEqMsLabel(bandMs[selectedBand])
                     ),
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.sp,
                     color = selColor
@@ -703,7 +719,7 @@ fun ProEq4vPopupBody(
                         .weight(0.7f)
                         .sizeIn(minWidth = 40.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isSel) bCol.copy(alpha = 0.24f) else RetroDarkBg)
+                        .background(if (isSel) bCol.copy(alpha = 0.24f) else v.bgPrimary)
                         .border(1.2.dp, if (isSel) bCol else eqBorder, RoundedCornerShape(6.dp))
                         .clickable { selectedBand = b }
                         .testTag("pro_eq_band_${b + 1}"),
@@ -713,10 +729,10 @@ fun ProEq4vPopupBody(
                         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(bCol))
                         Text(
                             text = "${b + 1}",
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = v.bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
-                            color = if (isSel) Color.White else RetroTextSecondary
+                            color = if (isSel) Color.White else v.textSecondary
                         )
                     }
                 }
@@ -728,7 +744,7 @@ fun ProEq4vPopupBody(
                     .weight(1.25f)
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(RetroDarkBg)
+                    .background(v.bgPrimary)
                     .border(1.dp, selColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                     .clickable {
                         val nextIdx = (selShapeIdx + 1) % 4
@@ -748,7 +764,7 @@ fun ProEq4vPopupBody(
             ) {
                 Text(
                     text = proEqShapeLabel(bandShapes[selectedBand], selectedBand),
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 9.sp,
                     color = selColor
@@ -765,7 +781,7 @@ fun ProEq4vPopupBody(
                         when (selMsIdx) {
                             1 -> Color(0xFF4FC3F7).copy(alpha = 0.2f)
                             2 -> Color(0xFFCE93D8).copy(alpha = 0.2f)
-                            else -> RetroDarkBg
+                            else -> v.bgPrimary
                         }
                     )
                     .border(
@@ -793,13 +809,13 @@ fun ProEq4vPopupBody(
             ) {
                 Text(
                     text = proEqMsLabel(bandMs[selectedBand]),
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 9.sp,
                     color = when (selMsIdx) {
                         1 -> Color(0xFF4FC3F7)
                         2 -> Color(0xFFCE93D8)
-                        else -> RetroTextPrimary
+                        else -> v.textPrimary
                     }
                 )
             }
@@ -811,7 +827,7 @@ fun ProEq4vPopupBody(
             Triple(selectedBand * 4 + 1, bandGains[selectedBand], selColor) to ("GAIN" to plugin.params[selectedBand * 4 + 1].formatter),
             Triple(selectedBand * 4 + 2, bandQs[selectedBand], selColor) to ("Q" to plugin.params[selectedBand * 4 + 2].formatter),
             Triple(20, resAmt, resPurple) to ("RES" to plugin.params[20].formatter),
-            Triple(21, resSens, KoalaCyan) to ("SENS" to plugin.params[21].formatter),
+            Triple(21, resSens, v.accentPrimary) to ("SENS" to plugin.params[21].formatter),
             Triple(22, outGain, goldCurve) to ("OUT" to plugin.params[22].formatter)
         )
 

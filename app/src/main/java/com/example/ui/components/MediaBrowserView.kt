@@ -56,7 +56,8 @@ enum class BrowserFilter(val label: String) {
     ALL("ALL"),
     AUDIO("AUDIO"),
     MIDI("MIDI"),
-    KITS("KITS")
+    KITS("KITS"),
+    SYNTHS("SYNTH")
 }
 
 @Composable
@@ -93,15 +94,37 @@ fun MediaBrowserView(
     onMoveAudioDrag: ((Offset) -> Unit)? = null,
     onEndAudioDrag: (() -> Unit)? = null,
     onCancelAudioDrag: (() -> Unit)? = null,
+    activeFilter: BrowserFilter? = null,
+    onFilterChange: ((BrowserFilter) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
     var searchQuery by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(BrowserFilter.ALL) }
+    var internalFilter by remember { mutableStateOf(BrowserFilter.ALL) }
+    val filter = activeFilter ?: internalFilter
+    val setFilter: (BrowserFilter) -> Unit = { next ->
+        internalFilter = next
+        onFilterChange?.invoke(next)
+    }
 
     val filteredEntries = remember(entries, searchQuery, filter) {
-        entries.filter { entry ->
-            val matchesQuery = searchQuery.isBlank() || entry.name.contains(searchQuery.trim(), ignoreCase = true)
+        val q = searchQuery.trim()
+        val builtInSynths = listOf(
+            BrowserEntry(
+                name = "SYNFONEX",
+                fileType = BrowserFileType.PLUGIN_SYNTH,
+                extensionLabel = "SYNTH",
+                sizeBytes = 0L,
+                mimeType = "application/x-synfonex",
+                uri = null,
+                localFile = null
+            )
+        )
+        val synthMatches = if (filter == BrowserFilter.ALL || filter == BrowserFilter.SYNTHS) {
+            builtInSynths.filter { q.isBlank() || it.name.contains(q, ignoreCase = true) }
+        } else emptyList()
+        val fileMatches = entries.filter { entry ->
+            val matchesQuery = q.isBlank() || entry.name.contains(q, ignoreCase = true)
             val matchesFilter = when (filter) {
                 BrowserFilter.ALL -> true
                 BrowserFilter.AUDIO -> entry.fileType == BrowserFileType.FOLDER || entry.fileType == BrowserFileType.AUDIO
@@ -109,9 +132,11 @@ fun MediaBrowserView(
                 BrowserFilter.KITS -> entry.fileType == BrowserFileType.FOLDER ||
                     entry.fileType == BrowserFileType.KIT_ZIP ||
                     entry.fileType == BrowserFileType.PROJECT_JSON
+                BrowserFilter.SYNTHS -> entry.fileType == BrowserFileType.PLUGIN_SYNTH
             }
             matchesQuery && matchesFilter
         }
+        synthMatches + fileMatches
     }
 
     Column(
@@ -201,16 +226,17 @@ fun MediaBrowserView(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            roots.forEach { root ->
+            roots.forEachIndexed { idx, root ->
                 val isSelected = root.id == selectedRootId
+                val isUserRecent = root.treeUriString != null
                 Row(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(v.cornerRadiusDp))
                         .background(if (isSelected) v.accentPrimary.copy(alpha = 0.24f) else v.bgSurface)
                         .border(
-                            1.dp,
-                            if (isSelected) v.accentPrimary else v.borderColor,
+                            if (isSelected) 1.5.dp else 1.dp,
+                            if (isSelected) v.accentPrimary else if (isUserRecent) v.accentSecondary.copy(alpha = 0.65f) else v.borderColor,
                             RoundedCornerShape(v.cornerRadiusDp)
                         )
                         .clickable { onSelectRoot(root) }
@@ -219,13 +245,28 @@ fun MediaBrowserView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Filled.Folder, contentDescription = null, tint = if (isSelected) v.accentPrimary else v.textSecondary, modifier = Modifier.size(15.dp))
-                    Text(
-                        text = root.label.uppercase(),
-                        color = if (isSelected) v.textPrimary else v.textSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                    Icon(
+                        Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = if (isSelected) v.accentPrimary else if (isUserRecent) v.accentSecondary else v.textSecondary,
+                        modifier = Modifier.size(15.dp)
                     )
+                    Column(verticalArrangement = Arrangement.Center) {
+                        Text(
+                            text = root.label.uppercase(),
+                            color = if (isSelected) v.textPrimary else v.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isUserRecent && idx == 0) {
+                            Text(
+                                text = "RECENTE",
+                                color = v.accentPrimary,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
                     if (root.treeUriString != null) {
                         Box(
                             modifier = Modifier
@@ -274,14 +315,14 @@ fun MediaBrowserView(
                         .clip(RoundedCornerShape(v.cornerRadiusDp))
                         .background(if (sel) v.accentPrimary else v.bgSurface)
                         .border(1.dp, if (sel) v.accentPrimary else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
-                        .clickable { filter = f }
+                        .clickable { setFilter(f) }
                         .padding(horizontal = 8.dp)
                         .testTag("browser_filter_${f.name.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = f.label,
-                        color = if (sel) Color.White else v.textSecondary,
+                        color = if (sel) v.onAccentPrimary else v.textSecondary,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -338,6 +379,7 @@ fun MediaBrowserView(
                                     }
                                     BrowserFileType.KIT_ZIP -> onImportKitZip(entry)
                                     BrowserFileType.PROJECT_JSON -> onLoadPatchJson(entry)
+                                    BrowserFileType.PLUGIN_SYNTH -> onLoadToPad(entry)
                                     else -> Unit
                                 }
                             },
@@ -347,7 +389,7 @@ fun MediaBrowserView(
                             onImportMidi = { onImportMidi(entry) },
                             onImportKit = { onImportKitZip(entry) },
                             onLoadPatch = { onLoadPatchJson(entry) },
-                            onStartAudioDrag = if (entry.fileType == BrowserFileType.AUDIO && onStartAudioDrag != null) {
+                            onStartAudioDrag = if ((entry.fileType == BrowserFileType.AUDIO || entry.fileType == BrowserFileType.PLUGIN_SYNTH) && onStartAudioDrag != null) {
                                 { rootOff -> onStartAudioDrag(entry, rootOff) }
                             } else null,
                             onMoveAudioDrag = onMoveAudioDrag,
@@ -480,6 +522,7 @@ private fun BrowserFileRow(
         BrowserFileType.MIDI -> Color(0xFFE3C800)
         BrowserFileType.KIT_ZIP -> Color(0xFFD80073)
         BrowserFileType.PROJECT_JSON -> Color(0xFF1BA1E2)
+        BrowserFileType.PLUGIN_SYNTH -> Color(0xFF00E676)
         BrowserFileType.OTHER -> v.textSecondary
     }
     val icon = when (entry.fileType) {
@@ -662,6 +705,20 @@ private fun BrowserFileRow(
                     contentAlignment = Alignment.Center
                 ) {
                     Text("APPLY", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            BrowserFileType.PLUGIN_SYNTH -> {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(badgeColor)
+                        .clickable { onLoadToPad() }
+                        .padding(horizontal = 8.dp)
+                        .testTag("browser_inject_synfonex_btn_$index"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("->P$selectedPadNumber", fontFamily = v.bodyFont, color = Color(0xFF03140B), fontSize = 9.sp, fontWeight = FontWeight.Black)
                 }
             }
             else -> Unit

@@ -982,10 +982,11 @@ fun LaneRenameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     var name by remember { mutableStateOf(lane.name) }
     AnchoredMiniPopup(
         title = "RENAME T${lane.laneIndex + 1}",
-        accentColor = Color(0xFF00E5FF),
+        accentColor = visuals.accentPrimary,
         testTag = "lane_rename_popup",
         minWidthDp = 210,
         maxWidthDp = 248,
@@ -995,7 +996,7 @@ fun LaneRenameDialog(
             value = name,
             onValueChange = { name = it.take(18) },
             singleLine = true,
-            label = { Text("Track Name", fontFamily = HelveticaFontFamily, fontSize = 10.sp) },
+            label = { Text("Track Name", fontFamily = visuals.bodyFont, fontSize = 10.sp) },
             modifier = Modifier.fillMaxWidth()
         )
         Row(
@@ -1003,10 +1004,10 @@ fun LaneRenameDialog(
             horizontalArrangement = Arrangement.End
         ) {
             TextButton(onClick = onDismiss) {
-                Text("CANCEL", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = Color(0xFF9CA3AF))
+                Text("CANCEL", fontFamily = visuals.bodyFont, fontSize = 10.sp, color = visuals.textSecondary)
             }
             TextButton(onClick = { onConfirm(name.ifBlank { "Track ${lane.laneIndex + 1}" }) }) {
-                Text("SAVE", fontFamily = HelveticaFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+                Text("SAVE", fontFamily = visuals.bodyFont, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = visuals.accentPrimary)
             }
         }
     }
@@ -1019,10 +1020,11 @@ fun ClipRenameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     var name by remember { mutableStateOf(initialName) }
     AnchoredMiniPopup(
         title = title,
-        accentColor = Color(0xFF00E5FF),
+        accentColor = visuals.accentPrimary,
         testTag = "clip_rename_popup",
         minWidthDp = 210,
         maxWidthDp = 248,
@@ -1032,7 +1034,7 @@ fun ClipRenameDialog(
             value = name,
             onValueChange = { name = it.take(20) },
             singleLine = true,
-            label = { Text("Clip Name / Nick", fontFamily = HelveticaFontFamily, fontSize = 10.sp) },
+            label = { Text("Clip Name / Nick", fontFamily = visuals.bodyFont, fontSize = 10.sp) },
             modifier = Modifier.fillMaxWidth()
         )
         Row(
@@ -1040,10 +1042,10 @@ fun ClipRenameDialog(
             horizontalArrangement = Arrangement.End
         ) {
             TextButton(onClick = onDismiss) {
-                Text("CANCEL", fontFamily = HelveticaFontFamily, fontSize = 10.sp, color = Color(0xFF9CA3AF))
+                Text("CANCEL", fontFamily = visuals.bodyFont, fontSize = 10.sp, color = visuals.textSecondary)
             }
             TextButton(onClick = { onConfirm(name.trim()) }) {
-                Text("SAVE", fontFamily = HelveticaFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+                Text("SAVE", fontFamily = visuals.bodyFont, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = visuals.accentPrimary)
             }
         }
     }

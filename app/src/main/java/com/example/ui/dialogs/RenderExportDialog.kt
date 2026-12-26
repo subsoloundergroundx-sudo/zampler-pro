@@ -1,5 +1,9 @@
 package com.example.ui.dialogs
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +35,8 @@ import com.example.audio.AudioDecoder
 import com.example.audio.ConsolidationMode
 import com.example.audio.MasterTimelineCommitter
 import com.example.browser.MediaFolderStore
+import com.example.notifications.RenderNotificationHelper
+import com.example.ui.components.WindowsRenderProgressDialog
 import com.example.ui.theme.LocalPadForgeVisuals
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -83,20 +89,55 @@ fun RenderExportDialog(
 
     var isRendering by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    var activeRenderFileName by remember { mutableStateOf("") }
     var renderedFile by remember { mutableStateOf<File?>(null) }
     var statusText by remember { mutableStateOf("") }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     val ext = when (format) {
         NativeEngine.RENDER_FMT_MP3_320, NativeEngine.RENDER_FMT_MP3_192, NativeEngine.RENDER_FMT_MP3_128 -> "mp3"
         else -> "wav"
     }
+    val formatLabel = when (format) {
+        NativeEngine.RENDER_FMT_WAV24 -> "WAV 24-bit"
+        NativeEngine.RENDER_FMT_WAV32F -> "WAV 32-bit Float"
+        NativeEngine.RENDER_FMT_MP3_320 -> "MP3 320 kbps"
+        NativeEngine.RENDER_FMT_MP3_192 -> "MP3 192 kbps"
+        NativeEngine.RENDER_FMT_MP3_128 -> "MP3 128 kbps"
+        else -> "WAV 16-bit"
+    }
     val mimeType = if (ext == "mp3") "audio/mpeg" else "audio/wav"
 
     LaunchedEffect(isRendering) {
-        while (isRendering) {
-            progress = NativeEngine.getRenderProgress().coerceIn(0f, 1f)
-            delay(50)
+        if (isRendering) {
+            val startMs = System.currentTimeMillis()
+            while (isRendering) {
+                progress = NativeEngine.getRenderProgress().coerceIn(0f, 1f)
+                elapsedSeconds = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
+                delay(50)
+            }
         }
+    }
+
+    if (isRendering) {
+        val stageText = when {
+            progress < 0.78f -> "Mixando áudio e efeitos (${targetSampleRate / 1000.0} kHz)..."
+            progress < 0.85f -> "Normalizando true-peak e headroom..."
+            ext == "mp3" -> "Codificando MP3 em alta fidelidade..."
+            else -> "Gravando arquivo WAV..."
+        }
+        WindowsRenderProgressDialog(
+            fileName = activeRenderFileName.ifBlank { "${fileBaseName}.$ext" },
+            formatLabel = formatLabel,
+            stageLabel = stageText,
+            progress = progress,
+            elapsedSeconds = elapsedSeconds,
+            onCancel = { NativeEngine.cancelOfflineRender() }
+        )
     }
 
     Dialog(
@@ -510,6 +551,13 @@ fun RenderExportDialog(
                                     safeName
                                 }
                                 val target = File(exportsDir, "${outBase}_$stamp.$ext")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !RenderNotificationHelper.hasNotificationPermission(context)
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                activeRenderFileName = target.name
+                                elapsedSeconds = 0
                                 renderedFile = null
                                 isRendering = true
                                 progress = 0f
@@ -552,7 +600,14 @@ fun RenderExportDialog(
                                     isRendering = false
                                     if (ok && target.exists()) {
                                         renderedFile = target
-                                        statusText = "Saved in Exports/${target.name} (${MediaFolderStore.formatSize(target.length())})"
+                                        val sizeStr = MediaFolderStore.formatSize(target.length())
+                                        statusText = "Saved in Exports/${target.name} ($sizeStr)"
+                                        RenderNotificationHelper.postRenderComplete(
+                                            context = context,
+                                            fileName = target.name,
+                                            sizeLabel = sizeStr,
+                                            formatLabel = formatLabel
+                                        )
                                     } else {
                                         statusText = "Nothing to render (add notes or audio to timeline/pattern)."
                                     }

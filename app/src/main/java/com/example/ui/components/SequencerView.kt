@@ -84,24 +84,10 @@ import com.example.audio.MasterRecorderConfig
 import com.example.audio.RenderDestination
 import com.example.project.PatternSlotConfig
 import com.example.project.SequenceNote
+import com.example.project.TimelineAutomationClip
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.HelveticaFontFamily
 import com.example.ui.theme.LocalPadForgeVisuals
-import com.example.ui.theme.KoalaBurgundyBg
-import com.example.ui.theme.KoalaCoral
-import com.example.ui.theme.KoalaCyan
-import com.example.ui.theme.KoalaPanelWine
-import com.example.ui.theme.PastelBlue
-import com.example.ui.theme.PastelMint
-import com.example.ui.theme.PastelPink
-import com.example.ui.theme.PastelYellow
-import com.example.ui.theme.RetroBorder
-import com.example.ui.theme.RetroDarkBg
-import com.example.ui.theme.RetroPanelBg
-import com.example.ui.theme.RetroRecordRed
-import com.example.ui.theme.RetroTextDisabled
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -145,9 +131,19 @@ fun SequencerView(
     onPatternSlotBoundsChanged: ((Int, Rect) -> Unit)? = null,
     onPatternDragStart: ((Int, Offset) -> Unit)? = null,
     onPatternDragMove: ((Int, Offset) -> Unit)? = null,
-    onPatternDragEnd: ((Int) -> Unit)? = null
+    onPatternDragEnd: ((Int) -> Unit)? = null,
+    patternAutoClips: List<TimelineAutomationClip> = emptyList(),
+    playheadBeat: Float = -1f,
+    patternInputMode: Int = 0, // 0 = PAD (Piano Pad), 1 = ROLL (Piano Roll)
+    onSetPatternInputMode: ((Int) -> Unit)? = null,
+    onUpdateAutoClip: ((TimelineAutomationClip) -> Unit)? = null,
+    onDeleteAutoClip: ((String) -> Unit)? = null,
+    isEditMode: Boolean = false,
+    blockOrder: List<Int> = DEFAULT_SEQ_BLOCK_ORDER,
+    onReorderBlock: ((srcBlockIndex: Int, targetVisualPos: Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val visuals = LocalPadForgeVisuals.current
     val clipboardManager = LocalClipboardManager.current
     val localSlotBounds = remember { mutableStateMapOf<Int, Rect>() }
 
@@ -163,9 +159,15 @@ fun SequencerView(
     var copiedSlot by remember { mutableStateOf<PatternSlotConfig?>(null) }
     var showMergeDialog by remember { mutableStateOf(false) }
     var mergeSelectedIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var selectedAutoClipId by remember(activePatternIndex) { mutableStateOf<String?>(null) }
 
     val activeSlot = patternBank.getOrElse(activePatternIndex) { PatternSlotConfig(activePatternIndex) }
     val lengthSteps = activeSlot.lengthSteps.coerceIn(4, PatternBankUtils.MAX_STEPS)
+    val activePatternAutos = remember(patternAutoClips, activePatternIndex) {
+        patternAutoClips.filter { it.patternIndex == activePatternIndex }
+    }
+    val selectedAutoClip = activePatternAutos.firstOrNull { it.clipId == selectedAutoClipId }
+        ?: activePatternAutos.firstOrNull()
 
     Column(
         modifier = modifier
@@ -173,155 +175,11 @@ fun SequencerView(
             .testTag("sequencer_view"),
         verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 4.dp else 6.dp)
     ) {
-        // 1. KOALA TRANSPORT ROW: [▶ | ●]  [110 BPM | 🔔]
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Play + Record capsule
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(KoalaPanelWine)
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .background(if (isPlaying) KoalaCyan else Color.Transparent)
-                        .clickable { onTogglePlay() }
-                        .testTag("seq_btn_play"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Stop" else "Play",
-                        tint = if (isPlaying) Color.Black else Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(48.dp)
-                        .background(Color.White.copy(alpha = 0.22f))
-                )
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .background(if (isRecording) KoalaCoral.copy(alpha = 0.25f) else Color.Transparent)
-                        .clickable { onToggleRecord() }
-                        .testTag("seq_btn_record"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(if (isRecording) RetroRecordRed else KoalaCoral)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            // BPM + Metronome capsule
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(KoalaPanelWine)
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 104.dp, minHeight = 48.dp)
-                        .clickable { showTempoDialog = true }
-                        .padding(horizontal = 12.dp)
-                        .testTag("seq_btn_bpm"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "${bpm.toInt()} BPM",
-                        fontFamily = HelveticaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = KoalaCyan,
-                        maxLines = 1
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(48.dp)
-                        .background(Color.White.copy(alpha = 0.22f))
-                )
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .background(if (metronomeEnabled) KoalaCyan else Color.Transparent)
-                        .clickable { onToggleMetronome() }
-                        .testTag("seq_btn_metronome"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VolumeUp,
-                        contentDescription = "Metronome",
-                        tint = if (metronomeEnabled) Color.Black else Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // Master Performance Recorder Button (Record Bus + Pads + MIDI + Auto + Export)
-            Row(
-                modifier = Modifier
-                    .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (isMasterRecording) RetroRecordRed else KoalaPanelWine)
-                    .border(
-                        1.dp,
-                        if (isMasterRecording) Color.White else KoalaCoral.copy(alpha = 0.7f),
-                        RoundedCornerShape(6.dp)
-                    )
-                    .clickable {
-                        if (isMasterRecording) {
-                            onStopMasterRecAndExport?.invoke(masterExportFormat)
-                        } else {
-                            showMasterRecDialog = true
-                        }
-                    }
-                    .padding(horizontal = 8.dp)
-                    .testTag("seq_btn_master_rec"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = if (isMasterRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                    contentDescription = if (isMasterRecording) "Stop Master Recording" else "Master Performance Record",
-                    tint = if (isMasterRecording) Color.White else RetroRecordRed,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = if (isMasterRecording) "EXPORT" else "M-REC",
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 10.sp,
-                    color = Color.White,
-                    maxLines = 1
-                )
-            }
-        }
-
-        // 2. "CASINHA" PATTERN BLOCKS BANK (2 x 6 live miniature pattern blocks with < > arrows)
+        // 1. ENLARGED "CASINHA" PATTERN BLOCKS BANK (central transport bar moved to TopBar floating popup)
         Surface(
-            color = Color(0xFF1F1621),
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            color = visuals.bgPanelDeep,
+            shape = RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(6.dp)),
+            border = BorderStroke(1.dp, visuals.borderColor),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("seq_pattern_bank")
@@ -329,7 +187,7 @@ fun SequencerView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 0.dp, vertical = 4.dp),
+                    .padding(horizontal = 0.dp, vertical = if (isCompactHeight) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Previous page arrow (<) (>= 48dp)
@@ -346,12 +204,12 @@ fun SequencerView(
                     Icon(
                         imageVector = Icons.Default.ChevronLeft,
                         contentDescription = "Previous Pattern Page",
-                        tint = Color.White.copy(alpha = if (bankPage == 0) 0.45f else 0.9f),
+                        tint = visuals.textPrimary.copy(alpha = if (bankPage == 0) 0.4f else 0.9f),
                         modifier = Modifier.size(26.dp)
                     )
                 }
 
-                // 2 rows x 6 columns = 12 visible Pattern Blocks (>= 48dp wide x 48dp tall each)
+                // 2 rows x 6 columns = 12 visible Pattern Blocks (enlarged for touch precision)
                 BoxWithConstraints(
                     modifier = Modifier.weight(1f)
                 ) {
@@ -360,7 +218,7 @@ fun SequencerView(
                     val gridContent = @Composable {
                         Column(
                             modifier = if (fits6Cols) Modifier.fillMaxWidth() else Modifier.width(310.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             for (r in 0 until 2) {
                                 Row(
@@ -368,7 +226,8 @@ fun SequencerView(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     for (c in 0 until 6) {
-                                        val slotIdx = baseIndex + (r * 6 + c)
+                                        val visualPos = (baseIndex + (r * 6 + c)).coerceIn(0, 23)
+                                        val slotIdx = blockOrder.getOrElse(visualPos) { visualPos }.coerceIn(0, 23)
                                         val slot = patternBank.getOrElse(slotIdx) { PatternSlotConfig(slotIdx) }
                                         val isActive = (slotIdx == activePatternIndex)
                                         val hasNotes = slot.notes.isNotEmpty()
@@ -382,7 +241,7 @@ fun SequencerView(
                                             isPlaying = isPlaying && isActive,
                                             playheadStepFloat = playheadStepFloat,
                                             isCompactHeight = isCompactHeight,
-                                            isDropTargetAvailable = isPatternDragActive && !isDragSrc,
+                                            isDropTargetAvailable = (isPatternDragActive || isEditMode) && !isDragSrc,
                                             isDropHovered = isDropHovered,
                                             isBeingDragged = isDragSrc,
                                             modifier = (if (fits6Cols) {
@@ -399,13 +258,22 @@ fun SequencerView(
                                                 onPatternSlotBoundsChanged?.invoke(slotIdx, rect)
                                             },
                                             onTap = {
-                                                if (slotIdx == activePatternIndex) {
-                                                    onOpenPianoRoll()
-                                                } else {
+                                                if (!isEditMode && slotIdx != activePatternIndex) {
                                                     onSelectPattern(slotIdx)
                                                 }
                                             },
-                                            onLongPress = { contextPatternIndex = slotIdx },
+                                            onDoubleTap = {
+                                                if (!isEditMode) {
+                                                    if (slotIdx != activePatternIndex) {
+                                                        onSelectPattern(slotIdx)
+                                                    }
+                                                    onSetPatternInputMode?.invoke(1)
+                                                    onOpenPianoRoll()
+                                                }
+                                            },
+                                            onLongPress = {
+                                                if (!isEditMode) contextPatternIndex = slotIdx
+                                            },
                                             onStartDrag = { localPos ->
                                                 val rBounds = localSlotBounds[slotIdx] ?: Rect.Zero
                                                 val rootPt = Offset(rBounds.left + localPos.x, rBounds.top + localPos.y)
@@ -417,6 +285,10 @@ fun SequencerView(
                                                 onPatternDragMove?.invoke(slotIdx, rootPt)
                                             },
                                             onEndDrag = {
+                                                if (isEditMode && highlightedPatternIndex != null && onReorderBlock != null) {
+                                                    val targetPos = blockOrder.indexOf(highlightedPatternIndex).takeIf { it >= 0 } ?: visualPos
+                                                    onReorderBlock(slotIdx, targetPos)
+                                                }
                                                 onPatternDragEnd?.invoke(slotIdx)
                                             }
                                         )
@@ -449,48 +321,90 @@ fun SequencerView(
                     Icon(
                         imageVector = Icons.Default.ChevronRight,
                         contentDescription = "Next Pattern Page",
-                        tint = Color.White.copy(alpha = 0.9f),
+                        tint = visuals.textPrimary.copy(alpha = 0.9f),
                         modifier = Modifier.size(26.dp)
                     )
                 }
             }
         }
 
-        // 3. KOALA SEQUENCE TOOLBAR ABOVE PADS: [🎹] [UNDO] [CLEAR] [1 BAR ▼]
+        // 2. SEQUENCE TOOLBAR ABOVE PADS: [PAD | ROLL] [UNDO] [CLEAR] [1 BAR ▼]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // [ 🎹 Open Piano Roll ] (>= 48dp)
-            Box(
+            // Two-option switcher: Piano Pad (PAD) | Piano Roll (ROLL)
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(KoalaPanelWine)
-                    .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(6.dp))
-                    .clickable { onOpenPianoRoll() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .testTag("seq_btn_piano_roll"),
-                contentAlignment = Alignment.Center
+                    .weight(1.45f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
+                    .background(visuals.bgPanelDeep)
+                    .border(1.dp, visuals.borderColor, RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
             ) {
-                MiniKeyboardGlyph(modifier = Modifier.size(width = 48.dp, height = 24.dp))
+                val padSelected = patternInputMode == 0
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .background(if (padSelected) visuals.accentPrimary else Color.Transparent)
+                        .clickable { onSetPatternInputMode?.invoke(0) }
+                        .testTag("seq_btn_piano_pad"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "PAD",
+                        fontFamily = visuals.bodyFont,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp,
+                        color = if (padSelected) visuals.onAccentPrimary else visuals.textPrimary,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(48.dp)
+                        .background(visuals.borderColor)
+                )
+                val rollSelected = patternInputMode == 1
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .background(if (rollSelected) visuals.accentPrimary else Color.Transparent)
+                        .clickable {
+                            onSetPatternInputMode?.invoke(1)
+                            onOpenPianoRoll()
+                        }
+                        .testTag("seq_btn_piano_roll"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "ROLL",
+                        fontFamily = visuals.bodyFont,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp,
+                        color = if (rollSelected) visuals.onAccentPrimary else visuals.textPrimary,
+                        maxLines = 1
+                    )
+                }
             }
 
             // [ UNDO ] (>= 48dp)
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(0.9f)
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(KoalaPanelWine)
+                    .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
+                    .background(visuals.bgPanel)
                     .border(
                         1.dp,
-                        if (canUndo) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.14f),
-                        RoundedCornerShape(6.dp)
+                        if (canUndo) visuals.borderColor else visuals.borderColor.copy(alpha = 0.45f),
+                        RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp))
                     )
                     .clickable(enabled = canUndo) { onUndo() }
                     .testTag("seq_btn_undo"),
@@ -498,45 +412,47 @@ fun SequencerView(
             ) {
                 Text(
                     text = "UNDO",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    color = if (canUndo) RetroTextPrimary else RetroTextDisabled,
+                    fontSize = 10.sp,
+                    color = if (canUndo) visuals.textPrimary else visuals.textSecondary.copy(alpha = 0.45f),
                     maxLines = 1
                 )
             }
 
-            // [ CLEAR ] (Koala white card with coral text, >= 48dp)
+            // [ CLEAR ] (theme-aware secondary action, >= 48dp)
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(0.9f)
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.White)
+                    .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
+                    .background(visuals.bgPanelElevated)
+                    .border(1.dp, visuals.accentSecondary.copy(alpha = 0.7f), RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
                     .clickable { onClearActivePattern() }
                     .testTag("seq_btn_clear"),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "CLEAR",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    color = KoalaCoral,
+                    fontSize = 10.sp,
+                    color = visuals.accentSecondary,
                     maxLines = 1
                 )
             }
 
-            // [ 1 BAR ▼ ] (Koala white card with coral text & dropdown, >= 48dp)
-            Box(modifier = Modifier.weight(1f)) {
+            // [ 1 BAR ▼ ] (theme-aware dropdown, >= 48dp)
+            Box(modifier = Modifier.weight(0.95f)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White)
+                        .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
+                        .background(visuals.bgPanelElevated)
+                        .border(1.dp, visuals.accentPrimary.copy(alpha = 0.65f), RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
                         .clickable { showLengthMenu = true }
-                        .padding(horizontal = 6.dp)
+                        .padding(horizontal = 4.dp)
                         .testTag("seq_btn_length"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -546,16 +462,16 @@ fun SequencerView(
                     ) {
                         Text(
                             text = PatternBankUtils.barLabelForLength(lengthSteps),
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = visuals.bodyFont,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            color = KoalaCoral,
+                            fontSize = 9.sp,
+                            color = visuals.accentPrimary,
                             maxLines = 1
                         )
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = "Pattern Bars",
-                            tint = KoalaCoral,
+                            tint = visuals.accentPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -564,17 +480,17 @@ fun SequencerView(
                 DropdownMenu(
                     expanded = showLengthMenu,
                     onDismissRequest = { showLengthMenu = false },
-                    modifier = Modifier.background(KoalaPanelWine)
+                    modifier = Modifier.background(visuals.bgPopup)
                 ) {
                     PatternBankUtils.PATTERN_LENGTH_OPTIONS.forEach { (len, label) ->
                         DropdownMenuItem(
                             text = {
                                 Text(
                                     text = label,
-                                    fontFamily = HelveticaFontFamily,
+                                    fontFamily = visuals.bodyFont,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
-                                    color = if (len == lengthSteps) KoalaCyan else RetroTextPrimary
+                                    color = if (len == lengthSteps) visuals.accentPrimary else visuals.textPrimary
                                 )
                             },
                             onClick = {
@@ -585,6 +501,51 @@ fun SequencerView(
                     }
                 }
             }
+        }
+
+        // 3. EMBEDDED PATTERN-EXCLUSIVE AUTO CLIP EDITOR (shown when active pattern owns auto clips)
+        if (activePatternAutos.isNotEmpty() && selectedAutoClip != null && onUpdateAutoClip != null) {
+            if (activePatternAutos.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    activePatternAutos.forEach { clip ->
+                        val sel = clip.clipId == selectedAutoClip.clipId
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (sel) visuals.accentSecondary else visuals.bgPanel)
+                                .border(1.dp, if (sel) visuals.textPrimary else visuals.borderColor, RoundedCornerShape(4.dp))
+                                .clickable { selectedAutoClipId = clip.clipId }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = clip.name.take(12),
+                                fontFamily = visuals.bodyFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = if (sel) visuals.onAccentSecondary else visuals.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            EmbeddedAutoClipEditor(
+                clip = selectedAutoClip,
+                bpm = bpm,
+                playheadBeat = if (isPlaying) playheadBeat else -1f,
+                activePatternIndex = activePatternIndex,
+                onUpdateClip = onUpdateAutoClip,
+                onDeleteClip = if (onDeleteAutoClip != null) {
+                    { onDeleteAutoClip(selectedAutoClip.clipId) }
+                } else null
+            )
         }
     }
 
@@ -615,127 +576,112 @@ fun SequencerView(
         )
     }
 
-    // Pattern Block ("Casinha") Long-Press Context Dialog
+    // Pattern Block ("Casinha") Long-Press Minimized Floating Pop-Up
     contextPatternIndex?.let { slotIdx ->
         val slot = patternBank.getOrElse(slotIdx) { PatternSlotConfig(slotIdx) }
-        AlertDialog(
-            onDismissRequest = { contextPatternIndex = null },
-            containerColor = KoalaPanelWine,
-            title = {
-                Text(
-                    text = "PATTERN ${slotIdx + 1} (${PatternBankUtils.barLabelForLength(slot.lengthSteps)})",
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = KoalaCyan
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BlockMenuAction("OPEN PIANO ROLL", accent = KoalaCyan) {
+        AnchoredMiniPopup(
+            title = "PAT ${slotIdx + 1}",
+            subtitle = PatternBankUtils.barLabelForLength(slot.lengthSteps),
+            accentColor = visuals.accentPrimary,
+            testTag = "seq_pattern_mini_popup",
+            minWidthDp = 196,
+            maxWidthDp = 240,
+            onDismiss = { contextPatternIndex = null }
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                BlockMenuAction("OPEN PIANO ROLL", accent = visuals.accentPrimary) {
+                    onSelectPattern(slotIdx)
+                    contextPatternIndex = null
+                    onOpenPianoRoll()
+                }
+                if (slot.lengthSteps < PatternBankUtils.MAX_STEPS) {
+                    BlockMenuAction("DOUBLE (×2 DENTRO)", accent = visuals.statusWarning) {
+                        val doubled = PatternBankUtils.doublePatternSlot(slot)
+                        onUpdatePatternSlot(slotIdx, doubled, true)
                         onSelectPattern(slotIdx)
                         contextPatternIndex = null
-                        onOpenPianoRoll()
+                        Toast.makeText(
+                            context,
+                            "Pattern ${slotIdx + 1} -> ${PatternBankUtils.barLabelForLength(doubled.lengthSteps)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
-                    if (slot.lengthSteps < PatternBankUtils.MAX_STEPS) {
-                        BlockMenuAction("DOUBLE (×2 DENTRO)", accent = PastelYellow) {
-                            val doubled = PatternBankUtils.doublePatternSlot(slot)
-                            onUpdatePatternSlot(slotIdx, doubled, true)
-                            onSelectPattern(slotIdx)
-                            contextPatternIndex = null
-                            Toast.makeText(
-                                context,
-                                "Pattern ${slotIdx + 1} -> ${PatternBankUtils.barLabelForLength(doubled.lengthSteps)}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                    BlockMenuAction("COPY PATTERN") {
-                        copiedSlot = slot
-                        contextPatternIndex = null
-                        Toast.makeText(context, "Copied Pattern ${slotIdx + 1}", Toast.LENGTH_SHORT).show()
-                    }
-                    if (copiedSlot != null) {
-                        BlockMenuAction("PASTE HERE") {
-                            val src = copiedSlot!!
-                            onUpdatePatternSlot(
-                                slotIdx,
-                                src.copy(index = slotIdx),
-                                true
-                            )
-                            onSelectPattern(slotIdx)
-                            contextPatternIndex = null
-                        }
-                    }
-                    BlockMenuAction("DUPLICATE -> NEXT EMPTY", accent = PastelMint) {
-                        val nextEmpty = PatternBankUtils.findNextEmptySlotIndex(patternBank, slotIdx)
-                        if (nextEmpty != null) {
-                            onUpdatePatternSlot(nextEmpty, slot.copy(index = nextEmpty), true)
-                            onSelectPattern(nextEmpty)
-                            Toast.makeText(context, "Duplicated to Pattern ${nextEmpty + 1}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "No empty pattern slots available", Toast.LENGTH_SHORT).show()
-                        }
-                        contextPatternIndex = null
-                    }
-                    BlockMenuAction("MERGE PATTERNS (JUNTAR)", accent = PastelPink) {
-                        mergeSelectedIndices = listOf(slotIdx)
-                        contextPatternIndex = null
-                        showMergeDialog = true
-                    }
-                    if (onRenderPattern != null) {
-                        BlockMenuAction(
-                            label = "EXPORT RAW (SEM EFEITOS)",
-                            accent = PastelYellow,
-                            testTag = "seq_ctx_render_raw"
-                        ) {
-                            contextPatternIndex = null
-                            onRenderPattern(slotIdx, ConsolidationMode.RAW, RenderDestination.ExternalExport)
-                        }
-                        BlockMenuAction(
-                            label = "EXPORT WITH FX (INSERTS / SENDS)",
-                            accent = PastelMint,
-                            testTag = "seq_ctx_render_fx"
-                        ) {
-                            contextPatternIndex = null
-                            onRenderPattern(slotIdx, ConsolidationMode.WITH_FX, RenderDestination.ExternalExport)
-                        }
-                    }
-                    if (onRequestConsolidateToPad != null) {
-                        BlockMenuAction(
-                            label = "CONSOLIDAR NO PAD SELECIONADO",
-                            accent = KoalaCyan,
-                            testTag = "seq_ctx_consolidate_pad"
-                        ) {
-                            contextPatternIndex = null
-                            onRequestConsolidateToPad(slotIdx)
-                        }
-                    }
-                    BlockMenuAction("LOAD BOOM-BAP PRESET") {
-                        NativeEngine.loadPresetPattern(0)
-                        val notes = PatternBankUtils.captureEngineNotes()
-                        onUpdatePatternSlot(slotIdx, PatternSlotConfig(slotIdx, 16, notes), true)
+                }
+                BlockMenuAction("COPY PATTERN") {
+                    copiedSlot = slot
+                    contextPatternIndex = null
+                    Toast.makeText(context, "Copied Pattern ${slotIdx + 1}", Toast.LENGTH_SHORT).show()
+                }
+                if (copiedSlot != null) {
+                    BlockMenuAction("PASTE HERE") {
+                        val src = copiedSlot!!
+                        onUpdatePatternSlot(slotIdx, src.copy(index = slotIdx), true)
                         onSelectPattern(slotIdx)
-                        contextPatternIndex = null
-                    }
-                    BlockMenuAction("CLEAR PATTERN ${slotIdx + 1}", accent = KoalaCoral) {
-                        onUpdatePatternSlot(slotIdx, PatternSlotConfig(slotIdx, slot.lengthSteps, emptyList()), true)
                         contextPatternIndex = null
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { contextPatternIndex = null },
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                ) {
-                    Text("CLOSE", fontFamily = HelveticaFontFamily, color = RetroTextSecondary)
+                BlockMenuAction("DUPLICATE -> EMPTY", accent = visuals.statusPositive) {
+                    val nextEmpty = PatternBankUtils.findNextEmptySlotIndex(patternBank, slotIdx)
+                    if (nextEmpty != null) {
+                        onUpdatePatternSlot(nextEmpty, slot.copy(index = nextEmpty), true)
+                        onSelectPattern(nextEmpty)
+                        Toast.makeText(context, "Duplicated to Pattern ${nextEmpty + 1}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "No empty pattern slots available", Toast.LENGTH_SHORT).show()
+                    }
+                    contextPatternIndex = null
+                }
+                BlockMenuAction("MERGE PATTERNS", accent = visuals.accentSecondary) {
+                    mergeSelectedIndices = listOf(slotIdx)
+                    contextPatternIndex = null
+                    showMergeDialog = true
+                }
+                if (onRenderPattern != null) {
+                    BlockMenuAction(
+                        label = "EXPORT RAW",
+                        accent = visuals.statusWarning,
+                        testTag = "seq_ctx_render_raw"
+                    ) {
+                        contextPatternIndex = null
+                        onRenderPattern(slotIdx, ConsolidationMode.RAW, RenderDestination.ExternalExport)
+                    }
+                    BlockMenuAction(
+                        label = "EXPORT WITH FX",
+                        accent = visuals.statusPositive,
+                        testTag = "seq_ctx_render_fx"
+                    ) {
+                        contextPatternIndex = null
+                        onRenderPattern(slotIdx, ConsolidationMode.WITH_FX, RenderDestination.ExternalExport)
+                    }
+                }
+                if (onRequestConsolidateToPad != null) {
+                    BlockMenuAction(
+                        label = "CONSOLIDAR NO PAD",
+                        accent = visuals.accentPrimary,
+                        testTag = "seq_ctx_consolidate_pad"
+                    ) {
+                        contextPatternIndex = null
+                        onRequestConsolidateToPad(slotIdx)
+                    }
+                }
+                BlockMenuAction("BOOM-BAP PRESET") {
+                    NativeEngine.loadPresetPattern(0)
+                    val notes = PatternBankUtils.captureEngineNotes()
+                    onUpdatePatternSlot(slotIdx, PatternSlotConfig(slotIdx, 16, notes), true)
+                    onSelectPattern(slotIdx)
+                    contextPatternIndex = null
+                }
+                BlockMenuAction("CLEAR PAT ${slotIdx + 1}", accent = visuals.accentRecord) {
+                    onUpdatePatternSlot(slotIdx, PatternSlotConfig(slotIdx, slot.lengthSteps, emptyList()), true)
+                    contextPatternIndex = null
                 }
             }
-        )
+        }
     }
 
     // Multi-Pattern Sequential Merge Dialog ("Juntar patterns em um só")
@@ -746,22 +692,22 @@ fun SequencerView(
 
         AlertDialog(
             onDismissRequest = { showMergeDialog = false },
-            containerColor = KoalaPanelWine,
+            containerColor = visuals.bgPopup,
             title = {
                 Column {
                     Text(
                         text = "JUNTAR PATTERNS (${mergeSelectedIndices.size} SEL)",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.titleFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = KoalaCyan
+                        color = visuals.accentPrimary
                     )
                     Text(
                         text = if (mergeSelectedIndices.isEmpty()) "Selecione os blocos na ordem desejada"
                         else "Total: ${PatternBankUtils.barLabelForLength(totalMergeSteps)} (máx 16 BARS)",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 9.sp,
-                        color = RetroTextSecondary
+                        color = visuals.textSecondary
                     )
                 }
             },
@@ -791,14 +737,14 @@ fun SequencerView(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(
                                             when {
-                                                isSel -> KoalaCyan
-                                                hasNotes -> Color(0xFF0E475C)
-                                                else -> RetroDarkBg
+                                                isSel -> visuals.accentPrimary
+                                                hasNotes -> visuals.accentPrimary.copy(alpha = 0.24f)
+                                                else -> visuals.bgPanelDeep
                                             }
                                         )
                                         .border(
                                             1.dp,
-                                            if (isSel) Color.White else RetroBorder,
+                                            if (isSel) visuals.textPrimary else visuals.borderColor,
                                             RoundedCornerShape(6.dp)
                                         )
                                         .clickable {
@@ -814,16 +760,16 @@ fun SequencerView(
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
                                             text = if (isSel) "#${orderNum + 1} P${idx + 1}" else "P${idx + 1}",
-                                            fontFamily = HelveticaFontFamily,
+                                            fontFamily = visuals.bodyFont,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 9.sp,
-                                            color = if (isSel) Color.Black else RetroTextPrimary
+                                            color = if (isSel) visuals.onAccentPrimary else visuals.textPrimary
                                         )
                                         Text(
                                             text = if (hasNotes) "${slot.notes.size}n" else "${slot.lengthSteps}s",
-                                            fontFamily = HelveticaFontFamily,
+                                            fontFamily = visuals.bodyFont,
                                             fontSize = 7.sp,
-                                            color = if (isSel) Color.Black else RetroTextSecondary
+                                            color = if (isSel) visuals.onAccentPrimary else visuals.textSecondary
                                         )
                                     }
                                 }
@@ -855,9 +801,9 @@ fun SequencerView(
                 ) {
                     Text(
                         text = "JUNTAR",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontWeight = FontWeight.Bold,
-                        color = if (mergeSelectedIndices.isNotEmpty()) KoalaCyan else RetroTextDisabled
+                        color = if (mergeSelectedIndices.isNotEmpty()) visuals.accentPrimary else visuals.textSecondary.copy(alpha = 0.45f)
                     )
                 }
             },
@@ -866,7 +812,7 @@ fun SequencerView(
                     onClick = { showMergeDialog = false },
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
-                    Text("CANCEL", fontFamily = HelveticaFontFamily, color = RetroTextSecondary)
+                    Text("CANCEL", fontFamily = visuals.bodyFont, color = visuals.textSecondary)
                 }
             }
         )
@@ -876,23 +822,23 @@ fun SequencerView(
     if (showJsonDialog) {
         AlertDialog(
             onDismissRequest = { showJsonDialog = false },
-            containerColor = KoalaPanelWine,
+            containerColor = visuals.bgPopup,
             title = {
                 Text(
                     text = "PATTERN JSON (SAVE & SHARE)",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.titleFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    color = PastelBlue
+                    color = visuals.accentPrimary
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Includes note ticks, velocity, FL micro-shift, and duration:",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 9.sp,
-                        color = RetroTextSecondary
+                        color = visuals.textSecondary
                     )
                     TextField(
                         value = jsonText,
@@ -901,10 +847,10 @@ fun SequencerView(
                             .fillMaxWidth()
                             .height(200.dp),
                         colors = TextFieldDefaults.colors(
-                            focusedContainerColor = RetroDarkBg,
-                            unfocusedContainerColor = RetroDarkBg,
-                            focusedTextColor = RetroTextPrimary,
-                            unfocusedTextColor = RetroTextPrimary
+                            focusedContainerColor = visuals.bgPanelDeep,
+                            unfocusedContainerColor = visuals.bgPanelDeep,
+                            focusedTextColor = visuals.textPrimary,
+                            unfocusedTextColor = visuals.textPrimary
                         )
                     )
                 }
@@ -915,7 +861,7 @@ fun SequencerView(
                         clipboardManager.setText(AnnotatedString(jsonText))
                         Toast.makeText(context, "Copied JSON!", Toast.LENGTH_SHORT).show()
                     }) {
-                        Text("COPY", fontFamily = HelveticaFontFamily, color = PastelMint)
+                        Text("COPY", fontFamily = visuals.bodyFont, color = visuals.accentPrimary)
                     }
                     TextButton(onClick = {
                         val success = NativeEngine.importPatternJson(jsonText)
@@ -929,13 +875,13 @@ fun SequencerView(
                             Toast.makeText(context, "Invalid JSON format", Toast.LENGTH_SHORT).show()
                         }
                     }) {
-                        Text("IMPORT", fontFamily = HelveticaFontFamily, color = PastelBlue)
+                        Text("IMPORT", fontFamily = visuals.bodyFont, color = visuals.accentSecondary)
                     }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showJsonDialog = false }) {
-                    Text("CLOSE", fontFamily = HelveticaFontFamily, color = RetroTextDisabled)
+                    Text("CLOSE", fontFamily = visuals.bodyFont, color = visuals.textSecondary)
                 }
             }
         )
@@ -965,25 +911,26 @@ private fun MasterRecorderConfigDialog(
 ) {
     var cfg by remember { mutableStateOf(initialConfig) }
     var fmt by remember { mutableStateOf(initialFormat) }
+    val visuals = LocalPadForgeVisuals.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = KoalaPanelWine,
+        containerColor = visuals.bgPopup,
         modifier = Modifier.testTag("master_rec_config_dialog"),
         title = {
             Column {
                 Text(
                     text = "MASTER PERFORMANCE REC",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.titleFont,
                     fontWeight = FontWeight.Black,
                     fontSize = 13.sp,
-                    color = KoalaCyan
+                    color = visuals.accentPrimary
                 )
                 Text(
                     text = "Captura Master Bus, Pads, MIDI e Automações",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontSize = 10.sp,
-                    color = RetroTextSecondary
+                    color = visuals.textSecondary
                 )
             }
         },
@@ -1025,10 +972,10 @@ private fun MasterRecorderConfigDialog(
 
                 Text(
                     text = "FORMATO DE EXPORTAÇÃO",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
-                    color = RetroTextSecondary
+                    color = visuals.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1046,18 +993,18 @@ private fun MasterRecorderConfigDialog(
                                 .weight(1f)
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (sel) KoalaCyan else RetroDarkBg)
-                                .border(1.dp, if (sel) Color.White else RetroBorder, RoundedCornerShape(6.dp))
+                                .background(if (sel) visuals.accentPrimary else visuals.bgPanelDeep)
+                                .border(1.dp, if (sel) visuals.textPrimary else visuals.borderColor, RoundedCornerShape(6.dp))
                                 .clickable { fmt = f }
                                 .testTag("master_rec_fmt_${f.name.lowercase()}"),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = f.label,
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = visuals.bodyFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = if (sel) Color.Black else RetroTextPrimary
+                                color = if (sel) visuals.onAccentPrimary else visuals.textPrimary
                             )
                         }
                     }
@@ -1069,7 +1016,7 @@ private fun MasterRecorderConfigDialog(
                 modifier = Modifier
                     .sizeIn(minWidth = 120.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(RetroRecordRed)
+                    .background(visuals.accentRecord)
                     .clickable { onStartRecording(cfg, fmt) }
                     .padding(horizontal = 14.dp)
                     .testTag("master_rec_start_btn"),
@@ -1077,7 +1024,7 @@ private fun MasterRecorderConfigDialog(
             ) {
                 Text(
                     text = "INICIAR REC",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Black,
                     fontSize = 11.sp,
                     color = Color.White
@@ -1089,7 +1036,7 @@ private fun MasterRecorderConfigDialog(
                 onClick = onDismiss,
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             ) {
-                Text("CANCEL", fontFamily = HelveticaFontFamily, color = RetroTextSecondary)
+                Text("CANCEL", fontFamily = visuals.bodyFont, color = visuals.textSecondary)
             }
         }
     )
@@ -1102,13 +1049,14 @@ private fun MasterRecToggleRow(
     testTag: String,
     onToggle: (Boolean) -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .sizeIn(minHeight = 48.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(RetroDarkBg)
-            .border(1.dp, if (checked) KoalaCyan else RetroBorder, RoundedCornerShape(6.dp))
+            .background(visuals.bgPanelDeep)
+            .border(1.dp, if (checked) visuals.accentPrimary else visuals.borderColor, RoundedCornerShape(6.dp))
             .clickable { onToggle(!checked) }
             .padding(horizontal = 10.dp)
             .testTag(testTag),
@@ -1117,10 +1065,10 @@ private fun MasterRecToggleRow(
     ) {
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = visuals.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 10.sp,
-            color = RetroTextPrimary,
+            color = visuals.textPrimary,
             modifier = Modifier.weight(1f)
         )
         Switch(checked = checked, onCheckedChange = onToggle)
@@ -1140,6 +1088,7 @@ private fun PatternBlockTile(
     isBeingDragged: Boolean = false,
     modifier: Modifier = Modifier,
     onTap: () -> Unit,
+    onDoubleTap: () -> Unit = {},
     onLongPress: () -> Unit,
     onStartDrag: (Offset) -> Unit = {},
     onMoveDrag: (Offset) -> Unit = {},
@@ -1148,28 +1097,29 @@ private fun PatternBlockTile(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    var lastTapUpMs by remember(slot.index) { mutableLongStateOf(0L) }
 
     val visuals = LocalPadForgeVisuals.current
-    val isLogicTheme = visuals.style == AppThemeStyle.LOGIC_PRO
     val bgColor = when {
-        isDropHovered -> PastelPink.copy(alpha = 0.85f)
-        isActive -> if (isLogicTheme) Color(0xFF2EC46E) else KoalaCyan
-        hasNotes -> if (isLogicTheme) Color(0xFF1F4B36) else Color(0xFF0E475C)
-        else -> if (isLogicTheme) Color(0xFF33363C) else Color(0xFF535054)
+        isDropHovered -> visuals.accentSecondary.copy(alpha = 0.85f)
+        isActive -> visuals.accentPrimary
+        hasNotes -> visuals.accentPrimary.copy(alpha = 0.24f)
+        else -> visuals.bgPanelElevated
     }
     val borderColor = when {
-        isDropHovered -> Color.White
-        isDropTargetAvailable -> PastelYellow
-        isActive -> Color.White
-        hasNotes -> KoalaCyan.copy(alpha = 0.65f)
-        else -> Color.White.copy(alpha = 0.28f)
+        isDropHovered -> visuals.textPrimary
+        isDropTargetAvailable -> visuals.accentSecondary
+        isActive -> visuals.textPrimary
+        hasNotes -> visuals.accentPrimary.copy(alpha = 0.65f)
+        else -> visuals.borderColor
     }
-    val noteDotColor = if (isActive || isDropHovered) KoalaBurgundyBg else KoalaCyan
-    val visualHeight = if (isCompactHeight) 34.dp else 40.dp
+    val noteDotColor = if (isActive || isDropHovered) visuals.onAccentPrimary else visuals.accentPrimary
+    val visualHeight = if (isCompactHeight) 42.dp else 48.dp
+    val containerHeight = if (isCompactHeight) 50.dp else 54.dp
 
     Box(
         modifier = modifier
-            .height(48.dp)
+            .height(containerHeight)
             .graphicsLayer { alpha = if (isBeingDragged) 0.45f else 1.0f }
             .pointerInput(slot.index) {
                 val dragSlopPx = with(density) { 12.dp.toPx() }
@@ -1195,7 +1145,15 @@ private fun PatternBlockTile(
                             if (dragStarted) {
                                 onEndDrag()
                             } else if (!longPressTriggered) {
-                                onTap()
+                                val nowMs = System.currentTimeMillis()
+                                val deltaMs = nowMs - lastTapUpMs
+                                if (deltaMs in 1L..320L) {
+                                    lastTapUpMs = 0L
+                                    onDoubleTap()
+                                } else {
+                                    lastTapUpMs = nowMs
+                                    onTap()
+                                }
                             }
                             break
                         }
@@ -1222,12 +1180,12 @@ private fun PatternBlockTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(visualHeight)
-                .clip(RoundedCornerShape(5.dp))
+                .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp)))
                 .background(bgColor)
                 .border(
                     if (isActive || isDropHovered || isDropTargetAvailable) 2.dp else 1.dp,
                     borderColor,
-                    RoundedCornerShape(5.dp)
+                    RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp))
                 )
         ) {
             Canvas(
@@ -1258,7 +1216,7 @@ private fun PatternBlockTile(
                 if (isPlaying) {
                     val phX = (playheadStepFloat / lenStepsF).coerceIn(0f, 1f) * size.width
                     drawLine(
-                        color = if (isLogicTheme) Color.White else KoalaBurgundyBg,
+                        color = if (isActive) visuals.onAccentPrimary else visuals.accentPrimary,
                         start = Offset(phX, 0f),
                         end = Offset(phX, size.height),
                         strokeWidth = phStrokeW
@@ -1272,15 +1230,16 @@ private fun PatternBlockTile(
 @Composable
 private fun BlockMenuAction(
     label: String,
-    accent: Color = RetroTextPrimary,
+    accent: Color = LocalPadForgeVisuals.current.textPrimary,
     testTag: String? = null,
     onClick: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     val baseMod = Modifier
         .fillMaxWidth()
         .sizeIn(minHeight = 48.dp)
         .clip(RoundedCornerShape(6.dp))
-        .background(RetroDarkBg)
+        .background(visuals.bgPanelDeep)
         .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
         .clickable { onClick() }
         .padding(horizontal = 12.dp)
@@ -1290,7 +1249,7 @@ private fun BlockMenuAction(
     ) {
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = visuals.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 11.sp,
             color = accent
@@ -1306,6 +1265,7 @@ private fun TempoAndGrooveDialog(
     onOpenJsonSync: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     var bpm by remember { mutableFloatStateOf(initialBpm) }
     var swing by remember { mutableFloatStateOf(NativeEngine.getSwing()) }
     val tapTimes = remember { mutableStateListOf<Long>() }
@@ -1313,14 +1273,14 @@ private fun TempoAndGrooveDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = KoalaPanelWine,
+        containerColor = visuals.bgPopup,
         title = {
             Text(
                 text = "TEMPO, SWING & PRESETS",
-                fontFamily = HelveticaFontFamily,
+                fontFamily = visuals.titleFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
-                color = KoalaCyan
+                color = visuals.accentPrimary
             )
         },
         text = {
@@ -1335,8 +1295,8 @@ private fun TempoAndGrooveDialog(
                         modifier = Modifier
                             .sizeIn(minWidth = 72.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(PastelBlue.copy(alpha = 0.2f))
-                            .border(1.dp, PastelBlue, RoundedCornerShape(6.dp))
+                            .background(visuals.accentPrimary.copy(alpha = 0.18f))
+                            .border(1.dp, visuals.accentPrimary, RoundedCornerShape(6.dp))
                             .clickable {
                                 val now = System.currentTimeMillis()
                                 if (now - lastTapTime > 2000L) tapTimes.clear()
@@ -1357,7 +1317,7 @@ private fun TempoAndGrooveDialog(
                             .testTag("seq_btn_tap_tempo"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("TAP TEMPO", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = PastelBlue)
+                        Text("TAP TEMPO", fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = visuals.accentPrimary)
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1365,8 +1325,8 @@ private fun TempoAndGrooveDialog(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(RetroDarkBg)
-                                .border(1.dp, RetroBorder, RoundedCornerShape(6.dp))
+                                .background(visuals.bgPanelDeep)
+                                .border(1.dp, visuals.borderColor, RoundedCornerShape(6.dp))
                                 .clickable {
                                     bpm = (bpm - 1f).coerceAtLeast(40f)
                                     NativeEngine.setBpm(bpm)
@@ -1374,22 +1334,22 @@ private fun TempoAndGrooveDialog(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("-1", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = RetroTextPrimary)
+                            Text("-1", fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, color = visuals.textPrimary)
                         }
                         Text(
                             text = "${bpm.toInt()}",
-                            fontFamily = HelveticaFontFamily,
+                            fontFamily = visuals.bodyFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
-                            color = PastelPink,
+                            color = visuals.accentSecondary,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         Box(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(RetroDarkBg)
-                                .border(1.dp, RetroBorder, RoundedCornerShape(6.dp))
+                                .background(visuals.bgPanelDeep)
+                                .border(1.dp, visuals.borderColor, RoundedCornerShape(6.dp))
                                 .clickable {
                                     bpm = (bpm + 1f).coerceAtMost(300f)
                                     NativeEngine.setBpm(bpm)
@@ -1397,7 +1357,7 @@ private fun TempoAndGrooveDialog(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("+1", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = RetroTextPrimary)
+                            Text("+1", fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, color = visuals.textPrimary)
                         }
                     }
                 }
@@ -1409,7 +1369,7 @@ private fun TempoAndGrooveDialog(
                     initial = bpm,
                     defaultValue = 120f,
                     displayFormatter = { "%.0f BPM".format(it) },
-                    accentColor = PastelPink,
+                    accentColor = visuals.accentPrimary,
                     onCustomChange = {
                         bpm = it
                         NativeEngine.setBpm(it)
@@ -1428,7 +1388,7 @@ private fun TempoAndGrooveDialog(
                     initial = swing,
                     defaultValue = 0f,
                     displayFormatter = { "%.0f%%".format(it * 100f) },
-                    accentColor = PastelYellow,
+                    accentColor = visuals.accentSecondary,
                     onCustomChange = {
                         swing = it
                         NativeEngine.setSwing(it)
@@ -1441,9 +1401,9 @@ private fun TempoAndGrooveDialog(
 
                 Text(
                     text = "PATTERN PRESETS",
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontSize = 9.sp,
-                    color = RetroTextSecondary
+                    color = visuals.textSecondary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1455,12 +1415,12 @@ private fun TempoAndGrooveDialog(
                                 .weight(1f)
                                 .sizeIn(minHeight = 48.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(RetroDarkBg)
-                                .border(1.dp, PastelMint.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .background(visuals.bgPanelDeep)
+                                .border(1.dp, visuals.accentPrimary.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                                 .clickable { onLoadPreset(id) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(label, fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, fontSize = 9.sp, color = PastelMint)
+                            Text(label, fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, fontSize = 9.sp, color = visuals.accentPrimary)
                         }
                     }
                 }
@@ -1470,18 +1430,18 @@ private fun TempoAndGrooveDialog(
                         .fillMaxWidth()
                         .sizeIn(minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(RetroDarkBg)
-                        .border(1.dp, PastelBlue.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                        .background(visuals.bgPanelDeep)
+                        .border(1.dp, visuals.accentSecondary.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                         .clickable { onOpenJsonSync() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("JSON PATTERN EXPORT / IMPORT", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = PastelBlue)
+                    Text("JSON PATTERN EXPORT / IMPORT", fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = visuals.accentSecondary)
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("DONE", fontFamily = HelveticaFontFamily, fontWeight = FontWeight.Bold, color = KoalaCyan)
+                Text("DONE", fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, color = visuals.accentPrimary)
             }
         }
     )

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.SettingsTab
+import com.example.ui.theme.LocalPadForgeVisuals
 import com.example.ui.theme.HelveticaFontFamily
 import com.example.ui.theme.PastelBlue
 import com.example.ui.theme.PastelMint
@@ -99,15 +100,21 @@ fun SettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val visuals = LocalPadForgeVisuals.current
                     Text(
                         text = "PADFORGE SETTINGS",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = PastelPink
+                        color = visuals.accentPrimary
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = RetroTextSecondary)
+                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("settings_close_btn")) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close Settings",
+                            tint = visuals.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
 

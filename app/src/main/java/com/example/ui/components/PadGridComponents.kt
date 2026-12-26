@@ -1,6 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -8,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,10 +29,11 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -73,15 +79,7 @@ import com.example.NativeEngine
 import com.example.PAD_COLORS
 import com.example.PadUiModel
 import com.example.ui.theme.HelveticaFontFamily
-import com.example.ui.theme.KoalaBurgundyBg
-import com.example.ui.theme.KoalaCoral
-import com.example.ui.theme.KoalaCyan
 import com.example.ui.theme.LocalPadForgeVisuals
-import com.example.ui.theme.PastelMint
-import com.example.ui.theme.RetroBorder
-import com.example.ui.theme.RetroPanelBg
-import com.example.ui.theme.RetroTextPrimary
-import com.example.ui.theme.RetroTextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -111,7 +109,17 @@ fun PadGrid4x4(
     onUpdatePadMidiConfig: ((padIndex: Int, rootNote: String, scale: MusicalScale, midiKeyboardMode: Boolean) -> Unit)? = null,
     externalHighlightedPad: Int? = null,
     isPatternDragActive: Boolean = false,
-    onPadBoundsChanged: ((Int, Rect) -> Unit)? = null
+    onPadBoundsChanged: ((Int, Rect) -> Unit)? = null,
+    isEditMode: Boolean = false,
+    padSlotOrder: List<Int> = DEFAULT_PAD_SLOT_ORDER,
+    padSizes: Map<Int, Float> = emptyMap(),
+    onPadEditReorder: ((srcPadIndex: Int, targetVisualSlotInBank: Int) -> Unit)? = null,
+    onPadEditResize: ((padIndex: Int, newScale: Float) -> Unit)? = null,
+    isCopyMode: Boolean = false,
+    isDeleteMode: Boolean = false,
+    deleteSelectedPads: Set<Int> = emptySet(),
+    onToggleDeletePad: ((Int) -> Unit)? = null,
+    onCopyPadDragDrop: ((srcPad: Int, dstPad: Int) -> Unit)? = null
 ) {
     val visuals = LocalPadForgeVisuals.current
     val haptic = LocalHapticFeedback.current
@@ -122,12 +130,23 @@ fun PadGrid4x4(
     var draggingPadIndex by remember { mutableStateOf<Int?>(null) }
     var dragRootOffset by remember { mutableStateOf(Offset.Zero) }
     var hoveredPadIndex by remember { mutableStateOf<Int?>(null) }
+    var hoveredVisualSlot by remember { mutableStateOf<Int?>(null) }
     var hoveredBankIndex by remember { mutableStateOf<Int?>(null) }
 
-    val activeKeyboardPad = remember(pads[selectedPadIndex]?.midiKeyboardMode, pads.values.toList()) {
+    val activeKeyboardPad = remember(selectedPadIndex, pads[selectedPadIndex]?.midiKeyboardMode, pads.size) {
         val sel = pads[selectedPadIndex]
         if (sel?.midiKeyboardMode == true) sel
-        else pads.values.firstOrNull { it.midiKeyboardMode }
+        else {
+            var found: PadUiModel? = null
+            for (i in 0 until 64) {
+                val p = pads[i]
+                if (p?.midiKeyboardMode == true) {
+                    found = p
+                    break
+                }
+            }
+            found
+        }
     }
 
     // Clear stale bounds outside active bank when switching bank
@@ -173,7 +192,7 @@ fun PadGrid4x4(
                         .height(48.dp)
                         .clip(RoundedCornerShape(visuals.padTileCornerDp))
                         .background(visuals.editorBg)
-                        .border(1.dp, KoalaCyan, RoundedCornerShape(visuals.padTileCornerDp))
+                        .border(1.dp, visuals.accentPrimary, RoundedCornerShape(visuals.padTileCornerDp))
                         .padding(horizontal = 4.dp)
                         .testTag("pad_midi_kbd_bar"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -181,10 +200,10 @@ fun PadGrid4x4(
                 ) {
                     Text(
                         text = "${padSymbolLabel(activeKeyboardPad.index)} ${activeKeyboardPad.name.take(6)}",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontWeight = FontWeight.Black,
                         fontSize = 9.sp,
-                        color = KoalaCyan,
+                        color = visuals.accentPrimary,
                         maxLines = 1
                     )
 
@@ -199,10 +218,10 @@ fun PadGrid4x4(
                         ) {
                             Text(
                                 text = "TOM:${activeKeyboardPad.rootNote}",
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = visuals.bodyFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
-                                color = Color.White
+                                color = visuals.textPrimary
                             )
                         }
                         DropdownMenu(expanded = showRootMenu, onDismissRequest = { showRootMenu = false }) {
@@ -297,13 +316,13 @@ fun PadGrid4x4(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Exit Piano Keyboard Mode",
-                            tint = KoalaCoral,
+                            tint = visuals.accentSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                // 4x4 Playable MIDI Keyboard Scale Grid (rows bottom-to-top or top-to-bottom ascending)
+                // 4x4 Playable MIDI Keyboard Scale Grid (rows bottom-to-top ascending)
                 for (row in 0 until 4) {
                     Row(
                         modifier = Modifier
@@ -324,18 +343,18 @@ fun PadGrid4x4(
                                     .clip(RoundedCornerShape(visuals.padTileCornerDp))
                                     .background(
                                         when {
-                                            keyPressed -> Color.White
-                                            keyInfo.isRoot -> KoalaCyan.copy(alpha = 0.28f)
+                                            keyPressed -> visuals.textPrimary
+                                            keyInfo.isRoot -> visuals.accentPrimary.copy(alpha = 0.28f)
                                             else -> visuals.bgTileLoaded.copy(alpha = 0.72f)
                                         }
                                     )
                                     .border(
                                         width = if (keyPressed || keyInfo.isRoot) 2.dp else 1.dp,
-                                        color = if (keyPressed) Color.White else if (keyInfo.isRoot) KoalaCyan else visuals.borderColor,
+                                        color = if (keyPressed) visuals.textPrimary else if (keyInfo.isRoot) visuals.accentPrimary else visuals.borderColor,
                                         shape = RoundedCornerShape(visuals.padTileCornerDp)
                                     )
-                                    .pointerInput(padIdx, keyInfo.pitchOffset, isEnabled) {
-                                        if (!isEnabled) return@pointerInput
+                                    .pointerInput(padIdx, keyInfo.pitchOffset, isEnabled, isEditMode) {
+                                        if (!isEnabled || isEditMode) return@pointerInput
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val vel = if (down.pressure > 0.02f) {
@@ -362,17 +381,17 @@ fun PadGrid4x4(
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
                                         text = keyInfo.noteName,
-                                        fontFamily = HelveticaFontFamily,
+                                        fontFamily = visuals.bodyFont,
                                         fontWeight = FontWeight.Black,
                                         fontSize = 12.sp,
-                                        color = if (keyPressed) Color.Black else Color.White
+                                        color = if (keyPressed) visuals.bgPrimary else if (keyInfo.isRoot) visuals.textPrimary else visuals.onTileLoaded
                                     )
                                     Text(
                                         text = "${if (keyInfo.pitchOffset >= 0) "+" else ""}${keyInfo.pitchOffset}st",
-                                        fontFamily = HelveticaFontFamily,
+                                        fontFamily = visuals.bodyFont,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 8.sp,
-                                        color = if (keyPressed) Color.Black.copy(alpha = 0.7f) else if (keyInfo.isRoot) KoalaCyan else Color.White.copy(alpha = 0.72f)
+                                        color = if (keyPressed) visuals.bgPrimary.copy(alpha = 0.72f) else if (keyInfo.isRoot) visuals.accentPrimary else visuals.onTileLoaded.copy(alpha = 0.75f)
                                     )
                                 }
                             }
@@ -386,22 +405,38 @@ fun PadGrid4x4(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 for (row in 0 until 4) {
+                    val rowSlots = remember(bankOffset, padSlotOrder, row) {
+                        (0 until 4).map { col ->
+                            val visSlot = row * 4 + col
+                            val padIdx = padSlotOrder.getOrElse(bankOffset + visSlot) { bankOffset + visSlot }
+                            visSlot to padIdx
+                        }
+                    }
+                    // Row weight reflects average pinched scale of its pads so neighbors reflow without overlap
+                    val rowWeight = remember(rowSlots, padSizes) {
+                        var sum = 0f
+                        for ((_, idx) in rowSlots) {
+                            sum += (padSizes[idx] ?: 1.0f).coerceIn(MIN_PAD_SIZE_SCALE, MAX_PAD_SIZE_SCALE)
+                        }
+                        (sum / 4f).coerceIn(MIN_PAD_SIZE_SCALE, MAX_PAD_SIZE_SCALE)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .weight(rowWeight),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        for (col in 0 until 4) {
-                            val index = bankOffset + row * 4 + col
+                        for ((visSlot, index) in rowSlots) {
                             val pad = pads[index] ?: PadUiModel(index)
                             val color = PAD_COLORS[index % PAD_COLORS.size]
+                            val padSizeScale = (padSizes[index] ?: 1.0f).coerceIn(MIN_PAD_SIZE_SCALE, MAX_PAD_SIZE_SCALE)
                             val isDropHover = (hoveredPadIndex == index && draggingPadIndex != null && draggingPadIndex != index) ||
+                                (isEditMode && hoveredVisualSlot == visSlot && draggingPadIndex != null && draggingPadIndex != index) ||
                                 (externalHighlightedPad == index)
 
                             PadCell(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(padSizeScale)
                                     .fillMaxHeight()
                                     .onGloballyPositioned { coords ->
                                         val rect = coords.boundsInRoot()
@@ -415,6 +450,15 @@ fun PadGrid4x4(
                                 isPatternTargetAvailable = isPatternDragActive,
                                 isBeingDragged = draggingPadIndex == index,
                                 isEnabled = isEnabled,
+                                isEditMode = isEditMode,
+                                isCopyMode = isCopyMode,
+                                isDeleteMode = isDeleteMode,
+                                isSelectedForDelete = index in deleteSelectedPads,
+                                onToggleDeletePad = onToggleDeletePad,
+                                baseSizeScale = padSizeScale,
+                                onEditResizeCommit = { pIdx, newScale ->
+                                    onPadEditResize?.invoke(pIdx, clampGridSize(newScale))
+                                },
                                 onSelectPad = onSelectPad,
                                 onEmptyPadTap = onEmptyPadTap,
                                 onLongPress = onLongPress,
@@ -432,6 +476,7 @@ fun PadGrid4x4(
                                     draggingPadIndex = srcIdx
                                     dragRootOffset = Offset(cellRect.left + localPos.x, cellRect.top + localPos.y)
                                     hoveredPadIndex = null
+                                    hoveredVisualSlot = visSlot
                                     hoveredBankIndex = null
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 },
@@ -443,6 +488,16 @@ fun PadGrid4x4(
                                         k != srcIdx && rect.contains(rootPt)
                                     }?.key
                                     hoveredPadIndex = hitPad
+                                    hoveredVisualSlot = if (hitPad != null) {
+                                        val bankSlice = (bankOffset until bankOffset + 16)
+                                            .map { padSlotOrder.getOrElse(it) { it } }
+                                        bankSlice.indexOf(hitPad).takeIf { it >= 0 }
+                                    } else if (gridRootBounds != Rect.Zero) {
+                                        // Nearest valid magnetic slot inside the 4x4 grid
+                                        val relX = ((rootPt.x - gridRootBounds.left) / gridRootBounds.width.coerceAtLeast(1f)).coerceIn(0f, 0.999f)
+                                        val relY = ((rootPt.y - gridRootBounds.top) / gridRootBounds.height.coerceAtLeast(1f)).coerceIn(0f, 0.999f)
+                                        ((relY * 4f).toInt().coerceIn(0, 3) * 4) + (relX * 4f).toInt().coerceIn(0, 3)
+                                    } else null
                                     val hitBank = bankBounds.entries.firstOrNull { (_, rect) ->
                                         rect.contains(rootPt)
                                     }?.key
@@ -453,12 +508,22 @@ fun PadGrid4x4(
                                 },
                                 onEndDrag = { srcIdx ->
                                     val dropPad = hoveredPadIndex
+                                    val dropSlot = hoveredVisualSlot
                                     draggingPadIndex = null
                                     hoveredPadIndex = null
+                                    hoveredVisualSlot = null
                                     hoveredBankIndex = null
                                     onBankHoverChanged?.invoke(null)
-                                    if (dropPad != null && dropPad != srcIdx) {
-                                        onPadDragDrop?.invoke(srcIdx, dropPad)
+                                    if (isEditMode) {
+                                        if (dropSlot != null && onPadEditReorder != null) {
+                                            onPadEditReorder(srcIdx, dropSlot)
+                                        }
+                                    } else if (dropPad != null && dropPad != srcIdx) {
+                                        if (isCopyMode && onCopyPadDragDrop != null) {
+                                            onCopyPadDragDrop(srcIdx, dropPad)
+                                        } else {
+                                            onPadDragDrop?.invoke(srcIdx, dropPad)
+                                        }
                                     }
                                 }
                             )
@@ -467,10 +532,20 @@ fun PadGrid4x4(
                 }
             }
 
-            // Floating Koala-style drag preview card over the grid
+            // Floating Koala-style drag preview card over the grid (with pulsing elevation in EDIT mode)
             val dragIdx = draggingPadIndex
             if (dragIdx != null && gridRootBounds != Rect.Zero) {
                 val draggedPad = pads[dragIdx]
+                val pulseTransition = rememberInfiniteTransition(label = "pad_drag_pulse")
+                val pulseScale by pulseTransition.animateFloat(
+                    initialValue = if (isEditMode) 1.03f else 1.0f,
+                    targetValue = if (isEditMode) 1.11f else 1.0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 420),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "pad_drag_pulse_scale"
+                )
                 val localX = (dragRootOffset.x - gridRootBounds.left - with(density) { 36.dp.toPx() }).roundToInt()
                 val localY = (dragRootOffset.y - gridRootBounds.top - with(density) { 36.dp.toPx() }).roundToInt()
                 Box(
@@ -478,22 +553,46 @@ fun PadGrid4x4(
                         .offset { IntOffset(localX, localY) }
                         .size(72.dp)
                         .zIndex(50f)
-                        .graphicsLayer { alpha = 0.90f }
+                        .graphicsLayer {
+                            alpha = 0.94f
+                            scaleX = pulseScale
+                            scaleY = pulseScale
+                            shadowElevation = if (isEditMode) 22f else 10f
+                        }
                         .clip(RoundedCornerShape(visuals.padTileCornerDp))
-                        .background(visuals.accentSecondary)
+                        .background(
+                            when {
+                                isEditMode -> visuals.accentPrimary
+                                isCopyMode -> visuals.accentPrimary
+                                else -> visuals.accentSecondary
+                            }
+                        )
                         .border(2.dp, Color.White, RoundedCornerShape(visuals.padTileCornerDp))
                         .padding(6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        PlayStationGlyph(bank = dragIdx / 16, tint = Color.White, glyphSize = 14.dp)
+                        if (isCopyMode && !isEditMode) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = visuals.onAccentPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            PlayStationGlyph(bank = dragIdx / 16, tint = Color.White, glyphSize = 14.dp)
+                        }
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = (draggedPad?.name ?: padSymbolLabel(dragIdx)).take(8),
+                            text = when {
+                                isEditMode -> "SNAP"
+                                isCopyMode -> "COPIAR"
+                                else -> (draggedPad?.name ?: padSymbolLabel(dragIdx)).take(8)
+                            },
                             fontFamily = HelveticaFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 8.sp,
-                            color = Color.White,
+                            color = if (isCopyMode && !isEditMode) visuals.onAccentPrimary else Color.White,
                             maxLines = 1
                         )
                     }
@@ -513,6 +612,13 @@ private fun PadCell(
     isPatternTargetAvailable: Boolean = false,
     isBeingDragged: Boolean,
     isEnabled: Boolean = true,
+    isEditMode: Boolean = false,
+    isCopyMode: Boolean = false,
+    isDeleteMode: Boolean = false,
+    isSelectedForDelete: Boolean = false,
+    onToggleDeletePad: ((Int) -> Unit)? = null,
+    baseSizeScale: Float = 1.0f,
+    onEditResizeCommit: ((Int, Float) -> Unit)? = null,
     onSelectPad: (Int) -> Unit,
     onEmptyPadTap: (Int) -> Unit,
     onLongPress: (Int) -> Unit,
@@ -525,18 +631,22 @@ private fun PadCell(
 ) {
     val visuals = LocalPadForgeVisuals.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     // Plain primitives for pointerInput so NO Compose State is read before triggering audio
     val padIndex = pad.index
     val isPadLoaded = pad.isLoaded
 
     var isPressed by remember { mutableStateOf(false) }
+    var pinchScalePreview by remember { mutableStateOf(1.0f) }
 
     var liveTileAltPhase by remember { mutableStateOf(false) }
-    LaunchedEffect(visuals.isWp8, visuals.liveTilesEnabled, isPadLoaded) {
-        if (visuals.isWp8 && visuals.liveTilesEnabled && isPadLoaded) {
-            delay(((padIndex * 370) % 1900).toLong())
+    val allowLiveTiles = visuals.isWp8 && visuals.liveTilesEnabled && isPadLoaded &&
+        com.example.core.PerformanceScheduler.allowAmbientEffects()
+    LaunchedEffect(allowLiveTiles) {
+        if (allowLiveTiles) {
+            delay(((padIndex * 430) % 2400).toLong())
             while (isActive) {
-                delay(2400L)
+                delay(3200L)
                 liveTileAltPhase = !liveTileAltPhase
             }
         } else {
@@ -544,9 +654,23 @@ private fun PadCell(
         }
     }
 
+    val editPulseScale = if (isEditMode && isSelected) {
+        val t = rememberInfiniteTransition(label = "pad_edit_pulse_$padIndex")
+        val p by t.animateFloat(
+            initialValue = 0.985f,
+            targetValue = 1.02f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 520),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pad_edit_pulse_s"
+        )
+        p
+    } else 1.0f
+
     val scaleAnim by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.96f
+            isPressed && !isEditMode -> 0.96f
             isDropHovered -> 1.04f
             else -> 1.0f
         },
@@ -554,18 +678,26 @@ private fun PadCell(
         label = "pad_scale"
     )
 
+    val deleteRed = Color(0xFFD32F2F)
     val bgColor = when {
-        isPressed -> Color.White
+        isSelectedForDelete -> deleteRed.copy(alpha = 0.88f)
+        isPressed && !isEditMode -> Color.White
+        isDropHovered && isCopyMode -> visuals.accentPrimary.copy(alpha = 0.88f)
         isDropHovered -> visuals.accentSecondary.copy(alpha = 0.85f)
         isPadLoaded && visuals.isWp8 && liveTileAltPhase -> visuals.accentSecondary
         isPadLoaded -> visuals.bgTileLoaded
         else -> visuals.bgTileEmpty
     }
     val borderColor = when {
-        isPressed -> Color.White
-        isDropHovered -> Color.White
-        isPatternTargetAvailable -> KoalaCyan
-        isSelected -> if (visuals.isWp8) Color.White else visuals.accentSecondary
+        isSelectedForDelete -> Color(0xFFFF6B6B)
+        isDeleteMode && isPadLoaded -> deleteRed.copy(alpha = 0.55f)
+        isEditMode && isSelected -> visuals.accentPrimary
+        isEditMode -> visuals.accentSecondary.copy(alpha = 0.85f)
+        isCopyMode && isPadLoaded -> visuals.accentPrimary
+        isPressed -> visuals.textPrimary
+        isDropHovered -> visuals.textPrimary
+        isPatternTargetAvailable -> visuals.accentPrimary
+        isSelected -> if (visuals.isWp8) visuals.textPrimary else visuals.accentSecondary
         isPadLoaded -> visuals.bgTileLoaded.copy(alpha = 0.85f)
         else -> visuals.borderColor
     }
@@ -574,25 +706,26 @@ private fun PadCell(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .graphicsLayer {
-                scaleX = scaleAnim
-                scaleY = scaleAnim
+                scaleX = scaleAnim * editPulseScale * pinchScalePreview
+                scaleY = scaleAnim * editPulseScale * pinchScalePreview
                 alpha = when {
                     !isEnabled -> 0.45f
-                    isBeingDragged -> 0.45f
+                    isBeingDragged -> 0.42f
                     else -> 1.0f
                 }
+                shadowElevation = if (isEditMode && isSelected) 12f else 0f
             }
             .clip(RoundedCornerShape(visuals.padTileCornerDp))
             .background(bgColor)
             .border(
-                width = if (isPressed || isSelected || isDropHovered || isPatternTargetAvailable) 2.5.dp else 1.dp,
+                width = if (isEditMode || isPressed || isSelected || isDropHovered || isPatternTargetAvailable) 2.5.dp else 1.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(visuals.padTileCornerDp)
             )
-            .pointerInput(padIndex, isPadLoaded, isEnabled, onPadGearTap != null, onPadPianoTap != null) {
+            .pointerInput(padIndex, isPadLoaded, isEnabled, isEditMode, isCopyMode, isDeleteMode, baseSizeScale, onPadGearTap != null, onPadPianoTap != null) {
                 if (!isEnabled) return@pointerInput
                 val swipeThresholdPx = with(density) { 40.dp.toPx() }
-                val dragMoveSlopPx = with(density) { 12.dp.toPx() }
+                val dragMoveSlopPx = with(density) { 10.dp.toPx() }
                 val cornerZonePx = with(density) { 26.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -602,19 +735,107 @@ private fun PadCell(
                     val inBottomRightPiano = onPadPianoTap != null &&
                         down.position.x >= (size.width - cornerZonePx) &&
                         down.position.y >= (size.height - cornerZonePx)
-                    if (inTopRightGear || inBottomRightPiano) {
+                    if (!isEditMode && (inTopRightGear || inBottomRightPiano)) {
                         return@awaitEachGesture
                     }
-                    // Zero-latency DOWN audio trigger FIRST
+
+                    if (isEditMode) {
+                        // EDIT MODE: HARD TRIGGER LOCK — zero audio trigger while pinching, corner-resizing, or dragging!
+                        onSelectPad(padIndex)
+                        val downPos = down.position
+                        val downTime = down.uptimeMillis
+                        val inResizeCorner = down.position.x >= (size.width - cornerZonePx) &&
+                            down.position.y >= (size.height - cornerZonePx)
+                        var dragStarted = false
+                        var didPinch = false
+                        var didCornerResize = false
+                        var currentScale = baseSizeScale
+                        var maxMovePx = 0f
+
+                        while (true) {
+                            val evt = awaitPointerEvent()
+                            val pressedCount = evt.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                // Pinch to resize pad inside clamped grid bounds
+                                val zoomDelta = evt.calculateZoom()
+                                if (abs(zoomDelta - 1f) > 0.004f) {
+                                    didPinch = true
+                                    didCornerResize = false
+                                    currentScale = clampGridSize(currentScale * zoomDelta)
+                                    pinchScalePreview = (currentScale / baseSizeScale.coerceAtLeast(0.5f)).coerceIn(0.65f, 1.5f)
+                                    evt.changes.forEach { it.consume() }
+                                }
+                                continue
+                            }
+                            if (pressedCount == 0) {
+                                if (didPinch || didCornerResize) {
+                                    pinchScalePreview = 1.0f
+                                    onEditResizeCommit?.invoke(padIndex, currentScale)
+                                } else if (dragStarted) {
+                                    onEndDrag(padIndex)
+                                }
+                                break
+                            }
+                            val ch = evt.changes.firstOrNull { it.pressed } ?: break
+                            if (!didPinch) {
+                                val totalDx = ch.position.x - downPos.x
+                                val totalDy = ch.position.y - downPos.y
+                                val dist = kotlin.math.hypot(totalDx.toDouble(), totalDy.toDouble()).toFloat()
+                                if (dist > maxMovePx) maxMovePx = dist
+                                if (inResizeCorner && maxMovePx > dragMoveSlopPx * 0.6f) {
+                                    didCornerResize = true
+                                    ch.consume()
+                                    val deltaNorm = ((totalDx + totalDy) * 0.5f) / size.width.coerceAtLeast(1).toFloat()
+                                    currentScale = clampGridSize(baseSizeScale + deltaNorm * 1.1f)
+                                    pinchScalePreview = (currentScale / baseSizeScale.coerceAtLeast(0.5f)).coerceIn(0.65f, 1.5f)
+                                } else if (!didCornerResize) {
+                                    val elapsed = ch.uptimeMillis - downTime
+                                    if (!dragStarted && (elapsed >= 190L || maxMovePx > dragMoveSlopPx)) {
+                                        dragStarted = true
+                                        onStartDrag(padIndex, ch.position)
+                                    } else if (dragStarted) {
+                                        val delta = ch.positionChange()
+                                        if (delta != Offset.Zero) ch.consume()
+                                        onMoveDrag(padIndex, ch.position)
+                                    }
+                                }
+                            }
+                        }
+                        return@awaitEachGesture
+                    }
+
+                    if (isDeleteMode && !isEditMode) {
+                        // MULTI-DELETE MODE: silent tap toggles pad red for batch deletion
+                        var maxMovePx = 0f
+                        while (true) {
+                            val evt = awaitPointerEvent()
+                            val active = evt.changes.filter { it.pressed }
+                            if (active.isEmpty()) break
+                            val ch = active.first()
+                            val dx = ch.position.x - down.position.x
+                            val dy = ch.position.y - down.position.y
+                            val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                            if (dist > maxMovePx) maxMovePx = dist
+                        }
+                        if (isPadLoaded && maxMovePx <= dragMoveSlopPx * 1.4f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleDeletePad?.invoke(padIndex)
+                        }
+                        return@awaitEachGesture
+                    }
+
+                    // PLAY MODE: Zero-latency DOWN audio trigger FIRST
                     val velocity = if (down.pressure > 0.02f) {
                         down.pressure.coerceIn(0.1f, 1.0f)
                     } else {
                         NativeEngine.getFixedVelocity()
                     }
 
-                    if (isPadLoaded) {
+                    if (isPadLoaded && !isCopyMode) {
                         NativeEngine.triggerPad(padIndex, velocity)
                         isPressed = true
+                        onSelectPad(padIndex)
+                    } else if (isPadLoaded) {
                         onSelectPad(padIndex)
                     }
 
@@ -622,21 +843,24 @@ private fun PadCell(
                     val downTime = down.uptimeMillis
                     var dragStarted = false
                     var swipedBank = false
+                    var longPressed = false
                     var maxMovePx = 0f
+                    val dragEngageMs = if (isCopyMode) 110L else 270L
+                    val longPressMs = 380L
 
                     while (true) {
                         val evt = awaitPointerEvent()
                         val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
                         if (!ch.pressed) {
-                            if (isPadLoaded) {
+                            if (isPadLoaded && isPressed) {
                                 NativeEngine.releasePad(padIndex)
                                 isPressed = false
                             }
                             if (dragStarted) {
                                 ch.consume()
                                 onEndDrag(padIndex)
-                            } else if (!swipedBank) {
-                                if (!isPadLoaded) {
+                            } else if (!swipedBank && !longPressed) {
+                                if (!isPadLoaded && !isCopyMode) {
                                     onEmptyPadTap(padIndex)
                                 }
                             }
@@ -649,21 +873,32 @@ private fun PadCell(
 
                             val elapsed = ch.uptimeMillis - downTime
                             // Fast horizontal swipe across grid changes bank (only before hold-drag engages)
-                            if (!dragStarted && !swipedBank && elapsed < 320L &&
+                            if (!dragStarted && !swipedBank && !isCopyMode && !longPressed && elapsed < 320L &&
                                 abs(totalDx) > swipeThresholdPx && abs(totalDx) > abs(totalDy) * 1.35f
                             ) {
                                 swipedBank = true
                                 ch.consume()
-                                if (isPadLoaded) {
+                                if (isPadLoaded && isPressed) {
                                     NativeEngine.releasePad(padIndex)
                                     isPressed = false
                                 }
                                 onHorizontalSwipe(if (totalDx < 0f) 1 else -1)
-                            } else if (isPadLoaded && !swipedBank && !dragStarted && elapsed >= 270L && maxMovePx > dragMoveSlopPx) {
-                                // Only engage swap-drag when user holds AND actually moves finger, keeping Gate hold intact
+                            } else if (isPadLoaded && !swipedBank && !dragStarted && !longPressed && elapsed >= dragEngageMs && maxMovePx > dragMoveSlopPx) {
                                 dragStarted = true
-                                isPressed = false
+                                if (isPressed) {
+                                    NativeEngine.releasePad(padIndex)
+                                    isPressed = false
+                                }
                                 onStartDrag(padIndex, ch.position)
+                            } else if (!dragStarted && !swipedBank && !longPressed && !isCopyMode && elapsed >= longPressMs && maxMovePx <= dragMoveSlopPx) {
+                                // Stationary hold opens floating Copy & Multi-Delete action bar
+                                longPressed = true
+                                if (isPressed) {
+                                    NativeEngine.releasePad(padIndex)
+                                    isPressed = false
+                                }
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLongPress(padIndex)
                             } else if (dragStarted) {
                                 val delta = ch.positionChange()
                                 if (delta != Offset.Zero) ch.consume()
@@ -677,8 +912,8 @@ private fun PadCell(
         contentAlignment = Alignment.Center
     ) {
         if (pad.isLoaded && pad.waveform.isNotEmpty()) {
-            val waveCol = if (visuals.isWp8 || visuals.isBitwig) Color.Black.copy(alpha = 0.34f) else KoalaBurgundyBg
-            val waveAlpha = if (isPressed) 0.60f else 0.78f
+            val waveCol = visuals.onTileLoaded.copy(alpha = 0.42f)
+            val waveAlpha = if (isPressed) 0.50f else 0.78f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -731,12 +966,7 @@ private fun PadCell(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val padTextTint = when {
-                    isPadLoaded && visuals.isWp8 -> Color.White
-                    isPadLoaded && visuals.isBitwig -> Color(0xFF141416)
-                    isPadLoaded -> KoalaBurgundyBg
-                    else -> visuals.textSecondary
-                }
+                val padTextTint = if (isPadLoaded) visuals.onTileLoaded else visuals.textSecondary
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -749,10 +979,10 @@ private fun PadCell(
                     )
                     Text(
                         text = "%02d".format((pad.index % 16) + 1),
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
-                        color = if (isPadLoaded) padTextTint else Color.White.copy(alpha = 0.7f)
+                        color = if (isPadLoaded) padTextTint else visuals.textSecondary
                     )
                 }
 
@@ -761,15 +991,15 @@ private fun PadCell(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(visuals.padTileCornerDp))
-                                .background(if (visuals.isWp8) Color.Black.copy(alpha = 0.5f) else visuals.editorBg)
+                                .background(visuals.editorBg.copy(alpha = 0.88f))
                                 .padding(horizontal = 2.dp)
                         ) {
                             Text(
                                 text = "C${pad.mixerChannel + 1}",
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = visuals.bodyFont,
                                 fontSize = 6.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (visuals.isWp8) Color.White else visuals.accentPrimary
+                                color = visuals.accentPrimary
                             )
                         }
                     }
@@ -777,15 +1007,15 @@ private fun PadCell(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(visuals.padTileCornerDp))
-                                .background(if (visuals.isWp8) Color.Black.copy(alpha = 0.5f) else visuals.accentSecondary)
+                                .background(visuals.accentSecondary)
                                 .padding(horizontal = 2.dp)
                         ) {
                             Text(
                                 text = "STR",
-                                fontFamily = HelveticaFontFamily,
+                                fontFamily = visuals.bodyFont,
                                 fontSize = 6.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = visuals.onAccentSecondary
                             )
                         }
                     }
@@ -795,30 +1025,26 @@ private fun PadCell(
             if (pad.isLoaded) {
                 Text(
                     text = pad.name.take(10),
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = visuals.bodyFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.sp,
                     maxLines = 1,
-                    color = when {
-                        visuals.isWp8 -> Color.White
-                        visuals.isBitwig -> Color(0xFF141416)
-                        else -> KoalaBurgundyBg
-                    }
+                    color = visuals.onTileLoaded
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.4f),
+                        tint = visuals.textSecondary.copy(alpha = 0.6f),
                         modifier = Modifier.size(10.dp)
                     )
                     Spacer(modifier = Modifier.width(2.dp))
                     Text(
                         text = "LOAD",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 7.sp,
-                        color = Color.White.copy(alpha = 0.45f)
+                        color = visuals.textSecondary.copy(alpha = 0.65f)
                     )
                 }
             }
@@ -828,21 +1054,17 @@ private fun PadCell(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val footerColor = when {
-                    visuals.isWp8 -> Color.White.copy(alpha = 0.85f)
-                    visuals.isBitwig -> Color(0xFF18181B)
-                    else -> KoalaBurgundyBg
-                }
+                val footerColor = visuals.onTileLoaded
                 if (pad.isLoaded) {
                     Text(
                         text = if (pad.durationSec > 0f) "%.1fs".format(pad.durationSec) else "",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 7.sp,
                         color = footerColor.copy(alpha = 0.85f)
                     )
                     Text(
                         text = pad.mode.label.take(4),
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 7.sp,
                         fontWeight = FontWeight.Bold,
                         color = footerColor
@@ -850,46 +1072,44 @@ private fun PadCell(
                 } else {
                     Text(
                         text = "TAP",
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = visuals.bodyFont,
                         fontSize = 6.sp,
-                        color = Color.White.copy(alpha = 0.4f)
+                        color = visuals.textSecondary.copy(alpha = 0.55f)
                     )
                 }
             }
         }
 
-        // Corner Gear Icon pinned flush to extreme Top-End corner (Piano Mode lives inside this gear popup)
-        if (onPadGearTap != null) {
-            val gearAnchorKey = "pad_gear_$padIndex"
+        if (isSelectedForDelete) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(22.dp)
-                    .registerPopupAnchor(gearAnchorKey)
-                    .clickable {
-                        PopupAnchorRegistry.activateKey(gearAnchorKey)
-                        onPadGearTap(padIndex)
-                    }
-                    .testTag(gearAnchorKey),
-                contentAlignment = Alignment.TopEnd
+                    .padding(3.dp)
+                    .size(18.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(RoundedCornerShape(bottomStart = 4.dp))
-                        .background(
-                            if (pad.midiKeyboardMode) KoalaCyan.copy(alpha = 0.85f)
-                            else Color.Black.copy(alpha = 0.55f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Pad $padIndex Gear Menu",
-                        tint = if (pad.midiKeyboardMode) Color.Black else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Selected for deletion",
+                    tint = Color(0xFFD32F2F),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+
+        if (isEditMode) {
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .padding(end = 3.dp, bottom = 3.dp)
+            ) {
+                val stroke = 2.2.dp.toPx()
+                val gripColor = if (isSelected) visuals.accentPrimary else visuals.accentSecondary.copy(alpha = 0.85f)
+                drawLine(gripColor, Offset(size.width, 0f), Offset(size.width, size.height), strokeWidth = stroke)
+                drawLine(gripColor, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = stroke)
             }
         }
     }
@@ -918,21 +1138,21 @@ fun KoalaPadDropDialog(
         KoalaDropOptionRow(
             icon = Icons.Default.SwapHoriz,
             label = "TROCAR (SWAP)",
-            accent = KoalaCyan,
+            accent = visuals.accentPrimary,
             testTag = "koala_drop_swap",
             onClick = onSwap
         )
         KoalaDropOptionRow(
-            icon = Icons.Default.MergeType,
+            icon = Icons.AutoMirrored.Filled.MergeType,
             label = "JUNTAR (MERGE)",
-            accent = PastelMint,
+            accent = visuals.statusPositive,
             testTag = "koala_drop_merge",
             onClick = onMerge
         )
         KoalaDropOptionRow(
             icon = Icons.Default.ContentCopy,
             label = "COPIAR (COPY)",
-            accent = KoalaCoral,
+            accent = visuals.accentSecondary,
             testTag = "koala_drop_copy",
             onClick = onCopy
         )
@@ -947,13 +1167,14 @@ private fun KoalaDropOptionRow(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val visuals = LocalPadForgeVisuals.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(RetroPanelBg)
-            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp)))
+            .background(visuals.bgPopup)
+            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(3.dp)))
             .clickable { onClick() }
             .padding(horizontal = 12.dp)
             .testTag(testTag),
@@ -963,10 +1184,10 @@ private fun KoalaDropOptionRow(
         Icon(imageVector = icon, contentDescription = label, tint = accent, modifier = Modifier.size(18.dp))
         Text(
             text = label,
-            fontFamily = HelveticaFontFamily,
+            fontFamily = visuals.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp,
-            color = RetroTextPrimary
+            color = visuals.textPrimary
         )
     }
 }

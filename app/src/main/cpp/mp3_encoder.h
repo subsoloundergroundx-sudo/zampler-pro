@@ -10,37 +10,51 @@
 
 namespace padforge_mp3 {
 
-// Exact ISO/IEC 11172-3 MPEG-1 Polyphase Analysis Window C[512]
-// Constructed cleanly from standard 512-tap prototype filter formula or exact cosine-modulated Kaiser-Bessel coefficients.
-// To avoid any hand-typed table errors, we generate the standard 512-tap MPEG-1 low-pass prototype (fc = fs/64, ~80 dB stopband)
-// with proper window symmetry and energy normalization at init time!
+// High-fidelity ISO/IEC 11172-3 MPEG-1 Layer III encoder tables:
+// - 512-tap Kaiser-windowed sinc PQMF prototype with exact fc = fs/128 (pi/64)
+//   for clean 32-subband separation & minimal alias ripple.
+// - 36-point sine MDCT window + exact forward MDCT basis scaled to unity decoder gain.
 struct Mp3Tables {
     double anaWin[512]{};
     double mdctWin[36]{};
     double mdctCos[18][36]{};
     double polyCos[32][64]{};
 
+    static double besselI0(double x) noexcept {
+        double sum = 1.0;
+        double term = 1.0;
+        int k = 1;
+        while (term > 1e-12 * sum && k < 64) {
+            term *= (x * x) / (4.0 * static_cast<double>(k) * static_cast<double>(k));
+            sum += term;
+            ++k;
+        }
+        return sum;
+    }
+
     Mp3Tables() noexcept {
         constexpr double kPi = 3.14159265358979323846;
+        constexpr double kBeta = 3.2;
+        const double i0Beta = besselI0(kBeta);
 
-        // 1. Standard windowed-sinc 512-tap polyphase filter prototype (cutoff pi/64, Blackman-Harris window, gain = 1/32)
+        // 1. 512-tap Kaiser-windowed sinc PQMF prototype (cutoff pi/64, unity DC gain = 1.0)
+        //    Matches MPEG-1 32-band subband width (pi/32 -> half-band cutoff pi/64).
         double sum = 0.0;
+        double proto[512]{};
         for (int i = 0; i < 512; ++i) {
             double m = static_cast<double>(i) - 255.5;
-            double sinc = (std::abs(m) < 1e-9) ? (1.0 / 32.0) : (std::sin(kPi * m / 32.0) / (kPi * m));
-            double n = static_cast<double>(i) / 511.0;
-            double w = 0.35875 - 0.48829 * std::cos(2.0 * kPi * n)
-                     + 0.14128 * std::cos(4.0 * kPi * n)
-                     - 0.01168 * std::cos(6.0 * kPi * n);
-            double val = sinc * w;
-            // Apply ISO 11172-3 polyphase analysis sign alternation across 64-tap blocks
+            double sinc = (std::abs(m) < 1e-9) ? (1.0 / 64.0) : (std::sin(kPi * m / 64.0) / (kPi * m));
+            double r = (2.0 * static_cast<double>(i) / 511.0) - 1.0;
+            double w = besselI0(kBeta * std::sqrt(std::max(0.0, 1.0 - r * r))) / i0Beta;
+            proto[i] = sinc * w;
+            sum += proto[i];
+        }
+        const double norm = 1.0 / std::max(1e-12, sum);
+        for (int i = 0; i < 512; ++i) {
+            double val = proto[i] * norm;
+            // ISO 11172-3 polyphase analysis sign alternation across 64-tap blocks
             if (((i >> 6) & 1) != 0) val = -val;
             anaWin[i] = val;
-            sum += sinc * w;
-        }
-        double scale = 1.0 / std::max(1e-9, sum);
-        for (int i = 0; i < 512; ++i) {
-            anaWin[i] *= scale;
         }
 
         // 2. Polyphase analysis cosine matrix cos((2*k + 1) * (j - 16) * pi / 64)
@@ -51,18 +65,20 @@ struct Mp3Tables {
         }
 
         // 3. Long-block MDCT window (36-point sine window) & forward MDCT cosine basis
+        //    Scaled by 1/4.5 so full-scale PCM maps cleanly to ISO decoder unity gain.
         for (int n = 0; n < 36; ++n) {
             mdctWin[n] = std::sin((kPi / 36.0) * (n + 0.5));
         }
+        constexpr double kMdctScale = 1.0 / 4.5;
         for (int k = 0; k < 18; ++k) {
             for (int n = 0; n < 36; ++n) {
-                mdctCos[k][n] = std::cos((kPi / 72.0) * (2.0 * n + 1.0 + 18.0) * (2.0 * k + 1.0));
+                mdctCos[k][n] = kMdctScale * std::cos((kPi / 72.0) * (2.0 * n + 1.0 + 18.0) * (2.0 * k + 1.0));
             }
         }
     }
 };
 
-// Verified ISO/IEC 11172-3 Table 24..31 Huffman tree (16x16, Kraft sum = 1.0)
+// Verified ISO/IEC 11172-3 Table 24..31 Huffman tree (16x16, Kraft sum = 1.0, prefix-free)
 // Indexed [y * 16 + x] -> {code, len}
 struct HuffEntry {
     uint16_t code;
@@ -111,55 +127,101 @@ private:
     int32_t bitPos_;
 };
 
-// Table 29 uses linbits = 11, supporting integer quantized magnitudes 0 .. 2062 cleanly!
-static constexpr int kMp3TableSelect = 29;
-static constexpr int kMp3LinBits = 11;
-static constexpr int kMp3MaxMag = 15 + ((1 << kMp3LinBits) - 1);
+// EXACT ISO/IEC 11172-3 Table 41 mapping for Tables 24..31 (all share kTable24 codebook!):
+// 24->4, 25->5, 26->6, 27->7, 28->8, 29->9, 30->11, 31->13
+inline int linBitsForTable24to31(int tableSel) noexcept {
+    switch (tableSel) {
+        case 24: return 4;
+        case 25: return 5;
+        case 26: return 6;
+        case 27: return 7;
+        case 28: return 8;
+        case 29: return 9;
+        case 30: return 11;
+        case 31: return 13;
+        default: return 11;
+    }
+}
 
-inline int countPairBits29(int ax, int ay) noexcept {
+inline int selectTableForMaxMag(int maxMag) noexcept {
+    if (maxMag <= 15 + 15) return 24;
+    if (maxMag <= 15 + 31) return 25;
+    if (maxMag <= 15 + 63) return 26;
+    if (maxMag <= 15 + 127) return 27;
+    if (maxMag <= 15 + 255) return 28;
+    if (maxMag <= 15 + 511) return 29;
+    if (maxMag <= 15 + 2047) return 30;
+    return 31;
+}
+
+static constexpr int kMp3MaxMag = 15 + ((1 << 13) - 1); // Table 31 max magnitude (8206)
+
+inline int countPairBits(int ax, int ay, int linBits) noexcept {
     int lx = (ax >= 15) ? 15 : ax;
     int ly = (ay >= 15) ? 15 : ay;
     int bits = kTable24[ly * 16 + lx].len;
-    if (ax >= 15) bits += kMp3LinBits;
+    if (ax >= 15) bits += linBits;
     if (ax > 0) bits += 1;
-    if (ay >= 15) bits += kMp3LinBits;
+    if (ay >= 15) bits += linBits;
     if (ay > 0) bits += 1;
     return bits;
 }
 
-inline void writePairBits29(BitWriter& bw, int sx, int sy) noexcept {
-    int ax = std::min(kMp3MaxMag, std::abs(sx));
-    int ay = std::min(kMp3MaxMag, std::abs(sy));
+inline void writePairBits(BitWriter& bw, int sx, int sy, int linBits) noexcept {
+    const int maxForTable = 15 + ((1 << linBits) - 1);
+    int ax = std::min(maxForTable, std::abs(sx));
+    int ay = std::min(maxForTable, std::abs(sy));
     int lx = (ax >= 15) ? 15 : ax;
     int ly = (ay >= 15) ? 15 : ay;
     const HuffEntry& h = kTable24[ly * 16 + lx];
     bw.putBits(h.code, h.len);
-    if (ax >= 15) bw.putBits(static_cast<uint32_t>(ax - 15), kMp3LinBits);
+    if (ax >= 15) bw.putBits(static_cast<uint32_t>(ax - 15), linBits);
     if (ax > 0) bw.putBits(sx < 0 ? 1u : 0u, 1);
-    if (ay >= 15) bw.putBits(static_cast<uint32_t>(ay - 15), kMp3LinBits);
+    if (ay >= 15) bw.putBits(static_cast<uint32_t>(ay - 15), linBits);
     if (ay > 0) bw.putBits(sy < 0 ? 1u : 0u, 1);
 }
 
-inline void quantizeSpectra(const double* mdct, int globalGain, int* outIx, int& outActivePairs, int& outBits) noexcept {
-    // Inverse step = 2^(-0.25 * (globalGain - 210))
+inline void quantizeSpectra(
+    const double* mdct,
+    int globalGain,
+    int* outIx,
+    int& outActivePairs,
+    int& outTableSel,
+    int& outBits
+) noexcept {
+    // ISO/IEC 11172-3 dequant: xr = sign * |ix|^(4/3) * 2^(0.25 * (globalGain - 210))
     const double invStep = std::pow(2.0, -0.25 * static_cast<double>(globalGain - 210));
     int lastNonZeroBin = -1;
+    int maxMag = 0;
     for (int i = 0; i < 576; ++i) {
         double v = mdct[i] * invStep;
         double mag = std::abs(v);
         int q = static_cast<int>(std::floor(std::pow(mag, 0.75) + 0.4054));
         if (q > kMp3MaxMag) q = kMp3MaxMag;
         outIx[i] = (v < 0.0) ? -q : q;
-        if (q > 0) lastNonZeroBin = i;
+        if (q > 0) {
+            lastNonZeroBin = i;
+            if (q > maxMag) maxMag = q;
+        }
     }
     int pairs = (lastNonZeroBin >= 0) ? ((lastNonZeroBin / 2) + 1) : 0;
     if (pairs > 288) pairs = 288;
+    const int tableSel = selectTableForMaxMag(maxMag);
+    const int linBits = linBitsForTable24to31(tableSel);
     int bits = 0;
     for (int p = 0; p < pairs; ++p) {
-        bits += countPairBits29(std::abs(outIx[p * 2]), std::abs(outIx[p * 2 + 1]));
+        bits += countPairBits(std::abs(outIx[p * 2]), std::abs(outIx[p * 2 + 1]), linBits);
     }
     outActivePairs = pairs;
+    outTableSel = tableSel;
     outBits = bits;
+}
+
+inline float cubicHermite(float ym1, float y0, float y1, float y2, float t) noexcept {
+    float a = -0.5f * ym1 + 1.5f * y0 - 1.5f * y1 + 0.5f * y2;
+    float b = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+    float c = -0.5f * ym1 + 0.5f * y1;
+    return ((a * t + b) * t + c) * t + y0;
 }
 
 inline bool writeMp3File(
@@ -186,17 +248,17 @@ inline bool writeMp3File(
     int brIdx = 14; // 320 kbps
     int actualBitrate = 320000;
     if (bitrateKbps <= 128) {
-        brIdx = 9; // 128 kbps
+        brIdx = 9;
         actualBitrate = 128000;
     } else if (bitrateKbps <= 192) {
-        brIdx = 11; // 192 kbps
+        brIdx = 11;
         actualBitrate = 192000;
     } else if (bitrateKbps <= 256) {
-        brIdx = 13; // 256 kbps
+        brIdx = 13;
         actualBitrate = 256000;
     }
 
-    // Resample if input sampleRate differs from targetSr (typically identical 48000/44100)
+    // High-quality 4-point Catmull-Rom cubic resample if input SR != targetSr
     std::vector<float> resampled;
     const float* srcStereo = interleavedStereo;
     int32_t srcFrames = numFrames;
@@ -204,13 +266,16 @@ inline bool writeMp3File(
         double ratio = static_cast<double>(sampleRate) / static_cast<double>(targetSr);
         int32_t outF = static_cast<int32_t>(std::ceil(static_cast<double>(numFrames) / ratio));
         resampled.resize(static_cast<size_t>(outF) * 2, 0.0f);
+        auto sampleAt = [&](int32_t idx, int ch) -> float {
+            int32_t c = std::max(0, std::min(numFrames - 1, idx));
+            return interleavedStereo[c * 2 + ch];
+        };
         for (int32_t i = 0; i < outF; ++i) {
             double pos = static_cast<double>(i) * ratio;
-            int32_t i0 = std::min(numFrames - 1, static_cast<int32_t>(pos));
-            int32_t i1 = std::min(numFrames - 1, i0 + 1);
-            float f = static_cast<float>(pos - static_cast<double>(i0));
-            resampled[i * 2] = interleavedStereo[i0 * 2] * (1.0f - f) + interleavedStereo[i1 * 2] * f;
-            resampled[i * 2 + 1] = interleavedStereo[i0 * 2 + 1] * (1.0f - f) + interleavedStereo[i1 * 2 + 1] * f;
+            int32_t i0 = static_cast<int32_t>(std::floor(pos));
+            float t = static_cast<float>(pos - static_cast<double>(i0));
+            resampled[i * 2] = cubicHermite(sampleAt(i0 - 1, 0), sampleAt(i0, 0), sampleAt(i0 + 1, 0), sampleAt(i0 + 2, 0), t);
+            resampled[i * 2 + 1] = cubicHermite(sampleAt(i0 - 1, 1), sampleAt(i0, 1), sampleAt(i0 + 1, 1), sampleAt(i0 + 2, 1), t);
         }
         srcStereo = resampled.data();
         srcFrames = outF;
@@ -220,17 +285,16 @@ inline bool writeMp3File(
     if (!fp) return false;
 
     const Mp3Tables tbl;
-    // Polyphase ring buffer per channel (512 history taps) + previous 18 subband samples for 36-tap MDCT overlap
     double ring[2][512]{};
     int ringHead[2]{0, 0};
     double prevSb[2][32][18]{};
 
-    const int32_t mp3Frames = (srcFrames + 1151) / 1152;
+    // Add 1 trailing flush frame so the polyphase/MDCT overlap-add tail never cuts off the ending
+    const int32_t mp3Frames = ((srcFrames + 1151) / 1152) + 1;
     const int baseFrameBytes = (144 * actualBitrate) / targetSr;
     const int remPerFrame = (144 * actualBitrate) % targetSr;
     int paddingAcc = 0;
 
-    // Account for 1-frame polyphase/MDCT flush tail so end of file is never clipped
     for (int32_t fIdx = 0; fIdx < mp3Frames; ++fIdx) {
         paddingAcc += remPerFrame;
         int pad = 0;
@@ -241,16 +305,16 @@ inline bool writeMp3File(
         const int frameBytes = baseFrameBytes + pad;
         const int sideInfoBytes = 32; // MPEG-1 Stereo
         const int mainDataBits = (frameBytes - 4 - sideInfoBytes) * 8;
-        const int budgetPerChGr = std::max(128, (mainDataBits / 4) - 8);
 
-        double mdctCoeffs[2][2][576]{}; // [gr][ch][576]
+        double mdctCoeffs[2][2][576]{};
+        double chGrEnergy[2][2]{};
+        double totalEnergy = 0.0;
 
         for (int gr = 0; gr < 2; ++gr) {
             double curSb[2][32][18]{};
             for (int sbStep = 0; sbStep < 18; ++sbStep) {
                 int32_t baseSample = fIdx * 1152 + gr * 576 + sbStep * 32;
                 for (int ch = 0; ch < 2; ++ch) {
-                    // Feed 32 PCM samples into 512-sample FIFO
                     for (int s = 0; s < 32; ++s) {
                         int32_t idx = baseSample + s;
                         double x = (idx < srcFrames) ? static_cast<double>(srcStereo[idx * 2 + ch]) : 0.0;
@@ -279,16 +343,17 @@ inline bool writeMp3File(
                 }
             }
 
-            // Compute 36-tap MDCT for each of the 32 subbands (with odd-subband spectral inversion on odd samples)
+            // 36-tap MDCT for each of the 32 subbands (with odd-subband spectral inversion on odd samples)
             for (int ch = 0; ch < 2; ++ch) {
+                double e = 0.0;
                 for (int k = 0; k < 32; ++k) {
                     double winSamples[36];
                     for (int i = 0; i < 18; ++i) {
                         double s0 = prevSb[ch][k][i];
                         double s1 = curSb[ch][k][i];
-                        if (k & 1) {
-                            if (i & 1) s0 = -s0;
-                            if (i & 1) s1 = -s1;
+                        if ((k & 1) && (i & 1)) {
+                            s0 = -s0;
+                            s1 = -s1;
                         }
                         winSamples[i] = s0 * tbl.mdctWin[i];
                         winSamples[18 + i] = s1 * tbl.mdctWin[18 + i];
@@ -300,42 +365,69 @@ inline bool writeMp3File(
                             acc += winSamples[n] * tbl.mdctCos[m][n];
                         }
                         mdctCoeffs[gr][ch][k * 18 + m] = acc;
+                        e += std::sqrt(std::abs(acc));
                     }
+                }
+                chGrEnergy[gr][ch] = e;
+                totalEnergy += e;
+            }
+        }
+
+        // Perceptual dynamic bit distribution across the 4 channel-granules within the frame
+        // (keeps main_data_begin = 0 so every frame is self-contained and glitch-free on seek).
+        int budgets[2][2]{};
+        const int usableBits = std::max(512, mainDataBits - 16);
+        int sumBudgets = 0;
+        for (int gr = 0; gr < 2; ++gr) {
+            for (int ch = 0; ch < 2; ++ch) {
+                double share = (totalEnergy > 1e-6) ? (chGrEnergy[gr][ch] / totalEnergy) : 0.25;
+                int b = static_cast<int>(std::floor(usableBits * (0.10 + 0.60 * share)));
+                budgets[gr][ch] = std::max(64, std::min(4095, b));
+                sumBudgets += budgets[gr][ch];
+            }
+        }
+        // Normalize down cleanly if rounding pushed sum past usableBits
+        if (sumBudgets > usableBits) {
+            double k = static_cast<double>(usableBits) / static_cast<double>(sumBudgets);
+            for (int gr = 0; gr < 2; ++gr) {
+                for (int ch = 0; ch < 2; ++ch) {
+                    budgets[gr][ch] = std::max(64, static_cast<int>(std::floor(budgets[gr][ch] * k)));
                 }
             }
         }
 
-        // Quantize all 4 channel-granules to fit cleanly within mainDataBits
         int qIx[2][2][576]{};
         int qPairs[2][2]{};
+        int qTable[2][2]{};
         int qBits[2][2]{};
         int qGain[2][2]{};
 
         for (int gr = 0; gr < 2; ++gr) {
             for (int ch = 0; ch < 2; ++ch) {
-                // Binary search minimum global_gain (1..255) that keeps bits <= budgetPerChGr
-                // AND max quantized magnitude <= kMp3MaxMag cleanly
-                int lo = 100, hi = 255, bestGain = 255;
+                int lo = 1, hi = 255, bestGain = 255;
                 int tempIx[576];
                 int bestIx[576]{};
-                int bestPairs = 0, bestBits = 0;
+                int bestPairs = 0, bestTable = 24, bestBits = 0;
+                const int targetBudget = budgets[gr][ch];
 
-                for (int iter = 0; iter < 8 && lo <= hi; ++iter) {
+                while (lo <= hi) {
                     int mid = (lo + hi) >> 1;
-                    int pairs = 0, bits = 0;
-                    quantizeSpectra(mdctCoeffs[gr][ch], mid, tempIx, pairs, bits);
-                    if (bits <= budgetPerChGr) {
+                    int pairs = 0, tableSel = 24, bits = 0;
+                    quantizeSpectra(mdctCoeffs[gr][ch], mid, tempIx, pairs, tableSel, bits);
+                    if (bits <= targetBudget && bits <= 4095) {
                         bestGain = mid;
                         bestPairs = pairs;
+                        bestTable = tableSel;
                         bestBits = bits;
                         std::memcpy(bestIx, tempIx, sizeof(tempIx));
-                        hi = mid - 1; // Try finer quantization (smaller global_gain)
+                        hi = mid - 1; // Try finer quantization (lower global_gain)
                     } else {
                         lo = mid + 1; // Need coarser quantization
                     }
                 }
                 qGain[gr][ch] = bestGain;
                 qPairs[gr][ch] = bestPairs;
+                qTable[gr][ch] = bestTable;
                 qBits[gr][ch] = bestBits;
                 std::memcpy(qIx[gr][ch], bestIx, sizeof(bestIx));
             }
@@ -352,7 +444,7 @@ inline bool writeMp3File(
         bw.putBits(static_cast<uint32_t>(srIdx), 2);
         bw.putBits(static_cast<uint32_t>(pad), 1);
         bw.putBits(0u, 1);
-        bw.putBits(0u, 2);
+        bw.putBits(0u, 2); // Stereo (full independent L/R, zero joint-stereo phasing artifacts)
         bw.putBits(0u, 2);
         bw.putBits(0u, 1);
         bw.putBits(1u, 1);
@@ -365,26 +457,28 @@ inline bool writeMp3File(
 
         for (int gr = 0; gr < 2; ++gr) {
             for (int ch = 0; ch < 2; ++ch) {
+                const uint32_t tSel = static_cast<uint32_t>(qTable[gr][ch]);
                 bw.putBits(static_cast<uint32_t>(qBits[gr][ch]), 12);
                 bw.putBits(static_cast<uint32_t>(qPairs[gr][ch]), 9);
                 bw.putBits(static_cast<uint32_t>(qGain[gr][ch]), 8);
                 bw.putBits(0u, 4); // scalefac_compress = 0 (part2_length = 0)
                 bw.putBits(0u, 1); // window_switching_flag = 0
-                bw.putBits(static_cast<uint32_t>(kMp3TableSelect), 5);
-                bw.putBits(static_cast<uint32_t>(kMp3TableSelect), 5);
-                bw.putBits(static_cast<uint32_t>(kMp3TableSelect), 5);
-                bw.putBits(15u, 4); // region0_count = 15
-                bw.putBits(5u, 3);  // region1_count = 5 (covers all 21 sfb)
+                bw.putBits(tSel, 5);
+                bw.putBits(tSel, 5);
+                bw.putBits(tSel, 5);
+                bw.putBits(15u, 4); // region0_count = 15 (sfb 0..15)
+                bw.putBits(5u, 3);  // region1_count = 5  (sfb 16..21)
                 bw.putBits(0u, 3);  // preflag, scalefac_scale, count1table_select
             }
         }
 
-        // Write Main Data Huffman bitstreams
+        // Write Main Data Huffman bitstreams with matching ISO Table 41 linbits!
         for (int gr = 0; gr < 2; ++gr) {
             for (int ch = 0; ch < 2; ++ch) {
-                int pairs = qPairs[gr][ch];
+                const int pairs = qPairs[gr][ch];
+                const int linBits = linBitsForTable24to31(qTable[gr][ch]);
                 for (int p = 0; p < pairs; ++p) {
-                    writePairBits29(bw, qIx[gr][ch][p * 2], qIx[gr][ch][p * 2 + 1]);
+                    writePairBits(bw, qIx[gr][ch][p * 2], qIx[gr][ch][p * 2 + 1], linBits);
                 }
             }
         }

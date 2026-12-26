@@ -40,15 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.example.NativeEngine
 import com.example.core.PerformanceScheduler
 import com.example.project.MixerSlotConfig
-import com.example.ui.theme.HelveticaFontFamily
-import com.example.ui.theme.KoalaCoral
-import com.example.ui.theme.KoalaCyan
-import com.example.ui.theme.PastelMint
-import com.example.ui.theme.PastelPink
-import com.example.ui.theme.PastelYellow
-import com.example.ui.theme.RetroDarkBg
-import com.example.ui.theme.RetroPlayGreen
-import com.example.ui.theme.RetroTextSecondary
+import com.example.ui.theme.LocalPadForgeVisuals
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
@@ -63,7 +55,7 @@ private val VisualizerBorder = Color(0xFF2B2F3A)
 private val GridLineColor = Color.White.copy(alpha = 0.08f)
 
 @Composable
-private fun rememberSlotMeters(
+internal fun rememberSlotMeters(
     channelIndex: Int,
     slotIndex: Int,
     isEngineRunning: Boolean,
@@ -98,6 +90,7 @@ fun PluginMsRoutingBar(
     accentColor: Color,
     onSelectMode: (Float) -> Unit
 ) {
+    val v = LocalPadForgeVisuals.current
     val curNorm = slot.params.getOrElse(MIXER_SLOT_MS_PARAM_INDEX) { 0f }
     val activeIdx = slotMsModeIndex(curNorm)
     val labels = listOf("ST" to 0.0f, "MID" to 0.5f, "SIDE" to 1.0f)
@@ -115,10 +108,10 @@ fun PluginMsRoutingBar(
     ) {
         Text(
             text = "CH",
-            fontFamily = HelveticaFontFamily,
+            fontFamily = v.bodyFont,
             fontWeight = FontWeight.Bold,
             fontSize = 8.sp,
-            color = RetroTextSecondary,
+            color = v.textSecondary,
             modifier = Modifier.padding(horizontal = 6.dp)
         )
         labels.forEachIndexed { idx, (label, normVal) ->
@@ -135,10 +128,10 @@ fun PluginMsRoutingBar(
             ) {
                 Text(
                     text = label,
-                    fontFamily = HelveticaFontFamily,
+                    fontFamily = v.bodyFont,
                     fontWeight = FontWeight.Black,
                     fontSize = 9.sp,
-                    color = if (selected) Color.Black else RetroTextSecondary
+                    color = if (selected) Color.Black else v.textSecondary
                 )
             }
         }
@@ -152,6 +145,7 @@ fun ReverbVisualizerCard(
     slot: MixerSlotConfig,
     isEngineRunning: Boolean
 ) {
+    val v = LocalPadForgeVisuals.current
     val meters = rememberSlotMeters(channelIndex, slotIndex, isEngineRunning, slot.bypassed)
     val roomSize = slot.params.getOrElse(0) { 0.55f }.coerceIn(0f, 1f)
     val damping = slot.params.getOrElse(1) { 0.45f }.coerceIn(0f, 1f)
@@ -173,16 +167,16 @@ fun ReverbVisualizerCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "HALL DECAY • ${(roomSize * 100).toInt()}%",
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = PastelMint
+                color = v.statusPositive
             )
             Text(
                 text = "WET ${(wet * 100).toInt()}% • IN ${(meters[0] * 100).toInt()}%",
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontSize = 8.sp,
-                color = RetroTextSecondary
+                color = v.textSecondary
             )
         }
         Canvas(modifier = Modifier.fillMaxWidth().height(92.dp)) {
@@ -207,7 +201,7 @@ fun ReverbVisualizerCard(
                 val amp = (env * hf * (0.45f + wet * 0.55f) + wetEnergy * env * 0.35f).coerceIn(0.03f, 1f)
                 val barH = amp * (h - 8f)
                 drawRect(
-                    color = PastelMint.copy(alpha = 0.20f + 0.45f * amp),
+                    color = v.statusPositive.copy(alpha = 0.20f + 0.45f * amp),
                     topLeft = Offset(i * stepW + 1f, h - barH),
                     size = Size((stepW - 2.5f).coerceAtLeast(1.5f), barH)
                 )
@@ -230,9 +224,9 @@ fun ReverbVisualizerCard(
             fillPath.close()
             drawPath(
                 path = fillPath,
-                brush = Brush.verticalGradient(listOf(PastelMint.copy(alpha = 0.22f), Color.Transparent))
+                brush = Brush.verticalGradient(listOf(v.statusPositive.copy(alpha = 0.22f), Color.Transparent))
             )
-            drawPath(path = curvePath, color = PastelMint, style = Stroke(width = 2.dp.toPx()))
+            drawPath(path = curvePath, color = v.statusPositive, style = Stroke(width = 2.dp.toPx()))
         }
     }
 }
@@ -244,6 +238,7 @@ fun LimiterVisualizerCard(
     slot: MixerSlotConfig,
     isEngineRunning: Boolean
 ) {
+    val v = LocalPadForgeVisuals.current
     val meters = rememberSlotMeters(channelIndex, slotIndex, isEngineRunning, slot.bypassed)
     val ceilDb = -12f + slot.params.getOrElse(0) { 0.90f }.coerceIn(0f, 1f) * 12f
     val gainDb = slot.params.getOrElse(1) { 0.25f }.coerceIn(0f, 1f) * 12f
@@ -267,17 +262,17 @@ fun LimiterVisualizerCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "CEIL %.1fdB • +%.1fdB".format(ceilDb, gainDb),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = KoalaCoral
+                color = v.accentSecondary
             )
             Text(
                 text = "GR %.1fdB".format(grDb),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = if (grNorm > 0.05f) PastelYellow else RetroTextSecondary
+                color = if (grNorm > 0.05f) v.statusWarning else v.textSecondary
             )
         }
         Row(modifier = Modifier.fillMaxWidth().height(92.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -287,7 +282,7 @@ fun LimiterVisualizerCard(
                 val ceilY = h * (1f - ceilingLin)
 
                 drawLine(GridLineColor, Offset(0f, h), Offset(w, 0f), 1f, pathEffect = dash)
-                drawLine(KoalaCoral.copy(alpha = 0.65f), Offset(0f, ceilY), Offset(w, ceilY), 1.5f, pathEffect = dash)
+                drawLine(v.accentSecondary.copy(alpha = 0.65f), Offset(0f, ceilY), Offset(w, ceilY), 1.5f, pathEffect = dash)
 
                 // Brickwall transfer curve
                 curvePath.reset()
@@ -295,15 +290,15 @@ fun LimiterVisualizerCard(
                 curvePath.moveTo(0f, h)
                 curvePath.lineTo(kneeX, ceilY)
                 curvePath.lineTo(w, ceilY)
-                drawPath(curvePath, color = KoalaCoral, style = Stroke(width = 2.2.dp.toPx()))
+                drawPath(curvePath, color = v.accentSecondary, style = Stroke(width = 2.2.dp.toPx()))
 
                 // Live input peak dot
                 val dotIn = (inPk / 1.4f).coerceIn(0f, 1f)
                 val dotOut = (inPk * 10f.pow(gainDb * 0.05f)).coerceAtMost(ceilingLin)
                 val dx = dotIn * w
                 val dy = h * (1f - dotOut.coerceIn(0f, 1f))
-                drawCircle(color = PastelYellow.copy(alpha = 0.25f), radius = 9.dp.toPx(), center = Offset(dx, dy))
-                drawCircle(color = PastelYellow, radius = 4.dp.toPx(), center = Offset(dx, dy))
+                drawCircle(color = v.statusWarning.copy(alpha = 0.25f), radius = 9.dp.toPx(), center = Offset(dx, dy))
+                drawCircle(color = v.statusWarning, radius = 4.dp.toPx(), center = Offset(dx, dy))
             }
 
             // Vertical GR meter bar
@@ -321,13 +316,13 @@ fun LimiterVisualizerCard(
                     )
                     val grH = size.height * grNorm
                     drawRoundRect(
-                        color = if (grNorm > 0.45f) KoalaCoral else PastelYellow,
+                        color = if (grNorm > 0.45f) v.accentSecondary else v.statusWarning,
                         topLeft = Offset(-bw / 2f, 0f),
                         size = Size(bw, grH),
                         cornerRadius = CornerRadius(4f, 4f)
                     )
                 }
-                Text("GR", fontFamily = HelveticaFontFamily, fontSize = 7.sp, color = RetroTextSecondary)
+                Text("GR", fontFamily = v.bodyFont, fontSize = 7.sp, color = v.textSecondary)
             }
         }
     }
@@ -340,6 +335,7 @@ fun ChorusVisualizerCard(
     slot: MixerSlotConfig,
     isEngineRunning: Boolean
 ) {
+    val v = LocalPadForgeVisuals.current
     val meters = rememberSlotMeters(channelIndex, slotIndex, isEngineRunning, slot.bypassed)
     val rate = slot.params.getOrElse(0) { 0.25f }.coerceIn(0f, 1f)
     val depth = slot.params.getOrElse(1) { 0.50f }.coerceIn(0f, 1f)
@@ -361,16 +357,16 @@ fun ChorusVisualizerCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "STEREO LFO • %.1fHz".format(0.1f + rate * 4.9f),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = RetroPlayGreen
+                color = v.statusPositive
             )
             Text(
                 text = "DEPTH ${(depth * 100).toInt()}% • WET ${(wet * 100).toInt()}%",
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontSize = 8.sp,
-                color = RetroTextSecondary
+                color = v.textSecondary
             )
         }
         Canvas(modifier = Modifier.fillMaxWidth().height(86.dp)) {
@@ -399,8 +395,8 @@ fun ChorusVisualizerCard(
                     pathR.lineTo(x, yR)
                 }
             }
-            drawPath(pathL, color = RetroPlayGreen, style = Stroke(width = 2.dp.toPx()))
-            drawPath(pathR, color = KoalaCyan.copy(alpha = 0.85f), style = Stroke(width = 2.dp.toPx()))
+            drawPath(pathL, color = v.statusPositive, style = Stroke(width = 2.dp.toPx()))
+            drawPath(pathR, color = v.accentPrimary.copy(alpha = 0.85f), style = Stroke(width = 2.dp.toPx()))
         }
     }
 }
@@ -412,6 +408,7 @@ fun AutoPanVisualizerCard(
     slot: MixerSlotConfig,
     isEngineRunning: Boolean
 ) {
+    val v = LocalPadForgeVisuals.current
     val meters = rememberSlotMeters(channelIndex, slotIndex, isEngineRunning, slot.bypassed)
     val rate = slot.params.getOrElse(0) { 0.35f }.coerceIn(0f, 1f)
     val depth = slot.params.getOrElse(1) { 0.65f }.coerceIn(0f, 1f)
@@ -434,16 +431,16 @@ fun AutoPanVisualizerCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "${if (isTrem) "TREMOLO" else "AUTO-PAN"} • %.1fHz".format(0.2f + rate * 9.8f),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = PastelYellow
+                color = v.statusWarning
             )
             Text(
                 text = "L ${(gL * 100).toInt()}% • R ${(gR * 100).toInt()}%",
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontSize = 8.sp,
-                color = RetroTextSecondary
+                color = v.textSecondary
             )
         }
         Canvas(modifier = Modifier.fillMaxWidth().height(84.dp)) {
@@ -455,8 +452,8 @@ fun AutoPanVisualizerCard(
             // L - C - R pendulum track
             drawLine(Color.White.copy(alpha = 0.2f), Offset(18f, trackY), Offset(w - 18f, trackY), 2.dp.toPx())
             val ballX = centerX + panPos * (w * 0.5f - 24f)
-            drawCircle(PastelYellow.copy(alpha = 0.28f), radius = 14.dp.toPx(), center = Offset(ballX, trackY))
-            drawCircle(PastelYellow, radius = 6.dp.toPx(), center = Offset(ballX, trackY))
+            drawCircle(v.statusWarning.copy(alpha = 0.28f), radius = 14.dp.toPx(), center = Offset(ballX, trackY))
+            drawCircle(v.statusWarning, radius = 6.dp.toPx(), center = Offset(ballX, trackY))
 
             // Modulation envelope preview
             val modTop = h * 0.56f
@@ -471,7 +468,7 @@ fun AutoPanVisualizerCard(
                 val y = modTop + (1f - v) * modH
                 if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
             }
-            drawPath(wavePath, color = PastelYellow.copy(alpha = 0.8f), style = Stroke(width = 1.8.dp.toPx()))
+            drawPath(wavePath, color = v.statusWarning.copy(alpha = 0.8f), style = Stroke(width = 1.8.dp.toPx()))
         }
     }
 }
@@ -484,6 +481,7 @@ fun SaturatorVisualizerCard(
     isEngineRunning: Boolean,
     onSelectMode: (Float) -> Unit
 ) {
+    val v = LocalPadForgeVisuals.current
     val meters = rememberSlotMeters(channelIndex, slotIndex, isEngineRunning, slot.bypassed)
     val driveNorm = slot.params.getOrElse(0) { 0.35f }.coerceIn(0f, 1f)
     val drive = 1f + driveNorm * 9f
@@ -515,18 +513,18 @@ fun SaturatorVisualizerCard(
                         .weight(1f)
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(if (selected) PastelPink else RetroDarkBg)
-                        .border(1.dp, if (selected) PastelPink else VisualizerBorder, RoundedCornerShape(5.dp))
+                        .background(if (selected) v.accentSecondary else v.bgPrimary)
+                        .border(1.dp, if (selected) v.accentSecondary else VisualizerBorder, RoundedCornerShape(5.dp))
                         .clickable { onSelectMode(idx.toFloat() / 3f) }
                         .testTag("saturator_mode_${label.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
-                        fontFamily = HelveticaFontFamily,
+                        fontFamily = v.bodyFont,
                         fontWeight = FontWeight.Black,
                         fontSize = 9.sp,
-                        color = if (selected) Color.Black else RetroTextSecondary
+                        color = if (selected) Color.Black else v.textSecondary
                     )
                 }
             }
@@ -535,16 +533,16 @@ fun SaturatorVisualizerCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "${SATURATOR_MODE_LABELS[modeIdx]} • %.1fx DRIVE".format(drive),
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = 8.sp,
-                color = PastelPink
+                color = v.accentSecondary
             )
             Text(
                 text = "IN ${(inPk * 100).toInt()}% • OUT ${(meters[1] * 100).toInt().coerceAtMost(150)}%",
-                fontFamily = HelveticaFontFamily,
+                fontFamily = v.bodyFont,
                 fontSize = 8.sp,
-                color = RetroTextSecondary
+                color = v.textSecondary
             )
         }
 
@@ -569,13 +567,13 @@ fun SaturatorVisualizerCard(
                 val y = cy - ny * (h * 0.44f)
                 if (i == 0) curvePath.moveTo(x, y) else curvePath.lineTo(x, y)
             }
-            drawPath(curvePath, color = PastelPink, style = Stroke(width = 2.4.dp.toPx()))
+            drawPath(curvePath, color = v.accentSecondary, style = Stroke(width = 2.4.dp.toPx()))
 
             // Live input/output operating point dot
             val opX = cx + inPk * (w * 0.48f)
             val opY = cy - saturatorShapeSample(inPk * drive, modeIdx).coerceIn(-1f, 1f) * (h * 0.44f)
-            drawCircle(PastelYellow.copy(alpha = 0.30f), radius = 8.dp.toPx(), center = Offset(opX, opY))
-            drawCircle(PastelYellow, radius = 3.5.dp.toPx(), center = Offset(opX, opY))
+            drawCircle(v.statusWarning.copy(alpha = 0.30f), radius = 8.dp.toPx(), center = Offset(opX, opY))
+            drawCircle(v.statusWarning, radius = 3.5.dp.toPx(), center = Offset(opX, opY))
         }
     }
 }

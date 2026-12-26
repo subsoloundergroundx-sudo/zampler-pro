@@ -60,7 +60,9 @@ data class PadProjectConfig(
     val midiKeyboardMode: Boolean = false,
     val rootNote: String = "C",
     val scale: String = "PENTATONIC_MINOR",
-    val eq: PadEqConfig = PadEqConfig()
+    val eq: PadEqConfig = PadEqConfig(),
+    val isSynfonex: Boolean = false,
+    val synfonexPresetId: Int = 0
 )
 
 data class MixerSlotConfig(
@@ -170,7 +172,8 @@ enum class AutomationTargetType(val nativeId: Int, val shortLabel: String) {
     MIXER_SLOT_PARAM(6, "VST"),
     TIMELINE_TRACK_GAIN(7, "TRK VOL"),
     TIMELINE_TRACK_PITCH(8, "TRK PIT"),
-    TIMELINE_TRACK_PAN(9, "TRK PAN");
+    TIMELINE_TRACK_PAN(9, "TRK PAN"),
+    SYNFONEX_PARAM(10, "SX");
 
     companion object {
         fun fromNativeId(id: Int): AutomationTargetType =
@@ -200,7 +203,9 @@ data class TimelineAutomationClip(
         AutomationPoint(4.0f, 0.5f)
     ),
     val mute: Boolean = false,
-    val colorHex: Long = 0xFFFFB300
+    val colorHex: Long = 0xFFFFB300,
+    /** null = Global Timeline Auto Clip; 0..23 = Pattern-Exclusive Auto Clip linked to that Pattern. */
+    val patternIndex: Int? = null
 )
 
 fun defaultTimelineLanes(): List<TimelineLaneConfig> =
