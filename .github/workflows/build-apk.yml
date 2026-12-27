@@ -26,12 +26,16 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "ndk;26.1.10909125" "cmake;3.22.1"
 
-      - name: Create debug keystore
+      - name: Create debug keystore (only if not committed)
         run: |
-          keytool -genkeypair -v -keystore debug.keystore \
-            -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 \
-            -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ -f debug.keystore ]; then
+            echo "Using committed debug.keystore (stable signature)"
+          else
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - name: Build debug APK
         run: |
