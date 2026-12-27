@@ -1908,6 +1908,7 @@ fun PianoRollDialog(
                                     val isBar = (i % (16 * stepDivisor) == 0)
                                     val isBeat = (i % (4 * stepDivisor) == 0)
                                     val isStep = (i % stepDivisor == 0)
+                                    if (pinchLod && !isBar && !isBeat) continue
                                     drawLine(
                                         color = Color.White.copy(
                                             alpha = when {
