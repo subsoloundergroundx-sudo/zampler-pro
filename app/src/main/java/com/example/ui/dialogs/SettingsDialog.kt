@@ -163,6 +163,7 @@ fun SettingsDialog(
                 ) {
                     when (activeTab) {
                         SettingsTab.GENERAL -> {
+                            SettingToggleRow("Modo leve (reduz carga da UI)", com.example.core.PerformanceScheduler.liteMode.collectAsState().value) { com.example.core.PerformanceScheduler.setLiteMode(it) }
                             SettingToggleRow("One-Shot by Default", oneShotDefault) { oneShotDefault = it }
                             SettingToggleRow("Hold to Record", holdToRecord) { holdToRecord = it }
                             SettingItemContainer(title = "Count-in Bars") {
@@ -245,7 +246,6 @@ fun SettingsDialog(
                         SettingsTab.EXTRAS -> {
                             SettingToggleRow("Export Bit-Depth 24-Bit (WAV)", exportBitDepth24) { exportBitDepth24 = it }
                             SettingToggleRow("Real-Time EQ Visualizer", eqVisualizer) { eqVisualizer = it }
-        SettingToggleRow("Modo leve (reduz carga da UI)", com.example.core.PerformanceScheduler.liteMode.collectAsState().value) { com.example.core.PerformanceScheduler.setLiteMode(it) }
 
                             SettingItemContainer(title = "Engine & Build Diagnostics") {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
