@@ -249,6 +249,7 @@ fun PianoRollDialog(
     }
     var zoomX by remember { mutableFloatStateOf(1.0f) }
     var zoomY by remember { mutableFloatStateOf(1.0f) }
+    var pinchLod by remember { mutableStateOf(false) }
     var gridViewportPx by remember { mutableStateOf(IntSize.Zero) }
     val zoomHolder = remember { PinchZoomHolder() }
     val zoomScope = rememberCoroutineScope()
@@ -1547,7 +1548,7 @@ fun PianoRollDialog(
                                                 while (true) {
                                                     val evt = awaitPointerEvent()
                                                     if (evt.changes.count { it.pressed } >= 2) {
-                                                        isPinching = true
+                                                        isPinching = true; pinchLod = true
                                                         isDraggingNote = false
                                                         isResizingNote = false
                                                         dragMovingKeys = emptySet()
@@ -1637,7 +1638,7 @@ fun PianoRollDialog(
                                                 }
 
                                                 if (isPinching) {
-                                                    zoomHolder.finish { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }
+                                                    zoomHolder.finish { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }; pinchLod = false
                                                 } else if (isResizingNote) {
                                                     val finalDeltaSteps = (lastPos.x - startPos.x) / swPx
                                                     val finalDur = computeResizedNoteDurationTicks(
@@ -1716,7 +1717,7 @@ fun PianoRollDialog(
                                                 while (true) {
                                                     val evt = awaitPointerEvent()
                                                     if (evt.changes.count { it.pressed } >= 2) {
-                                                        isPinching = true
+                                                        isPinching = true; pinchLod = true
                                                         isMarquee = false
                                                         marqueeStart = null
                                                         marqueeEnd = null
@@ -1790,7 +1791,7 @@ fun PianoRollDialog(
                                                 }
 
                                                 if (isPinching) {
-                                                    zoomHolder.finish { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }
+                                                    zoomHolder.finish { zoomX = zoomHolder.zx; zoomY = zoomHolder.zy }; pinchLod = false
                                                 } else if (isMarquee) {
                                                     val mStart = marqueeStart ?: startPos
                                                     val mEnd = marqueeEnd ?: lastPos
@@ -1924,7 +1925,7 @@ fun PianoRollDialog(
                                 }
 
                                 // 2.5 Persistent FL Studio Ghost Notes (precomputed O(1) list — ZERO allocations on draw!)
-                                for (gi in ghostSpecs.indices) {
+                                if (!pinchLod) for (gi in ghostSpecs.indices) {
                                     val g = ghostSpecs[gi]
                                     val gx = g.startStep * stepWidthPx
                                     val gw = (g.durationSteps * stepWidthPx).coerceAtLeast(stepWidthPx * 0.4f)
