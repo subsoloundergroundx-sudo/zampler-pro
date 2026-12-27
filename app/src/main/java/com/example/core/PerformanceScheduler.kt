@@ -29,6 +29,9 @@ object PerformanceScheduler {
     val workspace: StateFlow<ActiveWorkspace> = _workspace.asStateFlow()
 
     private val _lowPowerTheme = MutableStateFlow(false)
+    private val _liteMode = MutableStateFlow(false)
+    val liteMode: StateFlow<Boolean> = _liteMode.asStateFlow()
+    fun setLiteMode(enabled: Boolean) { _liteMode.value = enabled }
     val lowPowerTheme: StateFlow<Boolean> = _lowPowerTheme.asStateFlow()
 
     private val _popupBoostActive = MutableStateFlow(false)
@@ -82,7 +85,7 @@ object PerformanceScheduler {
         _workspace.value == ActiveWorkspace.TIMELINE || _workspace.value == ActiveWorkspace.SEQUENCER
 
     fun shouldThrottleBackground(): Boolean =
-        _lowPowerTheme.value || _workspace.value == ActiveWorkspace.BROWSER || _workspace.value == ActiveWorkspace.MIXDOWN
+        (_lowPowerTheme.value || _liteMode.value) || _workspace.value == ActiveWorkspace.BROWSER || _workspace.value == ActiveWorkspace.MIXDOWN
 
     /**
      * Returns the optimal JNI telemetry polling interval (ms) for the active workspace.
@@ -91,7 +94,7 @@ object PerformanceScheduler {
     fun telemetryIntervalMs(
         workspace: ActiveWorkspace = _workspace.value,
         isPlaying: Boolean,
-        lowPower: Boolean = _lowPowerTheme.value
+        lowPower: Boolean = (_lowPowerTheme.value || _liteMode.value)
     ): Long {
         if (_heavyGestureActive.value) return 120L
         if (_popupBoostActive.value && isPlaying) return 32L
@@ -130,7 +133,7 @@ object PerformanceScheduler {
      */
     fun shouldPauseAnimatedBackground(
         workspace: ActiveWorkspace = _workspace.value,
-        lowPower: Boolean = _lowPowerTheme.value
+        lowPower: Boolean = (_lowPowerTheme.value || _liteMode.value)
     ): Boolean = lowPower || workspace == ActiveWorkspace.PIANO_ROLL ||
         workspace == ActiveWorkspace.TIMELINE ||
         workspace == ActiveWorkspace.SEQUENCER
@@ -140,6 +143,6 @@ object PerformanceScheduler {
      */
     fun allowAmbientEffects(
         workspace: ActiveWorkspace = _workspace.value,
-        lowPower: Boolean = _lowPowerTheme.value
+        lowPower: Boolean = (_lowPowerTheme.value || _liteMode.value)
     ): Boolean = !lowPower && (workspace == ActiveWorkspace.PADS || workspace == ActiveWorkspace.MIXER)
 }

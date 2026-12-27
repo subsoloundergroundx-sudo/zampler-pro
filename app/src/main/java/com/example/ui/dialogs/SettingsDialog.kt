@@ -1,5 +1,6 @@
 package com.example.ui.dialogs
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -244,6 +245,7 @@ fun SettingsDialog(
                         SettingsTab.EXTRAS -> {
                             SettingToggleRow("Export Bit-Depth 24-Bit (WAV)", exportBitDepth24) { exportBitDepth24 = it }
                             SettingToggleRow("Real-Time EQ Visualizer", eqVisualizer) { eqVisualizer = it }
+        SettingToggleRow("Modo leve (reduz carga da UI)", com.example.core.PerformanceScheduler.liteMode.collectAsState().value) { com.example.core.PerformanceScheduler.setLiteMode(it) }
 
                             SettingItemContainer(title = "Engine & Build Diagnostics") {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
