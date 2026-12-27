@@ -74,3 +74,21 @@ PendÃªncias de decisÃ£o do usuÃ¡rio:
 ## HistÃ³rico de sessÃµes
 
 - SessÃ£o atual: criado este arquivo. Estado do repositÃ³rio conferido (branch limpa, 10 commits listados).
+
+## Padrão de fluidez (referência: TimelineView)
+
+Regra para todas as telas com zoom, pan ou playhead:
+
+1. Estado de viewport (zoom, pan, posição do playhead) fica num controlador fora do Compose, como o ViewportCameraController em core/ViewportCameraPipeline.kt. Não usar mutableFloatStateOf para isso.
+2. Gestos escrevem no controlador. Nunca escrevem em estado do Compose a cada evento.
+3. Tamanhos que dependem do zoom são lidos por lambda na fase de layout (Modifier.layout ou helpers como zoomWidth/zoomHeight no PianoRollView) ou no draw. Nunca como Dp/Float calculado na composição.
+4. Playhead e meters são lidos por lambda, só dentro do draw.
+5. Leitura do motor (JNI) em loop roda em AppDispatchers.Telemetry, e a thread principal só recebe o valor pronto.
+
+Telas a migrar (status):
+- [x] TimelineView (referência)
+- [~] PianoRollView: zoom via lambda em ea1fb5; falta validar no build e no aparelho; ainda há leitura de zoom na barra ZX/ZY e no bloco de seleção (linhas ~2066).
+- [ ] SequencerView / grade de pattern na tela principal
+- [ ] MixerView e MixerPanel
+- [ ] PadInlineEditor (playhead já está em draw; falta zoom da forma de ondas)
+- [ ] Plugins (EQ, OTT, Sidechain, Exciter)
