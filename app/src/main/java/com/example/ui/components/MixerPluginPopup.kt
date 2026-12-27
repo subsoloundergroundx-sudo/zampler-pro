@@ -360,6 +360,16 @@ fun MixerPluginPopup(
                                 onParamDrag = onParamDrag,
                                 onParamCommit = onParamCommit
                             )
+                            MixerPluginId.EXCITER -> ExciterPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
                             MixerPluginId.VULF_COMP -> VulfCompPopupBody(
                                 channelIndex = channelIndex,
                                 slotIndex = slotIndex,
