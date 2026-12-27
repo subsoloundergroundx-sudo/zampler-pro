@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.NativeEngine
+import com.example.core.AppDispatchers
 import com.example.PadMode
 import com.example.PadUiModel
 import com.example.project.AutomationTargetType
@@ -863,7 +864,9 @@ private fun InlineSampleEditorPane(
 
     LaunchedEffect(pad.index, isEngineRunning, pad.isLoaded) {
         while (isActive) {
-            val nextPh = if (pad.isLoaded && isEngineRunning) NativeEngine.getPadPlayhead(pad.index) else -1f
+            val nextPh = withContext(AppDispatchers.Telemetry) {
+                if (pad.isLoaded && isEngineRunning) NativeEngine.getPadPlayhead(pad.index) else -1f
+            }
             if (abs(nextPh - playhead) > 0.002f || (nextPh < 0f && playhead >= 0f)) {
                 playhead = nextPh
             }
