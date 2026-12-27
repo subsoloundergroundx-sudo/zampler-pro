@@ -1852,6 +1852,8 @@ fun PianoRollDialog(
                                     }
                             ) {
                                 // 1. Row backgrounds & horizontal dividers
+                                val stepWidthPx = stepWidthDpFn().toPx()
+                                val trackHeightPx = trackHeightDpFn().toPx()
                                 for (r in 0 until rowCount) {
                                     val y = r * trackHeightPx
                                     val rowColor = if (isMelodicMode) {
