@@ -72,7 +72,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.filled.ContentCopy
@@ -364,10 +366,10 @@ fun PianoRollDialog(
     val currentZoomX by rememberUpdatedState(zoomX)
 
     // Grid metrics (48dp baseline tracks ensure >= 48dp touch targets)
-    val stepWidthDp = (34f * zoomX).dp
-    val trackHeightDp = (48f * zoomY).dp
+    val stepWidthDpFn: () -> Dp = { (34f * zoomX).dp }
+    val trackHeightDpFn: () -> Dp = { (48f * zoomY).dp }
     val leftLabelWidthDp = if (isMelodicMode) 56.dp else 52.dp
-    val totalGridWidthDp = stepWidthDp * lengthSteps
+    val totalGridWidthDpFn: () -> Dp = { stepWidthDpFn() * lengthSteps }
     val rowCount = if (isMelodicMode) scaleRows.size.coerceAtLeast(1) else PatternBankUtils.NUM_PADS
 
     Surface(
@@ -1107,11 +1109,11 @@ fun PianoRollDialog(
                     .testTag("pr_overview_scrub")
             ) {
                 val barW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                val gridTotalPx = with(density) { totalGridWidthDp.toPx() }
+                val gridTotalPxFn: () -> Float = { with(density) { totalGridWidthDpFn().toPx() } }
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(gridTotalPx, barW) {
+                        .pointerInput(barW) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val ratio = (down.position.x / barW).coerceIn(0f, 1f)
@@ -1140,8 +1142,8 @@ fun PianoRollDialog(
                         )
                     }
 
-                    val viewFraction = if (horizontalScroll.maxValue > 0 && gridTotalPx > 0f) {
-                        ((gridTotalPx - horizontalScroll.maxValue) / gridTotalPx).coerceIn(0.18f, 1f)
+                    val viewFraction = if (horizontalScroll.maxValue > 0 && gridTotalPxFn() > 0f) {
+                        ((gridTotalPxFn() - horizontalScroll.maxValue) / gridTotalPxFn()).coerceIn(0.18f, 1f)
                     } else 1f
                     val startFraction = if (horizontalScroll.maxValue > 0) {
                         (horizontalScroll.value.toFloat() / horizontalScroll.maxValue.toFloat()) * (1f - viewFraction)
@@ -1257,7 +1259,7 @@ fun PianoRollDialog(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(totalGridWidthDp)
+                                    .zoomWidth(totalGridWidthDpFn)
                                     .fillMaxHeight()
                             ) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1297,7 +1299,7 @@ fun PianoRollDialog(
                                         val sub = ((s % 4) + 1)
                                         Box(
                                             modifier = Modifier
-                                                .width(stepWidthDp * 2)
+                                                .zoomWidth({ stepWidthDpFn() * 2 })
                                                 .fillMaxHeight()
                                                 .padding(start = 3.dp, top = 2.dp),
                                             contentAlignment = Alignment.TopStart
@@ -1334,7 +1336,7 @@ fun PianoRollDialog(
                                         Box(
                                             modifier = Modifier
                                                 .width(leftLabelWidthDp)
-                                                .height(trackHeightDp)
+                                                .zoomHeight(trackHeightDpFn)
                                                 .background(
                                                     when {
                                                         row.isRoot -> visuals.accentPrimary.copy(alpha = 0.25f)
@@ -1402,7 +1404,7 @@ fun PianoRollDialog(
                                         Box(
                                             modifier = Modifier
                                                 .width(leftLabelWidthDp)
-                                                .height(trackHeightDp)
+                                                .zoomHeight(trackHeightDpFn)
                                                 .background(
                                                     when {
                                                         isActiveTrack -> Color.White.copy(alpha = 0.14f)
@@ -1477,16 +1479,12 @@ fun PianoRollDialog(
                                 .weight(1f)
                                 .horizontalScroll(horizontalScroll)
                         ) {
-                            val gridHeightDp = trackHeightDp * rowCount
-                            val stepWidthPx = with(density) { stepWidthDp.toPx() }
-                            val trackHeightPx = with(density) { trackHeightDp.toPx() }
-                            val latestStepWidthPx by rememberUpdatedState(stepWidthPx)
-                            val latestTrackHeightPx by rememberUpdatedState(trackHeightPx)
+                            val gridHeightDpFn: () -> Dp = { trackHeightDpFn() * rowCount }
 
                             Canvas(
                                 modifier = Modifier
-                                    .width(totalGridWidthDp)
-                                    .height(gridHeightDp)
+                                    .zoomWidth(totalGridWidthDpFn)
+                                    .zoomHeight(gridHeightDpFn)
                                     .testTag("pr_grid_canvas")
                                     .pointerInput(Unit) {
                                         val touchSlop = viewConfiguration.touchSlop
@@ -1495,8 +1493,8 @@ fun PianoRollDialog(
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val startPos = down.position
-                                            val swPx = latestStepWidthPx
-                                            val thPx = latestTrackHeightPx
+                                            val swPx = with(density) { stepWidthDpFn().toPx() }
+                                            val thPx = with(density) { trackHeightDpFn().toPx() }
                                             val curNotes = currentNotes
                                             val curVisible = currentVisibleNotes
                                             val curSelected = currentSelectedKeys
@@ -2063,8 +2061,8 @@ fun PianoRollDialog(
 
                 // 3c. SINGLE MINIMALIST MATTE SELECTION BAR (shown only on active multi-selection, long-press, or explicit EDIT trigger)
                 if (showSelectionMenu && selectedNotes.isNotEmpty() && !showArpPanel && gridViewportPx.width > 0 && gridViewportPx.height > 0) {
-                    val stepPx = with(density) { stepWidthDp.toPx() }
-                    val trackPx = with(density) { trackHeightDp.toPx() }
+                    val stepPx = with(density) { stepWidthDpFn().toPx() }
+                    val trackPx = with(density) { trackHeightDpFn().toPx() }
                     val labelPx = with(density) { leftLabelWidthDp.toPx() }
                     val rulerPx = with(density) { 28.dp.toPx() }
 
@@ -3135,4 +3133,15 @@ class PinchZoomHolder {
         active = false
         commit()
     }
+}
+private fun Modifier.zoomWidth(widthDp: () -> Dp): Modifier = this.layout { measurable, constraints ->
+    val w = widthDp().roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+private fun Modifier.zoomHeight(heightDp: () -> Dp): Modifier = this.layout { measurable, constraints ->
+    val h = heightDp().roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+    val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
