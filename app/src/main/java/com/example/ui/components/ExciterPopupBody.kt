@@ -157,7 +157,8 @@ private fun BandColumn(
                     color = color,
                     value = slot.params.getOrElse(idx) { 0f },
                     onDrag = { onParamDrag(idx, it) },
-                    onCommit = { onParamCommit(idx, it) }
+                    onCommit = { onParamCommit(idx, it) },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -170,17 +171,18 @@ private fun ExciterBar(
     color: Color,
     value: Float,
     onDrag: (Float) -> Unit,
-    onCommit: (Float) -> Unit
+    onCommit: (Float) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var local by remember { mutableFloatStateOf(value) }
     var dragging by remember { mutableStateOf(false) }
     LaunchedEffect(value) {
         if (!dragging) local = value
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .width(34.dp)
+                .fillMaxWidth()
                 .height(120.dp)
                 .background(EXC_WELL, RoundedCornerShape(5.dp))
                 .pointerInput(Unit) {
