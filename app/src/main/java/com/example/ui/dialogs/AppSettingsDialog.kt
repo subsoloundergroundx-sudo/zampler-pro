@@ -1,5 +1,11 @@
 package com.example.ui.dialogs
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -235,6 +241,15 @@ fun AppSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (activeTab == 0) {
+                    val liteOn = com.example.core.PerformanceScheduler.liteMode.collectAsState().value
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "MODO LEVE (reduz carga da UI)", color = v.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = v.titleFont)
+                        Switch(checked = liteOn, onCheckedChange = { com.example.core.PerformanceScheduler.setLiteMode(it) })
+                    }
                     Text(
                         text = "SELECT INTERFACE THEME",
                         color = v.accentPrimary,
