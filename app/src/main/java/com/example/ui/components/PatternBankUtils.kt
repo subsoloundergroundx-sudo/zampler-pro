@@ -104,7 +104,9 @@ enum class MusicalScale(val label: String, val intervals: List<Int>, val region:
     GYPSY_MINOR("GYPSY", listOf(0, 2, 3, 6, 7, 8, 10), "EUR"),
     SPANISH_PHRYGIAN("SPANISH", listOf(0, 1, 4, 5, 7, 8, 10), "IBERIA"),
     FLAMENCO("FLAMENCO", listOf(0, 1, 4, 5, 7, 8, 11), "IBERIA"),
-    CHINESE_PENT("CHINESE", listOf(0, 2, 4, 7, 9), "ASIA");
+    CHINESE_PENT("CHINESE", listOf(0, 2, 4, 7, 9), "ASIA"),
+    DEEP_HOUSE("DEEP HOUSE", listOf(0, 2, 3, 5, 7, 9, 10), "CLUB"),
+    DRUM_AND_BASS("DNB", listOf(0, 2, 3, 5, 7, 8, 10), "CLUB");
 
     companion object {
         fun fromName(raw: String): MusicalScale =
@@ -112,6 +114,92 @@ enum class MusicalScale(val label: String, val intervals: List<Int>, val region:
                 ?: PENTATONIC_MINOR
     }
 }
+
+data class ChordCheatPreset(
+    val id: String,
+    val name: String,
+    val genre: String,
+    val intervals: List<Int>
+)
+
+data class ChordCheatPack(
+    val id: String,
+    val label: String,
+    val chords: List<ChordCheatPreset>
+)
+
+val CHORD_CHEAT_PACKS: List<ChordCheatPack> = listOf(
+    ChordCheatPack(
+        id = "deep_house",
+        label = "DEEP HOUSE",
+        chords = listOf(
+            ChordCheatPreset("dh_min9", "m9", "DEEP HOUSE", listOf(0, 3, 7, 10, 14)),
+            ChordCheatPreset("dh_min7", "m7", "DEEP HOUSE", listOf(0, 3, 7, 10)),
+            ChordCheatPreset("dh_min11", "m11", "DEEP HOUSE", listOf(0, 3, 7, 10, 14, 17)),
+            ChordCheatPreset("dh_maj9", "Maj9", "DEEP HOUSE", listOf(0, 4, 7, 11, 14)),
+            ChordCheatPreset("dh_sus2", "sus2", "DEEP HOUSE", listOf(0, 2, 7, 12)),
+            ChordCheatPreset("dh_69", "6/9", "DEEP HOUSE", listOf(0, 4, 7, 9, 14)),
+            ChordCheatPreset("dh_min6", "m6", "DEEP HOUSE", listOf(0, 3, 7, 9)),
+            ChordCheatPreset("dh_add9", "add9", "DEEP HOUSE", listOf(0, 4, 7, 14))
+        )
+    ),
+    ChordCheatPack(
+        id = "dnb",
+        label = "DRUM & BASS",
+        chords = listOf(
+            ChordCheatPreset("dnb_min7", "m7", "DNB", listOf(0, 3, 7, 10)),
+            ChordCheatPreset("dnb_min9", "m9", "DNB", listOf(0, 3, 7, 10, 14)),
+            ChordCheatPreset("dnb_maj7", "Maj7", "DNB", listOf(0, 4, 7, 11)),
+            ChordCheatPreset("dnb_sus4", "sus4", "DNB", listOf(0, 5, 7, 12)),
+            ChordCheatPreset("dnb_dim7", "dim7", "DNB", listOf(0, 3, 6, 9)),
+            ChordCheatPreset("dnb_m7b5", "m7b5", "DNB", listOf(0, 3, 6, 10)),
+            ChordCheatPreset("dnb_5", "5th", "DNB", listOf(0, 7, 12)),
+            ChordCheatPreset("dnb_dark", "Dark9", "DNB", listOf(0, 1, 7, 10))
+        )
+    ),
+    ChordCheatPack(
+        id = "edm",
+        label = "EDM",
+        chords = listOf(
+            ChordCheatPreset("edm_maj", "Maj", "EDM", listOf(0, 4, 7, 12)),
+            ChordCheatPreset("edm_min", "min", "EDM", listOf(0, 3, 7, 12)),
+            ChordCheatPreset("edm_sus4", "sus4", "EDM", listOf(0, 5, 7, 12)),
+            ChordCheatPreset("edm_add9", "add9", "EDM", listOf(0, 4, 7, 14)),
+            ChordCheatPreset("edm_madd9", "m(9)", "EDM", listOf(0, 3, 7, 14)),
+            ChordCheatPreset("edm_7", "Dom7", "EDM", listOf(0, 4, 7, 10)),
+            ChordCheatPreset("edm_maj7", "Maj7", "EDM", listOf(0, 4, 7, 11)),
+            ChordCheatPreset("edm_pwr", "Stack", "EDM", listOf(0, 7, 12, 19))
+        )
+    ),
+    ChordCheatPack(
+        id = "future_bass",
+        label = "FUTURE BASS",
+        chords = listOf(
+            ChordCheatPreset("fb_maj9", "Maj9", "FUTURE BASS", listOf(0, 4, 7, 11, 14)),
+            ChordCheatPreset("fb_min9", "m9", "FUTURE BASS", listOf(0, 3, 7, 10, 14)),
+            ChordCheatPreset("fb_maj7", "Maj7#", "FUTURE BASS", listOf(0, 4, 7, 11, 18)),
+            ChordCheatPreset("fb_min11", "m11", "FUTURE BASS", listOf(0, 3, 7, 10, 17)),
+            ChordCheatPreset("fb_13", "13th", "FUTURE BASS", listOf(0, 4, 10, 14, 21)),
+            ChordCheatPreset("fb_sus9", "9sus4", "FUTURE BASS", listOf(0, 5, 7, 10, 14)),
+            ChordCheatPreset("fb_69", "6/9", "FUTURE BASS", listOf(0, 4, 7, 9, 14)),
+            ChordCheatPreset("fb_open", "Open5", "FUTURE BASS", listOf(0, 7, 14, 19))
+        )
+    ),
+    ChordCheatPack(
+        id = "area_chords",
+        label = "AREA CHORDS",
+        chords = listOf(
+            ChordCheatPreset("ar_i", "i7", "AREA", listOf(0, 3, 7, 10)),
+            ChordCheatPreset("ar_ii", "ii°", "AREA", listOf(2, 5, 8, 12)),
+            ChordCheatPreset("ar_iii", "III7", "AREA", listOf(3, 7, 10, 14)),
+            ChordCheatPreset("ar_iv", "iv7", "AREA", listOf(5, 8, 12, 15)),
+            ChordCheatPreset("ar_v", "v7", "AREA", listOf(7, 10, 14, 17)),
+            ChordCheatPreset("ar_vi", "VI7", "AREA", listOf(8, 12, 15, 19)),
+            ChordCheatPreset("ar_vii", "VII", "AREA", listOf(10, 14, 17, 22)),
+            ChordCheatPreset("ar_vdom", "V7b9", "AREA", listOf(7, 11, 14, 17, 20))
+        )
+    )
+)
 
 data class ScaleRow(
     val pitchOffset: Int,
@@ -647,6 +735,62 @@ object PatternBankUtils {
             index = targetIndex,
             lengthSteps = finalLen,
             notes = mergeDeduplicated(emptyList(), trimmed)
+        )
+    }
+
+    /**
+     * Koala-style "Mix": overlays source notes on top of target notes in place.
+     * Preserves the longer pattern length (clamped to MAX_STEPS) and deduplicates identical hits.
+     */
+    fun mixPatternSlots(
+        source: PatternSlotConfig,
+        target: PatternSlotConfig
+    ): PatternSlotConfig {
+        val srcLen = source.lengthSteps.coerceIn(8, MAX_STEPS)
+        val dstLen = target.lengthSteps.coerceIn(8, MAX_STEPS)
+        val finalLen = maxOf(srcLen, dstLen).coerceIn(8, MAX_STEPS)
+        val maxTicks = finalLen * 2
+        val validTarget = target.notes.filter { it.tick in 0 until maxTicks }
+        val validSource = source.notes.filter { it.tick in 0 until maxTicks }.map { n ->
+            n.copy(durationTicks = n.durationTicks.coerceIn(1, maxTicks - n.tick))
+        }
+        return target.copy(
+            index = target.index,
+            lengthSteps = finalLen,
+            notes = mergeDeduplicated(validTarget, validSource)
+        )
+    }
+
+    /**
+     * Koala-style "Add to end": appends source notes immediately after target's length,
+     * extending target's lengthSteps up to MAX_STEPS (16 bars).
+     */
+    fun appendPatternSlot(
+        source: PatternSlotConfig,
+        target: PatternSlotConfig
+    ): PatternSlotConfig {
+        val dstLen = target.lengthSteps.coerceIn(8, MAX_STEPS)
+        val srcLen = source.lengthSteps.coerceIn(8, MAX_STEPS)
+        val tickOffset = dstLen * 2
+        val finalLen = (dstLen + srcLen).coerceIn(8, MAX_STEPS)
+        val maxTicks = finalLen * 2
+        val appendedNotes = if (tickOffset < MAX_TICKS) {
+            source.notes.mapNotNull { n ->
+                val newTick = n.tick + tickOffset
+                if (newTick !in 0 until maxTicks) null
+                else n.copy(
+                    tick = newTick,
+                    durationTicks = n.durationTicks.coerceIn(1, maxTicks - newTick)
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val baseNotes = target.notes.filter { it.tick in 0 until maxTicks }
+        return target.copy(
+            index = target.index,
+            lengthSteps = finalLen,
+            notes = mergeDeduplicated(baseNotes, appendedNotes)
         )
     }
 

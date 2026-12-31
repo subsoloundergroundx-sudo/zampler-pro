@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include "engine.h"
@@ -52,6 +54,82 @@ Java_com_example_NativeEngine_nativeRestartStream(JNIEnv *env, jobject thiz, jin
     if (!engine) return JNI_FALSE;
     engine->setPreferredAudioConfig(sampleRate, framesPerBurst);
     return engine->restartStreamSync() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeSetBitPerfectMode(JNIEnv *env, jobject thiz, jboolean enabled, jint dacSampleRateHz) {
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        engine->setBitPerfectMode(enabled == JNI_TRUE, dacSampleRateHz);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeIsBitPerfectMode(JNIEnv *env, jobject thiz) {
+    AudioEngine* engine = getEngine();
+    return (engine && engine->isBitPerfectMode()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_NativeEngine_nativeGetAudioStreamStatus(JNIEnv *env, jobject thiz) {
+    jint vals[5] = {48000, 192, 0, 0, 0};
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        vals[0] = engine->getSampleRate();
+        vals[1] = engine->getFramesPerBurst();
+        vals[2] = engine->isStreamExclusive() ? 1 : 0;
+        vals[3] = engine->getStreamApiCode();
+        vals[4] = engine->isBitPerfectMode() ? 1 : 0;
+    }
+    jintArray out = env->NewIntArray(5);
+    if (out) {
+        env->SetIntArrayRegion(out, 0, 5, vals);
+    }
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeSetSmartDisableEnabled(JNIEnv *env, jobject thiz, jboolean enabled) {
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        engine->setSmartDisableEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeIsSmartDisableEnabled(JNIEnv *env, jobject thiz) {
+    AudioEngine* engine = getEngine();
+    return (engine && engine->isSmartDisableEnabled()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_NativeEngine_nativeGetSmartDisableStatus(JNIEnv *env, jobject thiz) {
+    jint vals[3] = {1, 0, 0};
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        vals[0] = engine->isSmartDisableEnabled() ? 1 : 0;
+        vals[1] = engine->getSmartSleepingPluginCount();
+        vals[2] = engine->getSmartActivePluginCount();
+    }
+    jintArray out = env->NewIntArray(3);
+    if (out) {
+        env->SetIntArrayRegion(out, 0, 3, vals);
+    }
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeSetSmartHyperFocusEnabled(JNIEnv *env, jobject thiz, jboolean enabled) {
+    AudioEngine* engine = getEngine();
+    if (engine) {
+        engine->setSmartHyperFocusEnabled(enabled == JNI_TRUE);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeIsSmartHyperFocusEnabled(JNIEnv *env, jobject thiz) {
+    AudioEngine* engine = getEngine();
+    return (engine && engine->isSmartHyperFocusEnabled()) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -764,6 +842,24 @@ Java_com_example_NativeEngine_nativeGetMixerChannelPan(JNIEnv *env, jobject thiz
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeSetMixerChannelSpatialPan(JNIEnv *env, jobject thiz, jint ch, jfloat x, jfloat y, jfloat z) {
+    AudioEngine* engine = getEngine();
+    return (engine && engine->setMixerChannelSpatialPan(static_cast<uint8_t>(ch), x, y, z)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_example_NativeEngine_nativeGetMixerChannelPanY(JNIEnv *env, jobject thiz, jint ch) {
+    AudioEngine* engine = getEngine();
+    return engine ? engine->getMixerChannelPanY(static_cast<uint8_t>(ch)) : 0.0f;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_example_NativeEngine_nativeGetMixerChannelPanZ(JNIEnv *env, jobject thiz, jint ch) {
+    AudioEngine* engine = getEngine();
+    return engine ? engine->getMixerChannelPanZ(static_cast<uint8_t>(ch)) : 0.0f;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_example_NativeEngine_nativeSetMixerChannelMute(JNIEnv *env, jobject thiz, jint ch, jboolean mute) {
     AudioEngine* engine = getEngine();
     return (engine && engine->setMixerChannelMute(static_cast<uint8_t>(ch), mute == JNI_TRUE)) ? JNI_TRUE : JNI_FALSE;
@@ -903,13 +999,13 @@ Java_com_example_NativeEngine_nativeGetOttMeters(JNIEnv *env, jobject thiz, jint
 JNIEXPORT jfloatArray JNICALL
 Java_com_example_NativeEngine_nativeGetSidechainMeters(JNIEnv *env, jobject thiz, jint ch, jint slot) {
     AudioEngine* engine = getEngine();
-    float buf[10]{0.0f};
+    float buf[12]{0.0f};
     if (engine) {
         engine->getSidechainMeters(static_cast<uint8_t>(ch), static_cast<uint8_t>(slot), buf);
     }
-    jfloatArray res = env->NewFloatArray(10);
+    jfloatArray res = env->NewFloatArray(12);
     if (res) {
-        env->SetFloatArrayRegion(res, 0, 10, buf);
+        env->SetFloatArrayRegion(res, 0, 12, buf);
     }
     return res;
 }
@@ -1255,6 +1351,12 @@ Java_com_example_NativeEngine_nativeMergePads(JNIEnv *env, jobject thiz, jint sr
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeAppendPadToEnd(JNIEnv *env, jobject thiz, jint srcIdx, jint dstIdx) {
+    AudioEngine* engine = getEngine();
+    return (engine && engine->appendPadToEnd(static_cast<uint8_t>(srcIdx), static_cast<uint8_t>(dstIdx))) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_example_NativeEngine_nativeCloneTimelineClip(JNIEnv *env, jobject thiz, jint srcTrackIdx, jint dstTrackIdx) {
     AudioEngine* engine = getEngine();
     return (engine && engine->cloneTimelineClip(static_cast<uint8_t>(srcTrackIdx), static_cast<uint8_t>(dstTrackIdx))) ? JNI_TRUE : JNI_FALSE;
@@ -1580,6 +1682,161 @@ Java_com_example_NativeEngine_nativeGetPadSidechainGr(JNIEnv *env, jobject thiz,
     (void)env; (void)thiz;
     AudioEngine* engine = getEngine();
     return engine ? engine->getPadSidechainGr(static_cast<uint8_t>(targetPad)) : 0.0f;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeGetPadSidechainTelemetry(JNIEnv *env, jobject thiz, jint targetPad, jfloatArray out3) {
+    (void)thiz;
+    if (!out3 || env->GetArrayLength(out3) < 3) return JNI_FALSE;
+    AudioEngine* engine = getEngine();
+    float buf[3]{0.0f, 0.0f, 0.0f};
+    if (engine) {
+        engine->getPadSidechainTelemetry(static_cast<uint8_t>(targetPad), buf);
+    }
+    env->SetFloatArrayRegion(out3, 0, 3, buf);
+    return engine ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeReadLiveScopeStereo(JNIEnv *env, jobject thiz, jfloatArray outL, jfloatArray outR) {
+    (void)thiz;
+    if (!outL || !outR) return JNI_FALSE;
+    AudioEngine* engine = getEngine();
+    if (!engine) return JNI_FALSE;
+    const jsize lenL = env->GetArrayLength(outL);
+    const jsize lenR = env->GetArrayLength(outR);
+    jsize n = (lenL < lenR) ? lenL : lenR;
+    if (n <= 0) return JNI_FALSE;
+    if (n > 512) n = 512;
+    float tmpL[512];
+    float tmpR[512];
+    if (!engine->readLiveScopeStereo(tmpL, tmpR, static_cast<int32_t>(n))) return JNI_FALSE;
+    env->SetFloatArrayRegion(outL, 0, n, tmpL);
+    env->SetFloatArrayRegion(outR, 0, n, tmpR);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_example_NativeEngine_nativeGetActivePadPlaybackMask(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    AudioEngine* engine = getEngine();
+    return engine ? static_cast<jlong>(engine->getActivePadPlaybackMask()) : 0LL;
+}
+
+// ============================================================================
+// In-App Recorder Master PCM Tap & Unified Rust Bridge (ABI v3)
+// ============================================================================
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeStartInAppRecAudioTap(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    AudioEngine* engine = getEngine();
+    return (engine && engine->startInAppRecAudioTap()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeStopInAppRecAudioTap(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    if (AudioEngine* engine = getEngine()) engine->stopInAppRecAudioTap();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_NativeEngine_nativeDrainInAppRecAudio(JNIEnv *env, jobject thiz, jfloatArray outInterleaved, jint maxFloats) {
+    (void)thiz;
+    if (!outInterleaved || maxFloats <= 0) return 0;
+    AudioEngine* engine = getEngine();
+    if (!engine) return 0;
+    const jsize arrLen = env->GetArrayLength(outInterleaved);
+    const int32_t cap = std::min<int32_t>(static_cast<int32_t>(arrLen), static_cast<int32_t>(maxFloats));
+    if (cap <= 0) return 0;
+    float tmp[4096];
+    int32_t totalRead = 0;
+    while (totalRead < cap) {
+        const int32_t chunkCap = std::min<int32_t>(4096, cap - totalRead);
+        const int32_t got = engine->drainInAppRecAudio(tmp, chunkCap);
+        if (got <= 0) break;
+        env->SetFloatArrayRegion(outInterleaved, totalRead, got, tmp);
+        totalRead += got;
+        if (got < chunkCap) break;
+    }
+    return static_cast<jint>(totalRead);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_example_NativeEngine_nativeGetInAppRecAudioDropped(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    AudioEngine* engine = getEngine();
+    return engine ? static_cast<jlong>(engine->getInAppRecAudioDropped()) : 0LL;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_NativeEngine_nativeGetInAppRecAudioSampleRate(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    AudioEngine* engine = getEngine();
+    return engine ? static_cast<jint>(engine->getInAppRecAudioSampleRate()) : 48000;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_NativeEngine_nativeGetRustBridgeInfo(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char buf[192]{};
+    if (AudioEngine* engine = getEngine()) {
+        engine->getRustBridgeInfo(buf, sizeof(buf));
+    } else {
+        std::snprintf(buf, sizeof(buf), "ENGINE_OFFLINE|ABI=%u|COMPAT=1|CRATES=zampler-ffi", ZAMPLER_RUST_ABI_VERSION);
+    }
+    return env->NewStringUTF(buf);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_NativeEngine_nativeGetRustAbiVersion(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    AudioEngine* engine = getEngine();
+    return engine ? static_cast<jint>(engine->getRustAbiVersion()) : static_cast<jint>(ZAMPLER_RUST_ABI_VERSION);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_NativeEngine_nativeIsRustCoreLinked(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    return zampler::RustEngineAdapter::isRustLinked() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeSetRustRecorderConfig(
+    JNIEnv *env, jobject thiz,
+    jint fps, jint codec, jint width, jint height,
+    jint bitrateMbps, jint ringMb, jint sampleRateHz, jboolean appOnly) {
+    (void)env; (void)thiz;
+    if (AudioEngine* engine = getEngine()) {
+        engine->setRustRecorderConfig(fps, codec, width, height, bitrateMbps, ringMb, sampleRateHz, appOnly == JNI_TRUE);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_NativeEngine_nativeUpdateRustRecorderTelemetry(JNIEnv *env, jobject thiz, jlongArray stats9) {
+    (void)thiz;
+    if (!stats9 || env->GetArrayLength(stats9) < 9) return;
+    AudioEngine* engine = getEngine();
+    if (!engine) return;
+    jlong buf[9]{};
+    env->GetLongArrayRegion(stats9, 0, 9, buf);
+    int64_t converted[9]{};
+    for (int i = 0; i < 9; ++i) converted[i] = static_cast<int64_t>(buf[i]);
+    engine->updateRustRecorderTelemetry(converted);
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_example_NativeEngine_nativeGetRustRecorderStats(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    AudioEngine* engine = getEngine();
+    int64_t raw[9]{};
+    if (engine) engine->getRustRecorderStats(raw);
+    jlongArray out = env->NewLongArray(9);
+    if (!out) return nullptr;
+    jlong buf[9]{};
+    for (int i = 0; i < 9; ++i) buf[i] = static_cast<jlong>(raw[i]);
+    env->SetLongArrayRegion(out, 0, 9, buf);
+    return out;
 }
 
 } // extern "C"

@@ -37,6 +37,28 @@ object PerformanceScheduler {
     private val _heavyGestureActive = MutableStateFlow(false)
     val heavyGestureActive: StateFlow<Boolean> = _heavyGestureActive.asStateFlow()
 
+    private val _recordingActive = MutableStateFlow(false)
+    val recordingActive: StateFlow<Boolean> = _recordingActive.asStateFlow()
+
+    private val _hyperFocusEnabled = MutableStateFlow(false)
+    val hyperFocusEnabled: StateFlow<Boolean> = _hyperFocusEnabled.asStateFlow()
+
+    fun setHyperFocusEnabled(enabled: Boolean) {
+        if (_hyperFocusEnabled.value != enabled) {
+            _hyperFocusEnabled.value = enabled
+        }
+    }
+
+    fun isHyperFocusEnabled(): Boolean = _hyperFocusEnabled.value
+
+    fun setRecordingActive(active: Boolean) {
+        if (_recordingActive.value != active) {
+            _recordingActive.value = active
+        }
+    }
+
+    fun isRecordingActive(): Boolean = _recordingActive.value
+
     fun setHeavyGestureActive(active: Boolean) {
         if (_heavyGestureActive.value != active) {
             _heavyGestureActive.value = active
@@ -70,6 +92,28 @@ object PerformanceScheduler {
         _workspace.value == target || _popupBoostActive.value
 
     /**
+     * Returns true when [target] is inactive and should drop into low-overhead freezer mode.
+     */
+    fun shouldFreezeWorkspace(target: ActiveWorkspace): Boolean =
+        _hyperFocusEnabled.value && _workspace.value != target && !_popupBoostActive.value
+
+    /**
+     * Returns a concise PT-BR label describing which workspace currently holds CPU/GPU focus.
+     */
+    fun focusStatusLabel(workspace: ActiveWorkspace = _workspace.value): String {
+        val name = when (workspace) {
+            ActiveWorkspace.PADS -> "PADS"
+            ActiveWorkspace.SEQUENCER -> "SEQUENCER"
+            ActiveWorkspace.PIANO_ROLL -> "PIANO ROLL"
+            ActiveWorkspace.MIXER -> "MIXER"
+            ActiveWorkspace.TIMELINE -> "TIMELINE"
+            ActiveWorkspace.BROWSER -> "BROWSER"
+            ActiveWorkspace.MIXDOWN -> "MIXDOWN"
+        }
+        return if (_hyperFocusEnabled.value) "$name • resto em freezer" else "$name • balanceado"
+    }
+
+    /**
      * Per-subsystem polling gates so inactive tabs suspend high-rate metering immediately.
      */
     fun shouldPollMixMeters(): Boolean =
@@ -81,8 +125,18 @@ object PerformanceScheduler {
     fun shouldPollTimeline(): Boolean =
         _workspace.value == ActiveWorkspace.TIMELINE || _workspace.value == ActiveWorkspace.SEQUENCER
 
+    fun shouldPollAutomation(isPlaying: Boolean, hasAutoClips: Boolean): Boolean {
+        if (!isPlaying || !hasAutoClips) return false
+        if (_popupBoostActive.value) return true
+        if (!_hyperFocusEnabled.value) return true
+        return _workspace.value != ActiveWorkspace.BROWSER &&
+            _workspace.value != ActiveWorkspace.MIXDOWN &&
+            _workspace.value != ActiveWorkspace.PIANO_ROLL
+    }
+
     fun shouldThrottleBackground(): Boolean =
-        _lowPowerTheme.value || _workspace.value == ActiveWorkspace.BROWSER || _workspace.value == ActiveWorkspace.MIXDOWN
+        _hyperFocusEnabled.value || _lowPowerTheme.value ||
+            _workspace.value == ActiveWorkspace.BROWSER || _workspace.value == ActiveWorkspace.MIXDOWN
 
     /**
      * Returns the optimal JNI telemetry polling interval (ms) for the active workspace.
@@ -93,19 +147,20 @@ object PerformanceScheduler {
         isPlaying: Boolean,
         lowPower: Boolean = _lowPowerTheme.value
     ): Long {
-        if (_heavyGestureActive.value) return 120L
+        val hyper = _hyperFocusEnabled.value
+        if (_heavyGestureActive.value) return if (hyper) 220L else 120L
         if (_popupBoostActive.value && isPlaying) return 32L
-        if (!isPlaying) return if (lowPower) 220L else 140L
+        if (!isPlaying) return if (hyper) 280L else if (lowPower) 220L else 140L
         val base = when (workspace) {
             ActiveWorkspace.PIANO_ROLL -> 52L
             ActiveWorkspace.SEQUENCER -> 40L
             ActiveWorkspace.TIMELINE -> 33L
-            ActiveWorkspace.BROWSER -> 240L
-            ActiveWorkspace.MIXDOWN -> 140L
+            ActiveWorkspace.BROWSER -> if (hyper) 400L else 240L
+            ActiveWorkspace.MIXDOWN -> if (hyper) 280L else 140L
             ActiveWorkspace.MIXER -> 36L
             ActiveWorkspace.PADS -> 36L
         }
-        return if (lowPower) (base * 1.45f).toLong().coerceAtMost(260L) else base
+        return if (lowPower) (base * 1.45f).toLong().coerceAtMost(400L) else base
     }
 
     /**
@@ -118,6 +173,9 @@ object PerformanceScheduler {
         if (_popupBoostActive.value && isPlaying) return 24L
         return if (_workspace.value == subsystem) {
             telemetryIntervalMs(subsystem, isPlaying)
+        } else if (_hyperFocusEnabled.value) {
+            // Deep freezer for inactive subsystems
+            if (isPlaying) 900L else 1500L
         } else {
             // Background tab: drastically throttled
             if (isPlaying) 280L else 500L
@@ -125,13 +183,14 @@ object PerformanceScheduler {
     }
 
     /**
-     * Heavy editors and 8-bit Lite mode pause animated GIF/video wallpapers to free
+     * Heavy editors, Hyperfocus, and 8-bit Lite mode pause animated GIF/video wallpapers to free
      * GPU fill-rate and decoder CPU for instant touch/pinch/scroll feedback.
      */
     fun shouldPauseAnimatedBackground(
         workspace: ActiveWorkspace = _workspace.value,
         lowPower: Boolean = _lowPowerTheme.value
-    ): Boolean = lowPower || workspace == ActiveWorkspace.PIANO_ROLL ||
+    ): Boolean = _hyperFocusEnabled.value || lowPower || _recordingActive.value ||
+        workspace == ActiveWorkspace.PIANO_ROLL ||
         workspace == ActiveWorkspace.TIMELINE ||
         workspace == ActiveWorkspace.SEQUENCER
 
@@ -141,5 +200,6 @@ object PerformanceScheduler {
     fun allowAmbientEffects(
         workspace: ActiveWorkspace = _workspace.value,
         lowPower: Boolean = _lowPowerTheme.value
-    ): Boolean = !lowPower && (workspace == ActiveWorkspace.PADS || workspace == ActiveWorkspace.MIXER)
+    ): Boolean = !_hyperFocusEnabled.value && !lowPower &&
+        (workspace == ActiveWorkspace.PADS || workspace == ActiveWorkspace.MIXER)
 }

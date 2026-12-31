@@ -106,13 +106,17 @@ object SmartBpmCache {
                 val half = obj.optDouble("half", bpm.toDouble()).toFloat()
                 val dbl = obj.optDouble("dbl", bpm.toDouble()).toFloat()
                 val label = obj.optString("mode", if (vocal) "VOCAL / ACAPELLA" else "BEAT / MIX")
+                val phase = obj.optDouble("phase", 0.0).toFloat()
+                val stab = obj.optDouble("stab", 0.0).toFloat()
                 memoryCache[k] = BpmAnalysisResult(
                     bpm = bpm,
                     confidence = conf,
                     isVocalLike = vocal,
                     halfTimeBpm = half,
                     doubleTimeBpm = dbl,
-                    modeLabel = label
+                    modeLabel = label,
+                    phaseOffsetSec = phase,
+                    stability = stab
                 )
             }
         }
@@ -130,6 +134,8 @@ object SmartBpmCache {
                     .put("half", v.halfTimeBpm.toDouble())
                     .put("dbl", v.doubleTimeBpm.toDouble())
                     .put("mode", v.modeLabel)
+                    .put("phase", v.phaseOffsetSec.toDouble())
+                    .put("stab", v.stability.toDouble())
                 root.put(k, obj)
             }
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

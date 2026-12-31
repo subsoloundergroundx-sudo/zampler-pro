@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -49,11 +51,15 @@ import androidx.compose.ui.unit.sp
 import com.example.browser.BrowserEntry
 import com.example.browser.BrowserFileType
 import com.example.browser.MediaFolderStore
+import com.example.browser.BrowserFavoritesStore
+import com.example.browser.SampleInfoAnalyzer
 import com.example.browser.SavedMediaRoot
+import com.example.browser.SampleBadgeInfo
 import com.example.ui.theme.LocalPadForgeVisuals
 
 enum class BrowserFilter(val label: String) {
     ALL("ALL"),
+    FAV("FAV"),
     AUDIO("AUDIO"),
     MIDI("MIDI"),
     KITS("KITS"),
@@ -96,6 +102,9 @@ fun MediaBrowserView(
     onCancelAudioDrag: (() -> Unit)? = null,
     activeFilter: BrowserFilter? = null,
     onFilterChange: ((BrowserFilter) -> Unit)? = null,
+    favoriteKeys: Set<String> = emptySet(),
+    onToggleFavorite: ((category: String, key: String) -> Unit)? = null,
+    sampleBadges: Map<String, SampleBadgeInfo> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
@@ -107,7 +116,7 @@ fun MediaBrowserView(
         onFilterChange?.invoke(next)
     }
 
-    val filteredEntries = remember(entries, searchQuery, filter) {
+    val filteredEntries = remember(entries, searchQuery, filter, favoriteKeys) {
         val q = searchQuery.trim()
         val builtInSynths = listOf(
             BrowserEntry(
@@ -120,13 +129,18 @@ fun MediaBrowserView(
                 localFile = null
             )
         )
-        val synthMatches = if (filter == BrowserFilter.ALL || filter == BrowserFilter.SYNTHS) {
+        val synthMatches = if (filter == BrowserFilter.ALL || filter == BrowserFilter.SYNTHS ||
+            (filter == BrowserFilter.FAV && ("SYNTH::SYNFONEX" in favoriteKeys))
+        ) {
             builtInSynths.filter { q.isBlank() || it.name.contains(q, ignoreCase = true) }
         } else emptyList()
         val fileMatches = entries.filter { entry ->
             val matchesQuery = q.isBlank() || entry.name.contains(q, ignoreCase = true)
+            val entryFavKey = SampleInfoAnalyzer.entryKey(entry)
+            val entryCatKey = "${entry.fileType.name}::$entryFavKey"
             val matchesFilter = when (filter) {
                 BrowserFilter.ALL -> true
+                BrowserFilter.FAV -> entryCatKey in favoriteKeys || entryFavKey in favoriteKeys
                 BrowserFilter.AUDIO -> entry.fileType == BrowserFileType.FOLDER || entry.fileType == BrowserFileType.AUDIO
                 BrowserFilter.MIDI -> entry.fileType == BrowserFileType.FOLDER || entry.fileType == BrowserFileType.MIDI
                 BrowserFilter.KITS -> entry.fileType == BrowserFileType.FOLDER ||
@@ -366,11 +380,18 @@ fun MediaBrowserView(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     itemsIndexed(filteredEntries) { idx, entry ->
+                        val favKey = SampleInfoAnalyzer.entryKey(entry)
+                        val favCat = entry.fileType.name
+                        val isFav = "$favCat::$favKey" in favoriteKeys || favKey in favoriteKeys
+                        val badge = sampleBadges[favKey]
                         BrowserFileRow(
                             index = idx,
                             entry = entry,
                             selectedPadNumber = selectedPadNumber,
                             isCurrentlyPreviewed = activePreviewName == entry.name && isPreviewPlaying,
+                            isFavorite = isFav,
+                            sampleBadge = badge,
+                            onToggleFavorite = onToggleFavorite?.let { cb -> { cb(favCat, favKey) } },
                             onRowClick = {
                                 when (entry.fileType) {
                                     BrowserFileType.FOLDER -> onOpenFolder(entry)
@@ -501,6 +522,9 @@ private fun BrowserFileRow(
     entry: BrowserEntry,
     selectedPadNumber: Int,
     isCurrentlyPreviewed: Boolean,
+    isFavorite: Boolean = false,
+    sampleBadge: SampleBadgeInfo? = null,
+    onToggleFavorite: (() -> Unit)? = null,
     onRowClick: () -> Unit,
     onPreviewClick: () -> Unit,
     onLoadToPad: () -> Unit,
@@ -592,9 +616,52 @@ private fun BrowserFileRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val sizeTxt = MediaFolderStore.formatSize(entry.sizeBytes)
-            if (sizeTxt.isNotEmpty()) {
-                Text(sizeTxt, color = v.textSecondary, fontSize = 9.sp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val sizeTxt = MediaFolderStore.formatSize(entry.sizeBytes)
+                if (sizeTxt.isNotEmpty()) {
+                    Text(sizeTxt, color = v.textSecondary, fontSize = 9.sp)
+                }
+                if (sampleBadge != null && entry.fileType == BrowserFileType.AUDIO) {
+                    val label = sampleBadge.compactLabel()
+                    if (label.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(v.accentPrimary.copy(alpha = 0.16f))
+                                .border(0.75.dp, v.accentPrimary.copy(alpha = 0.65f), RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = v.accentPrimary,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (onToggleFavorite != null && entry.fileType != BrowserFileType.FOLDER) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable { onToggleFavorite() }
+                    .testTag("browser_fav_btn_$index")
+                    .semantics { contentDescription = if (isFavorite) "Remove favorite ${entry.name}" else "Favorite ${entry.name}" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Filled.StarOutline,
+                    contentDescription = null,
+                    tint = if (isFavorite) Color(0xFFFFC107) else v.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +110,7 @@ fun MixerPluginPopup(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.media.RegisterOverlayWindow()
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -123,6 +126,9 @@ fun MixerPluginPopup(
                 plugin == MixerPluginId.PRO_EQ_4V && isLargeScreen -> 540.dp
                 plugin == MixerPluginId.PRO_EQ_4V -> (maxWidth - 8.dp).coerceIn(308.dp, 460.dp)
                 (plugin == MixerPluginId.OTT ||
+                        plugin == MixerPluginId.EXCITER_X ||
+                        plugin == MixerPluginId.SUPER_COMP ||
+                        plugin == MixerPluginId.TRANSIENT_SHAPE ||
                         plugin == MixerPluginId.SIDECHAIN ||
                         plugin == MixerPluginId.VULF_COMP ||
                         plugin == MixerPluginId.GHZ_TAPE ||
@@ -131,6 +137,9 @@ fun MixerPluginPopup(
                         plugin == MixerPluginId.TRANSIENT_STEREO ||
                         plugin == MixerPluginId.KARBURATOR) && isLargeScreen -> 500.dp
                 (plugin == MixerPluginId.OTT ||
+                        plugin == MixerPluginId.EXCITER_X ||
+                        plugin == MixerPluginId.SUPER_COMP ||
+                        plugin == MixerPluginId.TRANSIENT_SHAPE ||
                         plugin == MixerPluginId.SIDECHAIN ||
                         plugin == MixerPluginId.VULF_COMP ||
                         plugin == MixerPluginId.GHZ_TAPE ||
@@ -143,10 +152,12 @@ fun MixerPluginPopup(
             }
             val maxPopupHeight = (maxHeight - 16.dp).coerceAtLeast(240.dp)
 
+            val recActiveNow by com.example.core.PerformanceScheduler.recordingActive.collectAsState()
+            val reduceShadows = com.example.ui.graphics.LocalGraphicsSettings.current.reduceShadowsAndGlows || recActiveNow
             Surface(
                 shape = RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(8.dp)),
                 color = v.bgPopup,
-                shadowElevation = 18.dp,
+                shadowElevation = if (reduceShadows) 0.dp else 4.dp,
                 modifier = Modifier
                     .width(targetWidth)
                     .sizeIn(maxHeight = maxPopupHeight)
@@ -184,6 +195,9 @@ fun MixerPluginPopup(
                                             plugin == MixerPluginId.FREE_CLIP ||
                                                 plugin == MixerPluginId.PRO_EQ_4V ||
                                                 plugin == MixerPluginId.OTT ||
+                                                plugin == MixerPluginId.EXCITER_X ||
+                                                plugin == MixerPluginId.SUPER_COMP ||
+                                                plugin == MixerPluginId.TRANSIENT_SHAPE ||
                                                 plugin == MixerPluginId.VULF_COMP ||
                                                 plugin == MixerPluginId.GHZ_TAPE ||
                                                 plugin == MixerPluginId.GHZ_TUPE ||
@@ -411,6 +425,36 @@ fun MixerPluginPopup(
                                 slotIndex = slotIndex,
                                 slot = slot,
                                 isEngineRunning = isEngineRunning,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.EXCITER_X -> ExciterXPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.SUPER_COMP -> SuperCompPopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
+                                onParamDrag = onParamDrag,
+                                onParamCommit = onParamCommit
+                            )
+                            MixerPluginId.TRANSIENT_SHAPE -> TransientShapePopupBody(
+                                channelIndex = channelIndex,
+                                slotIndex = slotIndex,
+                                slot = slot,
+                                isEngineRunning = isEngineRunning,
+                                isNarrow = isNarrow,
+                                isExpanded = isExpanded,
                                 onParamDrag = onParamDrag,
                                 onParamCommit = onParamCommit
                             )
@@ -1250,7 +1294,11 @@ private fun GenericPluginPopupBody(
     val v = LocalPadForgeVisuals.current
     val visibleParams = remember(plugin) {
         plugin.params.mapIndexedNotNull { idx, spec ->
-            if (plugin == MixerPluginId.SATURATOR && idx == 4) null else idx to spec
+            when {
+                plugin == MixerPluginId.SATURATOR && idx == 4 -> null
+                (plugin == MixerPluginId.DELAY || plugin == MixerPluginId.REVERB) && (idx == 4 || idx == 5) -> null
+                else -> idx to spec
+            }
         }
     }
 
@@ -1329,6 +1377,110 @@ private fun GenericPluginPopupBody(
                 onSelectMode = { modeNorm -> onParamCommit(4, modeNorm) }
             )
             else -> Unit
+        }
+
+        // Project BPM Sync Bar for DELAY (time) and REVERB (pre-delay / tail scaling)
+        if (plugin == MixerPluginId.DELAY || plugin == MixerPluginId.REVERB) {
+            val isSync = slot.params.getOrElse(4) { 0f } >= 0.5f
+            val divNorm = slot.params.getOrElse(5) { if (plugin == MixerPluginId.DELAY) 7f / 13f else 10f / 13f }
+            val divIdx = bpmSyncDivIndex(divNorm)
+            val projectBpm = remember(isSync, divIdx) { NativeEngine.getBpm() }
+            val syncMs = bpmSyncDivMs(divIdx, projectBpm)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(v.bgPanelDeep)
+                    .border(1.dp, if (isSync) plugin.accentColor.copy(alpha = 0.65f) else v.borderColor, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSync) plugin.accentColor.copy(alpha = 0.24f) else v.bgPanelElevated)
+                                .border(1.dp, if (isSync) plugin.accentColor else v.borderColor, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val next = if (isSync) 0f else 1f
+                                    onParamDrag(4, next)
+                                    onParamCommit(4, next)
+                                }
+                                .padding(horizontal = 12.dp)
+                                .testTag("popup_bpm_sync_toggle"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isSync) "BPM SYNC" else "FREE MS",
+                                fontFamily = v.bodyFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = if (isSync) plugin.accentColor else v.textSecondary
+                            )
+                        }
+                        Text(
+                            text = if (plugin == MixerPluginId.REVERB) "PRE-DELAY / TAIL" else "DELAY TIME",
+                            fontFamily = v.bodyFont,
+                            fontSize = 8.sp,
+                            color = v.textSecondary
+                        )
+                    }
+                    Text(
+                        text = if (isSync) "${BPM_SYNC_DIV_LABELS[divIdx]}  %.0fms @ %.0f".format(syncMs, projectBpm)
+                        else "%.0f BPM".format(projectBpm),
+                        fontFamily = v.bodyFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = if (isSync) plugin.accentColor else v.textSecondary
+                    )
+                }
+
+                if (isSync) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BPM_SYNC_DIV_LABELS.forEachIndexed { idx, lbl ->
+                            val selected = idx == divIdx
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) plugin.accentColor.copy(alpha = 0.28f) else v.bgPanelElevated)
+                                    .border(1.dp, if (selected) plugin.accentColor else v.borderColor, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        val norm = idx / 13f
+                                        onParamDrag(5, norm)
+                                        onParamCommit(5, norm)
+                                    }
+                                    .padding(horizontal = 10.dp)
+                                    .testTag("popup_bpm_div_${lbl.replace("/", "_")}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    fontFamily = v.bodyFont,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp,
+                                    color = if (selected) plugin.accentColor else v.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (isNarrow && visibleParams.size > 2) {

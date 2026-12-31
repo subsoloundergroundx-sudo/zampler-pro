@@ -26,6 +26,7 @@ AudioEngine::AudioEngine() {
         padConfigs_[i].endFrame = 0;
         padPlayhead_[i].store(-1.0f, std::memory_order_relaxed);
     }
+    clearRecSuppression();
 
     // Initialize atomic parameter array and smoothed current values
     for (size_t p = 0; p < MAX_PARAMS; ++p) {
@@ -121,6 +122,7 @@ AudioEngine::AudioEngine() {
         padLiveFilterCutoff_[i].store(20000.0f, std::memory_order_relaxed);
         padLiveFilterRes_[i].store(0.0f, std::memory_order_relaxed);
         padLiveModDirty_[i].store(0, std::memory_order_relaxed);
+        padMixerChannel_[i].store(-1, std::memory_order_release);
     }
     for (size_t c = 0; c < TOTAL_MIXER_BUSES; ++c) {
         mixerChannels_[c].init();
@@ -160,6 +162,10 @@ AudioEngine::AudioEngine() {
         tapePool_[i].init();
         tapePoolUsed_[i] = false;
     }
+    for (size_t i = 0; i < MAX_CHAN_EXCITER_X_POOL; ++i) {
+        exciterXPool_[i].init();
+        exciterXPoolUsed_[i] = false;
+    }
 
     previewVoice_.init();
     clearPattern();
@@ -169,7 +175,10 @@ AudioEngine::AudioEngine() {
 AudioEngine::~AudioEngine() {
     shuttingDown_.store(true, std::memory_order_release);
     cancelMasterRecording();
+    stopInAppRecAudioTap();
     stop();
+    delete[] inAppRecRing_;
+    inAppRecRing_ = nullptr;
     drainFreeQueue();
     drainRetiredPoolQueue();
     freeBuiltinSamples();
@@ -360,8 +369,19 @@ void AudioEngine::setPreferredAudioConfig(int32_t sampleRate, int32_t framesPerB
     oboe::DefaultStreamValues::ChannelCount = 2;
 }
 
+void AudioEngine::setBitPerfectMode(bool enabled, int32_t dacSampleRateHz) noexcept {
+    bitPerfectMode_.store(enabled, std::memory_order_relaxed);
+    if (dacSampleRateHz >= 44100 && dacSampleRateHz <= 96000) {
+        dacSampleRate_.store(dacSampleRateHz, std::memory_order_relaxed);
+    } else if (dacSampleRateHz <= 0) {
+        dacSampleRate_.store(0, std::memory_order_relaxed);
+    }
+}
+
 void AudioEngine::closeStreamLocked() {
     isRunning_.store(false, std::memory_order_release);
+    streamIsExclusive_.store(false, std::memory_order_relaxed);
+    streamApiCode_.store(0, std::memory_order_relaxed);
     std::shared_ptr<oboe::AudioStream> localStream = std::move(stream_);
     if (!localStream) {
         return;
@@ -426,7 +446,8 @@ bool AudioEngine::openStreamLocked() {
         builder.setSharingMode(sharingMode);
         builder.setFormat(oboe::AudioFormat::Float);
         builder.setChannelCount(oboe::ChannelCount::Stereo);
-        builder.setUsage(oboe::Usage::Game);
+        const bool bitPerfect = bitPerfectMode_.load(std::memory_order_relaxed);
+        builder.setUsage(bitPerfect ? oboe::Usage::Media : oboe::Usage::Game);
         builder.setContentType(oboe::ContentType::Music);
         if (sampleRateHz > 0) {
             builder.setSampleRate(sampleRateHz);
@@ -453,13 +474,14 @@ bool AudioEngine::openStreamLocked() {
         }
         framesPerBurst_ = burst;
 
-        // Ensure 2-burst initial buffer size on AAudio Exclusive/LowLatency,
+        // Ensure 2-burst initial buffer size on AAudio Exclusive/LowLatency (or Bit-Perfect USB DAC),
         // and safe headroom on AudioTrack/OpenSL fallback to avoid emulator EVENT_MORE_DATA -1 underruns.
         int32_t callbackFrames = candidate->getFramesPerDataCallback();
         int32_t minTwoBursts = framesPerBurst_ * 2;
-        bool isExclusiveAAudio = (candidate->getAudioApi() == oboe::AudioApi::AAudio) &&
-                                 (candidate->getSharingMode() == oboe::SharingMode::Exclusive);
-        int32_t targetMinFrames = isExclusiveAAudio ? minTwoBursts : std::max(minTwoBursts, framesPerBurst_ * 4);
+        const bool isAAudio = (candidate->getAudioApi() == oboe::AudioApi::AAudio);
+        const bool isExclusive = (candidate->getSharingMode() == oboe::SharingMode::Exclusive);
+        const bool isExclusiveAAudio = isAAudio && isExclusive;
+        int32_t targetMinFrames = (isExclusiveAAudio || (bitPerfect && isAAudio)) ? minTwoBursts : std::max(minTwoBursts, framesPerBurst_ * 4);
         int32_t initialBufferSize = (callbackFrames > 0)
             ? std::max(targetMinFrames, callbackFrames * 2)
             : targetMinFrames;
@@ -479,6 +501,9 @@ bool AudioEngine::openStreamLocked() {
             return false;
         }
 
+        streamIsExclusive_.store(isExclusive, std::memory_order_relaxed);
+        streamApiCode_.store(isAAudio ? 2 : (candidate->getAudioApi() == oboe::AudioApi::OpenSLES ? 1 : 0), std::memory_order_relaxed);
+
         stream_ = std::move(candidate);
         mnatCoordinator_.onStreamConfigured(sampleRate_, preferredSampleRate_, framesPerBurst_);
         spfcTelemetryRing_.reset();
@@ -490,15 +515,24 @@ bool AudioEngine::openStreamLocked() {
         return true;
     };
 
-    // 1. Float + LowLatency + Exclusive + device sample rate
-    if (tryOpenAndStart(oboe::SharingMode::Exclusive, preferredSampleRate_)) {
+    const bool bitPerfect = bitPerfectMode_.load(std::memory_order_relaxed);
+    const int32_t dacRate = dacSampleRate_.load(std::memory_order_relaxed);
+    const int32_t targetRate = (bitPerfect && dacRate >= 44100 && dacRate <= 96000) ? dacRate : preferredSampleRate_;
+
+    // 1. Float + LowLatency + Exclusive + target DAC/device sample rate (no Android SRC)
+    if (tryOpenAndStart(oboe::SharingMode::Exclusive, targetRate)) {
         return true;
     }
-    // 2. Float + LowLatency + Shared + device sample rate
-    if (tryOpenAndStart(oboe::SharingMode::Shared, preferredSampleRate_)) {
+    // 2. If Bit-Perfect DAC rate was rejected in Exclusive mode, also try preferredSampleRate_ Exclusive
+    if (bitPerfect && dacRate > 0 && dacRate != preferredSampleRate_ &&
+        tryOpenAndStart(oboe::SharingMode::Exclusive, preferredSampleRate_)) {
         return true;
     }
-    // 3. Fallback without pinned sample rate (e.g. Bluetooth SCO / exotic HAL)
+    // 3. Float + LowLatency + Shared + target sample rate
+    if (tryOpenAndStart(oboe::SharingMode::Shared, targetRate)) {
+        return true;
+    }
+    // 4. Fallback without pinned sample rate (e.g. Bluetooth SCO / exotic HAL)
     return tryOpenAndStart(oboe::SharingMode::Shared, oboe::Unspecified);
 }
 
@@ -715,6 +749,8 @@ void AudioEngine::drainRetiredPoolQueue() noexcept {
             vulfPoolUsed_[item.poolIndex] = false;
         } else if (type == MixerPluginType::GHZ_TAPE && static_cast<size_t>(item.poolIndex) < MAX_CHAN_TAPE_POOL) {
             tapePoolUsed_[item.poolIndex] = false;
+        } else if (type == MixerPluginType::EXCITER_X && static_cast<size_t>(item.poolIndex) < MAX_CHAN_EXCITER_X_POOL) {
+            exciterXPoolUsed_[item.poolIndex] = false;
         }
     }
 }
@@ -737,6 +773,22 @@ bool AudioEngine::setMixerChannelPan(uint8_t ch, float pan) noexcept {
 
 float AudioEngine::getMixerChannelPan(uint8_t ch) const noexcept {
     return (ch < TOTAL_MIXER_BUSES) ? mixerChannels_[ch].pan.load(std::memory_order_relaxed) : 0.0f;
+}
+
+bool AudioEngine::setMixerChannelSpatialPan(uint8_t ch, float x, float y, float z) noexcept {
+    if (ch >= TOTAL_MIXER_BUSES) return false;
+    mixerChannels_[ch].pan.store(SpatialPan3dDsp::clampCoord(x), std::memory_order_relaxed);
+    mixerChannels_[ch].panY.store(SpatialPan3dDsp::clampCoord(y), std::memory_order_relaxed);
+    mixerChannels_[ch].panZ.store(SpatialPan3dDsp::clampCoord(z), std::memory_order_relaxed);
+    return true;
+}
+
+float AudioEngine::getMixerChannelPanY(uint8_t ch) const noexcept {
+    return (ch < TOTAL_MIXER_BUSES) ? mixerChannels_[ch].panY.load(std::memory_order_relaxed) : 0.0f;
+}
+
+float AudioEngine::getMixerChannelPanZ(uint8_t ch) const noexcept {
+    return (ch < TOTAL_MIXER_BUSES) ? mixerChannels_[ch].panZ.load(std::memory_order_relaxed) : 0.0f;
 }
 
 bool AudioEngine::setMixerChannelMute(uint8_t ch, bool mute) noexcept {
@@ -860,6 +912,16 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
                 }
             }
             if (allocatedPoolIdx < 0) return false;
+        } else if (typeEnum == MixerPluginType::EXCITER_X) {
+            for (size_t i = 0; i < MAX_CHAN_EXCITER_X_POOL; ++i) {
+                if (!exciterXPoolUsed_[i]) {
+                    exciterXPoolUsed_[i] = true;
+                    exciterXPool_[i].init();
+                    allocatedPoolIdx = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+            if (allocatedPoolIdx < 0) return false;
         }
     }
 
@@ -906,12 +968,16 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[1].store(0.35f, std::memory_order_relaxed); // Feedback
             s.params[2].store(0.70f, std::memory_order_relaxed); // Tone
             s.params[3].store(0.35f, std::memory_order_relaxed); // Wet
+            s.params[4].store(0.00f, std::memory_order_relaxed); // BPM Sync: 0=FREE, 1=SYNC
+            s.params[5].store(7.0f / 13.0f, std::memory_order_relaxed); // Div: 1/8
             break;
         case MixerPluginType::REVERB:
             s.params[0].store(0.55f, std::memory_order_relaxed); // Room Size
             s.params[1].store(0.45f, std::memory_order_relaxed); // Damping
             s.params[2].store(0.60f, std::memory_order_relaxed); // Tail level
             s.params[3].store(0.30f, std::memory_order_relaxed); // Wet
+            s.params[4].store(0.00f, std::memory_order_relaxed); // BPM Sync: 0=FREE, 1=SYNC
+            s.params[5].store(10.0f / 13.0f, std::memory_order_relaxed); // Div: 1/16 pre-delay / tail
             break;
         case MixerPluginType::CHORUS:
             s.params[0].store(0.25f, std::memory_order_relaxed); // Rate
@@ -932,12 +998,14 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[3].store(1.00f, std::memory_order_relaxed); // Wet
             break;
         case MixerPluginType::SIDECHAIN:
-            s.params[0].store(0.62f, std::memory_order_relaxed); // Sens / Thresh (~-28dB, triggers punchily)
+            s.params[0].store(0.62f, std::memory_order_relaxed); // Sens / Thresh (~-28dB)
             s.params[1].store(0.85f, std::memory_order_relaxed); // Depth / Amount
             s.params[2].store(0.04f, std::memory_order_relaxed); // Attack (fast ~3.5ms)
             s.params[3].store(0.28f, std::memory_order_relaxed); // Release (~180ms)
             s.params[4].store(0.00f, std::memory_order_relaxed); // Mode: 0=DUCK, 0.5=SOOTHE, 1=GULLFOSS
             s.params[5].store(11.0f / 74.0f, std::memory_order_relaxed); // Default Key: PAD 01 (Kick)
+            s.params[6].store(0.50f, std::memory_order_relaxed); // Phase: 0=OFF, 0.5=ALIGN, 1=INV
+            s.params[7].store(0.00f, std::memory_order_relaxed); // Spectral Mask blend (0..1 in DUCK)
             break;
         case MixerPluginType::FREE_CLIP:
             s.params[0].store(0.42f, std::memory_order_relaxed); // Input Gain (~+3.1 dB)
@@ -1038,6 +1106,56 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             s.params[4].store(1.00f, std::memory_order_relaxed);  // Mix
             s.params[5].store(0.55f, std::memory_order_relaxed);  // Phase Safety (+0.05)
             break;
+        case MixerPluginType::EXCITER_X:
+            s.params[0].store(0.42f, std::memory_order_relaxed);  // XOV LO (~210Hz)
+            s.params[1].store(0.48f, std::memory_order_relaxed);  // XOV HI (~4.1kHz)
+            s.params[2].store(0.00f, std::memory_order_relaxed);  // Phase: MIN (LR4)
+            s.params[3].store(0.00f, std::memory_order_relaxed);  // Route: ST
+            s.params[4].store(1.00f, std::memory_order_relaxed);  // Global Mix
+            s.params[5].store(0.50f, std::memory_order_relaxed);  // Out 0dB
+            // LOW band (6..11)
+            s.params[6].store(0.28f, std::memory_order_relaxed);  // L DRV
+            s.params[7].store(0.00f, std::memory_order_relaxed);  // L SAT: WARM
+            s.params[8].store(0.85f, std::memory_order_relaxed);  // L MIX
+            s.params[9].store(0.50f, std::memory_order_relaxed);  // L M/S bal
+            s.params[10].store(0.28f, std::memory_order_relaxed); // L DRV M
+            s.params[11].store(0.15f, std::memory_order_relaxed); // L DRV S
+            // MID band (12..17)
+            s.params[12].store(0.35f, std::memory_order_relaxed); // M DRV
+            s.params[13].store(2.0f / 6.0f, std::memory_order_relaxed); // M SAT: TAPE
+            s.params[14].store(0.85f, std::memory_order_relaxed); // M MIX
+            s.params[15].store(0.50f, std::memory_order_relaxed); // M M/S bal
+            s.params[16].store(0.35f, std::memory_order_relaxed); // M DRV M
+            s.params[17].store(0.30f, std::memory_order_relaxed); // M DRV S
+            // HIGH band (18..23)
+            s.params[18].store(0.40f, std::memory_order_relaxed); // H DRV
+            s.params[19].store(3.0f / 6.0f, std::memory_order_relaxed); // H SAT: TUBE
+            s.params[20].store(0.90f, std::memory_order_relaxed); // H MIX
+            s.params[21].store(0.50f, std::memory_order_relaxed); // H M/S bal
+            s.params[22].store(0.30f, std::memory_order_relaxed); // H DRV M
+            s.params[23].store(0.48f, std::memory_order_relaxed); // H DRV S
+            break;
+        case MixerPluginType::SUPER_COMP:
+            s.params[0].store(0.667f, std::memory_order_relaxed); // Thresh: -20 dB
+            s.params[1].store(0.34f, std::memory_order_relaxed);  // Ratio: ~3:1
+            s.params[2].store(0.35f, std::memory_order_relaxed);  // Attack: ~5.6 ms
+            s.params[3].store(0.36f, std::memory_order_relaxed);  // Release: ~60 ms
+            s.params[4].store(0.50f, std::memory_order_relaxed);  // Gain: 0 dB
+            s.params[5].store(1.00f, std::memory_order_relaxed);  // ARC: ON
+            s.params[6].store(0.00f, std::memory_order_relaxed);  // Mode: OPTO (0=OPTO, 1=ELECTRO)
+            s.params[7].store(1.00f, std::memory_order_relaxed);  // Char: WARM (0=SMOOTH, 1=WARM)
+            s.params[8].store(0.50f, std::memory_order_relaxed);  // Knee: 6 dB
+            s.params[9].store(1.00f, std::memory_order_relaxed);  // Mix: 100%
+            break;
+        case MixerPluginType::TRANSIENT_SHAPE:
+            s.params[0].store(0.50f, std::memory_order_relaxed);  // Attack: 0%
+            s.params[1].store(0.50f, std::memory_order_relaxed);  // Sustain: 0%
+            s.params[2].store(0.40f, std::memory_order_relaxed);  // Speed
+            s.params[3].store(0.50f, std::memory_order_relaxed);  // Focus: FULL
+            s.params[4].store(0.35f, std::memory_order_relaxed);  // Soft Clip guard
+            s.params[5].store(1.00f, std::memory_order_relaxed);  // Mix: 100%
+            s.params[6].store(0.50f, std::memory_order_relaxed);  // Out: 0 dB
+            break;
         case MixerPluginType::NONE:
         default:
             break;
@@ -1064,6 +1182,7 @@ bool AudioEngine::setMixerSlotPlugin(uint8_t ch, uint8_t slot, uint8_t pluginTyp
             else if (typeEnum == MixerPluginType::OTT) ottPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::VULF_COMP) vulfPoolUsed_[allocatedPoolIdx] = false;
             else if (typeEnum == MixerPluginType::GHZ_TAPE) tapePoolUsed_[allocatedPoolIdx] = false;
+            else if (typeEnum == MixerPluginType::EXCITER_X) exciterXPoolUsed_[allocatedPoolIdx] = false;
         }
         return false;
     }
@@ -1078,6 +1197,7 @@ uint8_t AudioEngine::getMixerSlotPlugin(uint8_t ch, uint8_t slot) const noexcept
 bool AudioEngine::setMixerSlotBypass(uint8_t ch, uint8_t slot, bool bypassed) noexcept {
     if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS) return false;
     mixerChannels_[ch].slots[slot].bypassed.store(bypassed ? 1 : 0, std::memory_order_relaxed);
+    mixerChannels_[ch].slots[slot].wakeRequested.store(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1089,6 +1209,7 @@ bool AudioEngine::getMixerSlotBypass(uint8_t ch, uint8_t slot) const noexcept {
 bool AudioEngine::setMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx, float normValue) noexcept {
     if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS || paramIdx >= MAX_MIXER_SLOT_PARAMS) return false;
     mixerChannels_[ch].slots[slot].params[paramIdx].store(clampFloat(normValue, 0.0f, 1.0f), std::memory_order_relaxed);
+    mixerChannels_[ch].slots[slot].wakeRequested.store(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1122,22 +1243,24 @@ void AudioEngine::getOttMeters(uint8_t ch, uint8_t slot, float* outMeters9) cons
     }
 }
 
-void AudioEngine::getSidechainMeters(uint8_t ch, uint8_t slot, float* outMeters10) const noexcept {
-    if (!outMeters10) return;
-    for (int i = 0; i < 10; ++i) outMeters10[i] = 0.0f;
+void AudioEngine::getSidechainMeters(uint8_t ch, uint8_t slot, float* outMeters12) const noexcept {
+    if (!outMeters12) return;
+    for (int i = 0; i < 12; ++i) outMeters12[i] = 0.0f;
     if (ch >= TOTAL_MIXER_BUSES || slot >= NUM_MIXER_SLOTS) return;
     const MixerPluginSlotDsp& s = mixerChannels_[ch].slots[slot];
     if (s.activeType != MixerPluginType::SIDECHAIN || s.poolIndex < 0 || static_cast<size_t>(s.poolIndex) >= MAX_CHAN_SIDECHAIN_POOL) return;
     const ChannelSidechainPoolItem& sc = sidechainPool_[s.poolIndex];
-    outMeters10[0] = sc.meterKeyPeak.load(std::memory_order_relaxed);
-    outMeters10[1] = sc.meterBroadGr.load(std::memory_order_relaxed);
+    outMeters12[0] = sc.meterKeyPeak.load(std::memory_order_relaxed);
+    outMeters12[1] = sc.meterBroadGr.load(std::memory_order_relaxed);
     for (int b = 0; b < 4; ++b) {
-        outMeters10[2 + b] = sc.meterBandDelta[b].load(std::memory_order_relaxed);
+        outMeters12[2 + b] = sc.meterBandDelta[b].load(std::memory_order_relaxed);
     }
-    outMeters10[6] = sc.meterOutPeak.load(std::memory_order_relaxed);
-    outMeters10[7] = sc.meterModeIdx.load(std::memory_order_relaxed);
-    outMeters10[8] = sc.meterKeyActive.load(std::memory_order_relaxed);
-    outMeters10[9] = sc.meterThreshNorm.load(std::memory_order_relaxed);
+    outMeters12[6] = sc.meterOutPeak.load(std::memory_order_relaxed);
+    outMeters12[7] = sc.meterModeIdx.load(std::memory_order_relaxed);
+    outMeters12[8] = sc.meterKeyActive.load(std::memory_order_relaxed);
+    outMeters12[9] = sc.meterThreshNorm.load(std::memory_order_relaxed);
+    outMeters12[10] = sc.meterPhaseCorr.load(std::memory_order_relaxed);
+    outMeters12[11] = sc.meterMaskGr.load(std::memory_order_relaxed);
 }
 
 bool AudioEngine::swapTimelineClip(uint8_t trackIdx, SampleData* newSample) noexcept {
@@ -1194,6 +1317,16 @@ bool AudioEngine::setTimelineTrackParam(uint8_t trackIdx, uint8_t paramId, float
         case 11: // solo
             timelineTracks_[trackIdx].solo.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
             return true;
+        case 12: // bypassMasterFx (direct unrouted consolidated audio)
+            timelineTracks_[trackIdx].bypassMasterFx.store(value > 0.5f ? 1 : 0, std::memory_order_relaxed);
+            return true;
+        case 13: { // mixerChannel (-1 = Master, 0..9 = Mixer CH 1..10)
+            int32_t ch = static_cast<int32_t>(std::lround(value));
+            if (ch < 0) ch = -1;
+            else if (ch >= static_cast<int32_t>(NUM_MIXER_CHANNELS)) ch = static_cast<int32_t>(NUM_MIXER_CHANNELS) - 1;
+            timelineTracks_[trackIdx].mixerChannel.store(ch, std::memory_order_release);
+            return true;
+        }
         default:
             return false;
     }
@@ -1214,6 +1347,8 @@ float AudioEngine::getTimelineTrackParam(uint8_t trackIdx, uint8_t paramId) cons
         case 9: return timelineTracks_[trackIdx].pitchSemitones.load(std::memory_order_relaxed);
         case 10: return timelineTracks_[trackIdx].pan.load(std::memory_order_relaxed);
         case 11: return timelineTracks_[trackIdx].solo.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case 12: return timelineTracks_[trackIdx].bypassMasterFx.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        case 13: return static_cast<float>(timelineTracks_[trackIdx].mixerChannel.load(std::memory_order_relaxed));
         default: return 0.0f;
     }
 }
@@ -1395,6 +1530,8 @@ bool AudioEngine::cloneTimelineClip(uint8_t srcTrackIdx, uint8_t dstTrackIdx) no
     timelineTracks_[dstTrackIdx].pitchSemitones.store(timelineTracks_[srcTrackIdx].pitchSemitones.load(std::memory_order_relaxed), std::memory_order_relaxed);
     timelineTracks_[dstTrackIdx].pan.store(timelineTracks_[srcTrackIdx].pan.load(std::memory_order_relaxed), std::memory_order_relaxed);
     timelineTracks_[dstTrackIdx].solo.store(timelineTracks_[srcTrackIdx].solo.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    timelineTracks_[dstTrackIdx].mixerChannel.store(timelineTracks_[srcTrackIdx].mixerChannel.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    timelineTracks_[dstTrackIdx].bypassMasterFx.store(timelineTracks_[srcTrackIdx].bypassMasterFx.load(std::memory_order_relaxed), std::memory_order_relaxed);
     return true;
 }
 
@@ -2101,8 +2238,7 @@ bool AudioEngine::renderOfflineToFileEx(
     std::memset(decimFirL_, 0, sizeof(decimFirL_));
     std::memset(decimFirR_, 0, sizeof(decimFirR_));
     decimFirIdx_ = 0;
-    std::memset(suppressRecTick_, -1, sizeof(suppressRecTick_));
-    std::memset(suppressRecUntilFrame_, 0, sizeof(suppressRecUntilFrame_));
+    clearRecSuppression();
     std::memset(suppressMelodicUntilFrame_, 0, sizeof(suppressMelodicUntilFrame_));
 
     metronomeEnabled_.store(false, std::memory_order_relaxed);
@@ -2590,12 +2726,15 @@ bool AudioEngine::consolidatePatternToPad(
     std::vector<float> interleaved;
     int32_t outSr = (targetSampleRate > 0) ? targetSampleRate : 48000;
 
-    // Render range + FX tail capture (clamped up to maxTailFlushMs, default 2000ms)
+    // Exact loop cut when both tailMs <= 0 and maxTailFlushMs <= 0 (zero tail for seamless looping)
+    const bool exactLoopCut = (tailMs <= 0.0f && maxTailFlushMs <= 0.0f);
     const float safeBaseTailMs = clampFloat(tailMs, 0.0f, 6000.0f);
     const float safeMaxFlushMs = clampFloat(maxTailFlushMs, safeBaseTailMs, 6000.0f);
-    const float effectiveTailSec = includeInsertsAndSends
-        ? (safeMaxFlushMs / 1000.0f)
-        : (std::max(20.0f, safeBaseTailMs) / 1000.0f);
+    const float effectiveTailSec = exactLoopCut
+        ? 0.0f
+        : (includeInsertsAndSends
+            ? (safeMaxFlushMs / 1000.0f)
+            : (std::max(20.0f, safeBaseTailMs) / 1000.0f));
 
     if (!renderPatternOfflinePcm(
             slotIdx,
@@ -2613,8 +2752,10 @@ bool AudioEngine::consolidatePatternToPad(
     int32_t frames = static_cast<int32_t>(interleaved.size() / 2);
     if (frames <= 0) return false;
 
-    // Preserve minimum requested tailMs if FX ended quieter earlier, or keep flushed tail cleanly
-    const int32_t fadeLen = std::min<int32_t>(64, frames / 4);
+    // Micro edge fade (16 samples ~= 0.3ms @ 48kHz) for exact seamless loops, or 64 samples when tail is kept
+    const int32_t fadeLen = exactLoopCut
+        ? std::min<int32_t>(16, frames / 8)
+        : std::min<int32_t>(64, frames / 4);
     auto* consolidated = new SampleData();
     consolidated->frames = frames;
     consolidated->sampleRate = outSr;
@@ -2649,7 +2790,7 @@ bool AudioEngine::consolidatePatternToPad(
     }
     (void)touch;
 
-    const bool wasLooping = preserveLoopMode && (padConfigs_[targetPadIdx].mode == PlayMode::Loop);
+    const bool wasLooping = exactLoopCut || (preserveLoopMode && (padConfigs_[targetPadIdx].mode == PlayMode::Loop));
     drainFreeQueue();
     if (!swapSample(targetPadIdx, consolidated)) {
         delete[] consolidated->left;
@@ -2681,6 +2822,9 @@ bool AudioEngine::startMasterRecording(const char* tempRawPath, bool recordMaste
     if (masterRecActive_.load(std::memory_order_relaxed)) {
         masterRecActive_.store(false, std::memory_order_release);
         if (masterRecWriterThread_.joinable()) masterRecWriterThread_.join();
+    }
+    while (masterRecInCallback_.load(std::memory_order_acquire) != 0) {
+        std::this_thread::yield();
     }
     delete[] masterRecRing_;
     masterRecRing_ = nullptr;
@@ -2742,6 +2886,9 @@ bool AudioEngine::stopMasterRecordingAndExport(
     if (masterRecWriterThread_.joinable()) {
         masterRecWriterThread_.join();
     }
+    while (masterRecInCallback_.load(std::memory_order_acquire) != 0) {
+        std::this_thread::yield();
+    }
     delete[] masterRecRing_;
     masterRecRing_ = nullptr;
 
@@ -2784,6 +2931,9 @@ void AudioEngine::cancelMasterRecording() noexcept {
     if (masterRecWriterThread_.joinable()) {
         masterRecWriterThread_.join();
     }
+    while (masterRecInCallback_.load(std::memory_order_acquire) != 0) {
+        std::this_thread::yield();
+    }
     delete[] masterRecRing_;
     masterRecRing_ = nullptr;
     if (!masterRecTempPath_.empty()) {
@@ -2792,13 +2942,96 @@ void AudioEngine::cancelMasterRecording() noexcept {
     }
 }
 
+bool AudioEngine::startInAppRecAudioTap() noexcept {
+    std::lock_guard<std::mutex> lock(inAppRecLifecycleMutex_);
+    if (!inAppRecRing_) {
+        inAppRecRing_ = new (std::nothrow) float[INAPP_REC_RING_FLOATS]();
+        if (!inAppRecRing_) return false;
+    }
+    inAppRecWriteIdx_.store(0, std::memory_order_relaxed);
+    inAppRecReadIdx_.store(0, std::memory_order_relaxed);
+    inAppRecDroppedFloats_.store(0, std::memory_order_relaxed);
+    // Keep ring allocated until ~AudioEngine() (after Oboe stop()) so RT reads are never UAF.
+    inAppRecActive_.store(true, std::memory_order_release);
+    return true;
+}
+
+void AudioEngine::stopInAppRecAudioTap() noexcept {
+    std::lock_guard<std::mutex> lock(inAppRecLifecycleMutex_);
+    inAppRecActive_.store(false, std::memory_order_release);
+}
+
+int32_t AudioEngine::drainInAppRecAudio(float* outInterleaved, int32_t maxFloats) noexcept {
+    if (!outInterleaved || maxFloats <= 0 || !inAppRecRing_) return 0;
+    const uint32_t r = inAppRecReadIdx_.load(std::memory_order_relaxed);
+    const uint32_t w = inAppRecWriteIdx_.load(std::memory_order_acquire);
+    if (r == w) return 0;
+    const uint32_t avail = (w >= r) ? (w - r) : (INAPP_REC_RING_FLOATS - r + w);
+    // Keep stereo frame alignment (even float count).
+    uint32_t toRead = std::min<uint32_t>(avail, static_cast<uint32_t>(maxFloats)) & ~1u;
+    if (toRead == 0) return 0;
+    const uint32_t firstPart = std::min<uint32_t>(toRead, INAPP_REC_RING_FLOATS - r);
+    std::memcpy(outInterleaved, inAppRecRing_ + r, firstPart * sizeof(float));
+    if (toRead > firstPart) {
+        std::memcpy(outInterleaved + firstPart, inAppRecRing_, (toRead - firstPart) * sizeof(float));
+    }
+    inAppRecReadIdx_.store((r + toRead) % INAPP_REC_RING_FLOATS, std::memory_order_release);
+    return static_cast<int32_t>(toRead);
+}
+
+void AudioEngine::setRustRecorderConfig(
+    int32_t fps, int32_t codec, int32_t width, int32_t height,
+    int32_t bitrateMbps, int32_t ringMb, int32_t sampleRateHz, bool appOnly) noexcept {
+    ZRecCfg cfg{};
+    cfg.fps = static_cast<uint8_t>(std::clamp(fps, 15, 60));
+    cfg.codec = (codec == 1) ? ZREC_CODEC_HEVC : ZREC_CODEC_H264;
+    cfg.w = static_cast<uint16_t>(std::clamp(width, 320, 3840) & ~1);
+    cfg.h = static_cast<uint16_t>(std::clamp(height, 240, 2160) & ~1);
+    cfg.bitrate_mbps = static_cast<uint8_t>(std::clamp(bitrateMbps, 2, 50));
+    cfg.ring_mb = static_cast<uint16_t>(std::clamp(ringMb, 8, 256));
+    cfg.sample_rate_hz = static_cast<uint32_t>(sampleRateHz > 0 ? sampleRateHz : (sampleRate_ > 0 ? sampleRate_ : 48000));
+    cfg.channels = 2u;
+    cfg.app_only = appOnly ? 1u : 0u;
+    rustAdapter_.setRecorderConfig(cfg);
+}
+
+void AudioEngine::updateRustRecorderTelemetry(const int64_t* stats9) noexcept {
+    if (!stats9) return;
+    ZRecStats s{};
+    s.frames_pushed = static_cast<uint64_t>(std::max<int64_t>(0, stats9[0]));
+    s.frames_dropped = static_cast<uint64_t>(std::max<int64_t>(0, stats9[1]));
+    s.audio_blocks_pushed = static_cast<uint64_t>(std::max<int64_t>(0, stats9[2]));
+    s.audio_blocks_dropped = static_cast<uint64_t>(std::max<int64_t>(0, stats9[3]));
+    s.ring_used_bytes = static_cast<uint64_t>(std::max<int64_t>(0, stats9[4]));
+    s.ring_budget_bytes = static_cast<uint64_t>(std::max<int64_t>(0, stats9[5]));
+    s.mux_packets_written = static_cast<uint64_t>(std::max<int64_t>(0, stats9[6]));
+    s.last_video_pts_ns = static_cast<uint64_t>(std::max<int64_t>(0, stats9[7]));
+    s.last_audio_pts_ns = static_cast<uint64_t>(std::max<int64_t>(0, stats9[8]));
+    rustAdapter_.updateFallbackRecorderStats(s);
+}
+
+void AudioEngine::getRustRecorderStats(int64_t* outStats9) const noexcept {
+    if (!outStats9) return;
+    const ZRecStats s = rustAdapter_.getRecorderStats();
+    outStats9[0] = static_cast<int64_t>(s.frames_pushed);
+    outStats9[1] = static_cast<int64_t>(s.frames_dropped);
+    outStats9[2] = static_cast<int64_t>(s.audio_blocks_pushed);
+    outStats9[3] = static_cast<int64_t>(s.audio_blocks_dropped);
+    outStats9[4] = static_cast<int64_t>(s.ring_used_bytes);
+    outStats9[5] = static_cast<int64_t>(s.ring_budget_bytes);
+    outStats9[6] = static_cast<int64_t>(s.mux_packets_written);
+    outStats9[7] = static_cast<int64_t>(s.last_video_pts_ns);
+    outStats9[8] = static_cast<int64_t>(s.last_audio_pts_ns);
+}
+
 PadConfig AudioEngine::getPadConfig(uint8_t padIndex) const noexcept {
     if (padIndex >= NUM_PADS) return PadConfig{};
     return padConfigs_[padIndex];
 }
 
 int8_t AudioEngine::getPadMixerChannel(uint8_t padIndex) const noexcept {
-    return (padIndex < NUM_PADS) ? padConfigs_[padIndex].mixerChannel : -1;
+    if (padIndex >= NUM_PADS) return -1;
+    return static_cast<int8_t>(padMixerChannel_[padIndex].load(std::memory_order_acquire));
 }
 
 bool AudioEngine::isPadStretchEnabled(uint8_t padIndex) const noexcept {
@@ -2856,38 +3089,69 @@ void AudioEngine::setEqMonitorPad(int32_t padIndex) noexcept {
     }
 }
 
+struct Fft1024Lut {
+    float hann[1024]{};
+    uint16_t bitRev[1024]{};
+    float stageCos[10]{};
+    float stageSin[10]{};
+
+    Fft1024Lut() noexcept {
+        constexpr int N = 1024;
+        constexpr float invNm1 = 1.0f / static_cast<float>(N - 1);
+        for (int i = 0; i < N; ++i) {
+            hann[i] = 0.5f * (1.0f - std::cos(2.0f * kPi * static_cast<float>(i) * invNm1));
+        }
+        int j = 0;
+        for (int i = 0; i < N; ++i) {
+            bitRev[i] = static_cast<uint16_t>(j);
+            int bit = N >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+        }
+        for (int s = 0; s < 10; ++s) {
+            const int len = 2 << s;
+            const float ang = -2.0f * kPi / static_cast<float>(len);
+            stageCos[s] = std::cos(ang);
+            stageSin[s] = std::sin(ang);
+        }
+    }
+};
+
+static const Fft1024Lut& getFft1024Lut() noexcept {
+    static const Fft1024Lut lut;
+    return lut;
+}
+
 static void runRadix2Fft1024(float* re, float* im) noexcept {
     constexpr int N = 1024;
-    // Bit-reversal permutation
-    int j = 0;
+    const Fft1024Lut& lut = getFft1024Lut();
+    // Precomputed bit-reversal permutation (zero branch loop)
     for (int i = 1; i < N; ++i) {
-        int bit = N >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
+        const int j = lut.bitRev[i];
         if (i < j) {
             std::swap(re[i], re[j]);
             std::swap(im[i], im[j]);
         }
     }
-    // Iterative Cooley-Tukey butterflies
-    for (int len = 2; len <= N; len <<= 1) {
-        float ang = -2.0f * kPi / static_cast<float>(len);
-        float wlenRe = std::cos(ang);
-        float wlenIm = std::sin(ang);
-        int half = len >> 1;
+    // Iterative Cooley-Tukey butterflies using cached twiddle constants
+    for (int s = 0; s < 10; ++s) {
+        const int len = 2 << s;
+        const int half = len >> 1;
+        const float wlenRe = lut.stageCos[s];
+        const float wlenIm = lut.stageSin[s];
         for (int i = 0; i < N; i += len) {
             float wRe = 1.0f;
             float wIm = 0.0f;
             for (int k = 0; k < half; ++k) {
-                float uRe = re[i + k];
-                float uIm = im[i + k];
-                float vRe = re[i + k + half] * wRe - im[i + k + half] * wIm;
-                float vIm = re[i + k + half] * wIm + im[i + k + half] * wRe;
+                const float uRe = re[i + k];
+                const float uIm = im[i + k];
+                const float vRe = re[i + k + half] * wRe - im[i + k + half] * wIm;
+                const float vIm = re[i + k + half] * wIm + im[i + k + half] * wRe;
                 re[i + k] = uRe + vRe;
                 im[i + k] = uIm + vIm;
                 re[i + k + half] = uRe - vRe;
                 im[i + k + half] = uIm - vIm;
-                float nextWRe = wRe * wlenRe - wIm * wlenIm;
+                const float nextWRe = wRe * wlenRe - wIm * wlenIm;
                 wIm = wRe * wlenIm + wIm * wlenRe;
                 wRe = nextWRe;
             }
@@ -3005,11 +3269,11 @@ bool AudioEngine::readMixerEqTelemetry(float* out138) const noexcept {
 
     float preRe[EQ_RING_SIZE], preIm[EQ_RING_SIZE];
     float postRe[EQ_RING_SIZE], postIm[EQ_RING_SIZE];
-    constexpr float invNMinus1 = 1.0f / static_cast<float>(EQ_RING_SIZE - 1);
+    const float* hann = getFft1024Lut().hann;
 
     for (uint32_t i = 0; i < EQ_RING_SIZE; ++i) {
         const uint32_t idx = (w + i) & EQ_RING_MASK;
-        const float win = 0.5f * (1.0f - std::cos(2.0f * kPi * static_cast<float>(i) * invNMinus1));
+        const float win = hann[i];
         preRe[i] = proEqPreRing_[idx] * win;
         preIm[i] = 0.0f;
         postRe[i] = proEqPostRing_[idx] * win;
@@ -3079,6 +3343,14 @@ bool AudioEngine::readMixerEqTelemetry(float* out138) const noexcept {
         out138[135] = eq.liveSideRms.load(std::memory_order_relaxed);
         out138[136] = eq.liveTotalSupDb.load(std::memory_order_relaxed);
         out138[137] = (out138[134] + out138[135] > 1e-4f) ? (out138[135] / (out138[134] + out138[135])) : 0.0f;
+    } else if (slot.activeType == MixerPluginType::EXCITER_X && pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_EXCITER_X_POOL) {
+        const ExciterXPoolItem& ex = exciterXPool_[pidx];
+        for (int b = 0; b < ExciterXPoolItem::NUM_BANDS; ++b) {
+            out138[128 + b] = ex.liveMidRms[b].load(std::memory_order_relaxed);
+            out138[131 + b] = ex.liveSideRms[b].load(std::memory_order_relaxed);
+            out138[134 + b] = ex.liveExciteLevel[b].load(std::memory_order_relaxed);
+        }
+        out138[137] = ex.liveStereoRatio.load(std::memory_order_relaxed);
     } else {
         for (int k = 128; k < 138; ++k) out138[k] = 0.0f;
     }
@@ -3457,6 +3729,8 @@ bool AudioEngine::mergePads(uint8_t srcIdx, uint8_t dstIdx) noexcept {
                   (i < static_cast<int32_t>(srcL.size()) ? srcL[i] : 0.0f);
         float r = (i < static_cast<int32_t>(dstR.size()) ? dstR[i] : 0.0f) +
                   (i < static_cast<int32_t>(srcR.size()) ? srcR[i] : 0.0f);
+        if (!std::isfinite(l)) l = 0.0f;
+        if (!std::isfinite(r)) r = 0.0f;
         merged->left[i] = l;
         merged->right[i] = r;
         peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
@@ -3479,6 +3753,98 @@ bool AudioEngine::mergePads(uint8_t srcIdx, uint8_t dstIdx) noexcept {
     setPadParam(dstIdx, PAD_PARAM_PITCH, 0.0f);
     setPadParam(dstIdx, PAD_PARAM_GAIN, 0.9f);
     setPadParam(dstIdx, PAD_PARAM_PAN, 0.0f);
+    setPadParam(dstIdx, PAD_PARAM_START_FRAME, 0.0f);
+    setPadParam(dstIdx, PAD_PARAM_END_FRAME, static_cast<float>(mergedFrames));
+    return true;
+}
+
+bool AudioEngine::appendPadToEnd(uint8_t srcIdx, uint8_t dstIdx) noexcept {
+    if (srcIdx >= NUM_PADS || dstIdx >= NUM_PADS || srcIdx == dstIdx) return false;
+    const SampleData* src = padSamples_[srcIdx];
+    const SampleData* dst = padSamples_[dstIdx];
+    if (!src || !src->left || src->frames <= 0) return false;
+    if (!dst || !dst->left || dst->frames <= 0) {
+        return copyPad(srcIdx, dstIdx);
+    }
+
+    const int32_t outSr = std::max(8000, dst->sampleRate > 0 ? dst->sampleRate : 48000);
+    auto renderPadTrimmed = [outSr](const SampleData* s, const PadConfig& cfg, std::vector<float>& outL, std::vector<float>& outR) {
+        int32_t sf = std::max(0, std::min(cfg.startFrame, s->frames - 1));
+        int32_t ef = (cfg.endFrame > sf && cfg.endFrame <= s->frames) ? cfg.endFrame : s->frames;
+        int32_t trimFrames = std::max(1, ef - sf);
+        double ratio = std::pow(2.0, static_cast<double>(cfg.pitchSemitones) / 12.0)
+                     * (static_cast<double>(std::max(8000, s->sampleRate)) / static_cast<double>(outSr));
+        int32_t outFrames = std::max(1, static_cast<int32_t>(std::ceil(static_cast<double>(trimFrames) / std::max(0.05, ratio))));
+        outFrames = std::min(outFrames, outSr * 60); // safety cap 60s per pad
+        outL.assign(outFrames, 0.0f);
+        outR.assign(outFrames, 0.0f);
+
+        float panRad = (clampFloat(cfg.pan, -1.0f, 1.0f) + 1.0f) * (0.25f * kPi);
+        float gL = std::cos(panRad) * clampFloat(cfg.gain, 0.0f, 2.0f) * 1.41421356f;
+        float gR = std::sin(panRad) * clampFloat(cfg.gain, 0.0f, 2.0f) * 1.41421356f;
+        const float* sL = s->left;
+        const float* sR = s->right ? s->right : s->left;
+
+        for (int32_t i = 0; i < outFrames; ++i) {
+            double pos = static_cast<double>(sf) + static_cast<double>(i) * ratio;
+            int32_t i0 = static_cast<int32_t>(pos);
+            if (i0 >= ef - 1) break;
+            float frac = static_cast<float>(pos - static_cast<double>(i0));
+            float l = (sL[i0] + (sL[i0 + 1] - sL[i0]) * frac) * gL;
+            float r = (sR[i0] + (sR[i0 + 1] - sR[i0]) * frac) * gR;
+            outL[i] = std::isfinite(l) ? l : 0.0f;
+            outR[i] = std::isfinite(r) ? r : 0.0f;
+        }
+    };
+
+    std::vector<float> dstL, dstR, srcL, srcR;
+    renderPadTrimmed(dst, padConfigs_[dstIdx], dstL, dstR);
+    renderPadTrimmed(src, padConfigs_[srcIdx], srcL, srcR);
+
+    const int64_t totalRaw = static_cast<int64_t>(dstL.size()) + static_cast<int64_t>(srcL.size());
+    const int32_t totalFrames = static_cast<int32_t>(std::min<int64_t>(totalRaw, static_cast<int64_t>(outSr) * 120));
+    if (totalFrames <= 0) return false;
+
+    auto* appended = new SampleData();
+    appended->frames = totalFrames;
+    appended->sampleRate = outSr;
+    appended->isBuiltin = false;
+    appended->left = new float[totalFrames];
+    appended->right = new float[totalFrames];
+
+    const int32_t dstCount = std::min<int32_t>(static_cast<int32_t>(dstL.size()), totalFrames);
+    const int32_t srcCount = std::min<int32_t>(static_cast<int32_t>(srcL.size()), totalFrames - dstCount);
+    float peak = 0.0f;
+    for (int32_t i = 0; i < dstCount; ++i) {
+        appended->left[i] = dstL[i];
+        appended->right[i] = dstR[i];
+        peak = std::max(peak, std::max(std::abs(dstL[i]), std::abs(dstR[i])));
+    }
+    for (int32_t i = 0; i < srcCount; ++i) {
+        appended->left[dstCount + i] = srcL[i];
+        appended->right[dstCount + i] = srcR[i];
+        peak = std::max(peak, std::max(std::abs(srcL[i]), std::abs(srcR[i])));
+    }
+    if (peak > 0.96f) {
+        float normScale = 0.96f / peak;
+        for (int32_t i = 0; i < totalFrames; ++i) {
+            appended->left[i] *= normScale;
+            appended->right[i] *= normScale;
+        }
+    }
+
+    drainFreeQueue();
+    if (!swapSample(dstIdx, appended)) {
+        delete[] appended->left;
+        delete[] appended->right;
+        delete appended;
+        return false;
+    }
+    setPadParam(dstIdx, PAD_PARAM_PITCH, 0.0f);
+    setPadParam(dstIdx, PAD_PARAM_GAIN, 0.9f);
+    setPadParam(dstIdx, PAD_PARAM_PAN, 0.0f);
+    setPadParam(dstIdx, PAD_PARAM_START_FRAME, 0.0f);
+    setPadParam(dstIdx, PAD_PARAM_END_FRAME, static_cast<float>(totalFrames));
     return true;
 }
 
@@ -3723,10 +4089,8 @@ void AudioEngine::scheduleTickBoundary(int32_t tickIndex, double baseStep16Frame
     for (uint8_t p = 0; p < NUM_PADS; ++p) {
         // 1. Notes on current tick with shift >= 0 (on-time or delayed FL-style)
         if (pattern_[p][tickIndex].active.load(std::memory_order_relaxed)) {
-            if (suppressRecTick_[p] == tickIndex && totalRenderedFrames_ < suppressRecUntilFrame_[p]) {
+            if (consumeRecSuppression(p, tickIndex, totalRenderedFrames_)) {
                 // Skip one-shot replay of a note just recorded live while pressing this pad (Koala behavior!)
-                suppressRecTick_[p] = -1;
-                suppressRecUntilFrame_[p] = 0;
             } else {
                 float sh = clampFloat(pattern_[p][tickIndex].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
                 if (sh >= 0.0f) {
@@ -3744,9 +4108,8 @@ void AudioEngine::scheduleTickBoundary(int32_t tickIndex, double baseStep16Frame
 
         // 2. Lookahead next tick for notes with shift < 0 (rushed / advanced FL-style)
         if (pattern_[p][nextTick].active.load(std::memory_order_relaxed)) {
-            if (suppressRecTick_[p] == nextTick && totalRenderedFrames_ < suppressRecUntilFrame_[p]) {
-                suppressRecTick_[p] = -1;
-                suppressRecUntilFrame_[p] = 0;
+            if (consumeRecSuppression(p, nextTick, totalRenderedFrames_)) {
+                // One-shot suppression consumed cleanly
             } else {
                 float shNext = clampFloat(pattern_[p][nextTick].shift.load(std::memory_order_relaxed), -0.50f, 0.75f);
                 if (shNext < 0.0f) {
@@ -3881,7 +4244,8 @@ bool AudioEngine::setPatternLength(int32_t length) noexcept {
 }
 
 bool AudioEngine::setStep(uint8_t pad, uint8_t step, bool active, float velocity) noexcept {
-    if (pad >= NUM_PADS || step >= MAX_STEPS) return false;
+    // uint8_t step is always in [0, 255] == [0, MAX_STEPS - 1].
+    if (pad >= NUM_PADS) return false;
     uint16_t tick = static_cast<uint16_t>(step) * 2;
     pattern_[pad][tick].active.store(active ? 1 : 0, std::memory_order_relaxed);
     pattern_[pad][tick].velocity.store(std::max(0.01f, std::min(1.0f, velocity)), std::memory_order_relaxed);
@@ -3911,7 +4275,8 @@ bool AudioEngine::setStepShift(uint8_t pad, uint16_t tick, float shift) noexcept
 }
 
 bool AudioEngine::getStep(uint8_t pad, uint8_t step, bool& outActive, float& outVelocity) const noexcept {
-    if (pad >= NUM_PADS || step >= MAX_STEPS) {
+    // uint8_t step is always in [0, 255] == [0, MAX_STEPS - 1].
+    if (pad >= NUM_PADS) {
         outActive = false;
         outVelocity = 0.0f;
         return false;
@@ -4255,9 +4620,12 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
                 if (!triggeredSound) break;
 
-                // Live recording into pattern grid with FREE (0), 1/16 (1), or 1/32 (2) quantize modes
-                // AND polyphonic melodic pool for Piano Pad / Synfonex notes + one-shot suppression!
-                if (isRecording_.load(std::memory_order_relaxed) && isPlaying_.load(std::memory_order_relaxed)) {
+                // Live recording into pattern grid (Pattern loop mode only) with FREE (0), 1/16 (1), or 1/32 (2) quantize modes
+                // AND polyphonic melodic pool for Piano Pad / Synfonex / Slice notes + 4-slot one-shot suppression!
+                // In Song/Timeline mode, continuous pad+slice+knob recording is captured on the timeline clock without wrapping pattern_[].
+                if (isRecording_.load(std::memory_order_relaxed) &&
+                    isPlaying_.load(std::memory_order_relaxed) &&
+                    !timelineSongMode_.load(std::memory_order_relaxed)) {
                     float curBpm = std::max(40.0f, std::min(300.0f, bpm_.load(std::memory_order_relaxed)));
                     float curSwing = std::max(0.0f, std::min(0.75f, swing_.load(std::memory_order_relaxed)));
                     double baseStep16Frames = (static_cast<double>(sampleRate_) * 60.0) / (static_cast<double>(curBpm) * 4.0);
@@ -4274,23 +4642,33 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                     int32_t recTick = currentTick_;
                     float recShift = 0.0f;
                     if (qMode == 0) {
-                        // FREE mode: exact continuous micro-shift placement with zero snapping
+                        // FREE mode: exact continuous micro-shift frame placement inside the 32nd-note tick (zero snapping)
                         recTick = currentTick_;
-                        recShift = clampFloat(static_cast<float>(frac * 0.5), 0.0f, 0.49f);
+                        recShift = clampFloat(static_cast<float>(frac * 0.5), 0.0f, 0.499f);
                     } else if (qMode == 2) {
                         // 1/32 mode: nearest 32nd-note tick
                         recTick = (frac >= 0.5) ? ((currentTick_ + 1) % totalTicks) : currentTick_;
                         recShift = 0.0f;
                     } else {
-                        // 1/16 mode (default): nearest 16th-note step
-                        int32_t targetTick = (frac >= 0.5) ? ((currentTick_ + 1) % totalTicks) : currentTick_;
-                        recTick = ((targetTick + 1) / 2) * 2;
-                        if (recTick >= totalTicks) recTick = 0;
+                        // Grid step snapping in ticks (1 beat = 8 ticks, 1 step 1/16 = 2 ticks)
+                        int32_t gridTicks = 2; // 1/16 default
+                        if (qMode == 3) gridTicks = 4;       // 1/8
+                        else if (qMode == 4) gridTicks = 8;  // 1/4 (1 beat)
+                        else if (qMode == 5) gridTicks = 16; // 1/2 (2 beats)
+                        else if (qMode == 6) gridTicks = 32; // BAR (4 beats)
+                        const double exactTick = static_cast<double>(currentTick_) + frac;
+                        int32_t snapped = static_cast<int32_t>(std::llround(exactTick / static_cast<double>(gridTicks))) * gridTicks;
+                        snapped %= totalTicks;
+                        if (snapped < 0) snapped += totalTicks;
+                        recTick = snapped;
                         recShift = 0.0f;
                     }
 
                     const bool isPitchedOrSynth = isSynfonexPad || (std::fabs(cmd.value) > 0.001f);
-                    const uint64_t suppressUntil = totalRenderedFrames_ + static_cast<uint64_t>(std::max(1024, sampleRate_ / 4));
+                    // Dynamic suppression window covers slow BPMs and forward 1/16 snaps so newly stamped notes NEVER double-trigger
+                    const uint64_t minSuppressFrames = static_cast<uint64_t>(std::max(1024, sampleRate_ / 3));
+                    const uint64_t tempoSuppressFrames = static_cast<uint64_t>(std::max(0.0, curStep16Len * 2.5));
+                    const uint64_t suppressUntil = totalRenderedFrames_ + std::max(minSuppressFrames, tempoSuppressFrames);
                     if (isPitchedOrSynth) {
                         // Store polyphonically inside melodicNotes_[] so Piano Pad chords & rapid runs never overwrite each other
                         int32_t targetSlot = -1;
@@ -4324,9 +4702,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                         pattern_[pad][recTick].shift.store(recShift, std::memory_order_relaxed);
                         pattern_[pad][recTick].durationTicks.store(2, std::memory_order_relaxed);
                         pattern_[pad][recTick].pitchOffset.store(0.0f, std::memory_order_relaxed);
-                        // Suppress sequencer re-trigger of this newly stamped note for ~260ms so it plays ONCE
-                        suppressRecTick_[pad] = recTick;
-                        suppressRecUntilFrame_[pad] = suppressUntil;
+                        // 4-slot suppression ring prevents rapid hits on adjacent ticks from overwriting each other
+                        recordRecSuppression(pad, recTick, suppressUntil);
                     }
                     patternVersion_.fetch_add(1, std::memory_order_relaxed);
                 }
@@ -4473,8 +4850,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                         break;
                     }
                     case PAD_PARAM_MIXER_CH: {
-                        int8_t ch = static_cast<int8_t>(std::round(cmd.value));
-                        padConfigs_[pad].mixerChannel = (ch >= 0 && ch < static_cast<int8_t>(NUM_MIXER_CHANNELS)) ? ch : -1;
+                        int32_t ch = static_cast<int32_t>(std::round(cmd.value));
+                        int32_t safeCh = (ch >= 0 && ch < static_cast<int32_t>(NUM_MIXER_CHANNELS)) ? ch : -1;
+                        padConfigs_[pad].mixerChannel = static_cast<int8_t>(safeCh);
+                        padMixerChannel_[pad].store(safeCh, std::memory_order_release);
                         break;
                     }
                     case PAD_PARAM_STRETCH_EN:
@@ -4699,6 +5078,22 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             }
         }
 
+        // Bit-exact NaN/Inf/denormal guard safe even under -O3 -ffast-math.
+        for (int32_t i = 0; i < chunkFrames * 2; ++i) {
+            float s = chunkOut[i];
+            uint32_t bits = 0u;
+            std::memcpy(&bits, &s, sizeof(float));
+            const uint32_t exp = bits & 0x7F800000u;
+            if (exp == 0x7F800000u || exp == 0u) {
+                s = 0.0f;
+            } else if (s > 1.0f) {
+                s = 1.0f;
+            } else if (s < -1.0f) {
+                s = -1.0f;
+            }
+            chunkOut[i] = s;
+        }
+
         for (int32_t i = 0; i < chunkFrames; ++i) {
             float m = std::max(std::abs(chunkOut[i * 2]), std::abs(chunkOut[i * 2 + 1]));
             if (m > maxBlockPeak) maxBlockPeak = m;
@@ -4706,23 +5101,47 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         offset += chunkFrames;
     }
 
-    // Lock-free Master Bus Recording Capture (zero heap allocation, zero mutex)
+    // Lock-free Master Bus Recording Capture (zero heap allocation, zero mutex; guarded against delete race)
     if (masterRecActive_.load(std::memory_order_acquire) &&
-        masterRecRecordBus_.load(std::memory_order_relaxed) &&
-        masterRecRing_ != nullptr) {
-        const uint32_t needed = static_cast<uint32_t>(numFrames) * 2u;
-        const uint32_t r = masterRecReadIdx_.load(std::memory_order_acquire);
-        const uint32_t w = masterRecWriteIdx_.load(std::memory_order_relaxed);
-        const uint32_t used = (w >= r) ? (w - r) : (MASTER_REC_RING_FLOATS - r + w);
-        const uint32_t freeFloats = (MASTER_REC_RING_FLOATS - 2u) - used;
-        const uint32_t toWrite = std::min(needed, freeFloats);
-        if (toWrite > 0) {
-            const uint32_t firstPart = std::min(toWrite, MASTER_REC_RING_FLOATS - w);
-            std::memcpy(masterRecRing_ + w, outBuffer, firstPart * sizeof(float));
-            if (toWrite > firstPart) {
-                std::memcpy(masterRecRing_, outBuffer + firstPart, (toWrite - firstPart) * sizeof(float));
+        masterRecRecordBus_.load(std::memory_order_relaxed)) {
+        masterRecInCallback_.fetch_add(1, std::memory_order_acq_rel);
+        if (masterRecActive_.load(std::memory_order_acquire) && masterRecRing_ != nullptr) {
+            const uint32_t needed = static_cast<uint32_t>(numFrames) * 2u;
+            const uint32_t r = masterRecReadIdx_.load(std::memory_order_acquire);
+            const uint32_t w = masterRecWriteIdx_.load(std::memory_order_relaxed);
+            const uint32_t used = (w >= r) ? (w - r) : (MASTER_REC_RING_FLOATS - r + w);
+            const uint32_t freeFloats = (MASTER_REC_RING_FLOATS - 2u) - used;
+            const uint32_t toWrite = std::min(needed, freeFloats);
+            if (toWrite > 0) {
+                const uint32_t firstPart = std::min(toWrite, MASTER_REC_RING_FLOATS - w);
+                std::memcpy(masterRecRing_ + w, outBuffer, firstPart * sizeof(float));
+                if (toWrite > firstPart) {
+                    std::memcpy(masterRecRing_, outBuffer + firstPart, (toWrite - firstPart) * sizeof(float));
+                }
+                masterRecWriteIdx_.store((w + toWrite) % MASTER_REC_RING_FLOATS, std::memory_order_release);
             }
-            masterRecWriteIdx_.store((w + toWrite) % MASTER_REC_RING_FLOATS, std::memory_order_release);
+        }
+        masterRecInCallback_.fetch_sub(1, std::memory_order_release);
+    }
+
+    // Wait-free In-App Video+Audio Recorder Master PCM Tap (zero alloc, zero mutex; drop-on-full)
+    if (inAppRecActive_.load(std::memory_order_acquire) && inAppRecRing_ != nullptr) {
+        const uint32_t needed = static_cast<uint32_t>(numFrames) * 2u;
+        const uint32_t r = inAppRecReadIdx_.load(std::memory_order_acquire);
+        const uint32_t w = inAppRecWriteIdx_.load(std::memory_order_relaxed);
+        const uint32_t used = (w >= r) ? (w - r) : (INAPP_REC_RING_FLOATS - r + w);
+        const uint32_t freeFloats = (INAPP_REC_RING_FLOATS - 2u) - used;
+        const uint32_t toWrite = std::min(needed, freeFloats) & ~1u;
+        if (toWrite > 0) {
+            const uint32_t firstPart = std::min(toWrite, INAPP_REC_RING_FLOATS - w);
+            std::memcpy(inAppRecRing_ + w, outBuffer, firstPart * sizeof(float));
+            if (toWrite > firstPart) {
+                std::memcpy(inAppRecRing_, outBuffer + firstPart, (toWrite - firstPart) * sizeof(float));
+            }
+            inAppRecWriteIdx_.store((w + toWrite) % INAPP_REC_RING_FLOATS, std::memory_order_release);
+        }
+        if (toWrite < needed) {
+            inAppRecDroppedFloats_.fetch_add(needed - toWrite, std::memory_order_relaxed);
         }
     }
 
@@ -4784,21 +5203,62 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             }
         }
     }
+    uint64_t playMask = 0ULL;
     for (size_t p = 0; p < NUM_PADS; ++p) {
         padPlayhead_[p].store(tempPlayhead[p], std::memory_order_relaxed);
+        if (tempPlayhead[p] >= 0.0f) {
+            playMask |= (1ULL << p);
+        }
     }
+    activePadPlaybackMask_.store(playMask, std::memory_order_relaxed);
 
     return oboe::DataCallbackResult::Continue;
 }
 
 void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSlotDsp& slot, float* buf, int32_t frames, float sr, float alpha, const bool* padActive) noexcept {
     if (slot.activeType == MixerPluginType::NONE || slot.bypassed.load(std::memory_order_relaxed) != 0) {
-        if (slot.activeType == MixerPluginType::SIDECHAIN || slot.activeType == MixerPluginType::PRO_EQ_4V) {
+        slot.silentFrames = 0;
+        slot.smartSleeping.store(0, std::memory_order_relaxed);
+        if (slot.activeType == MixerPluginType::SIDECHAIN ||
+            slot.activeType == MixerPluginType::PRO_EQ_4V ||
+            slot.activeType == MixerPluginType::EXCITER_X ||
+            slot.activeType == MixerPluginType::SUPER_COMP ||
+            slot.activeType == MixerPluginType::TRANSIENT_SHAPE) {
             for (int m = 0; m < 5; ++m) {
                 slot.meterValues[m].store(0.0f, std::memory_order_relaxed);
             }
         }
         return;
+    }
+
+    // Smart Disable & Hyperfocus Freezer (zero heap alloc / zero locks; wakes instantaneously on > -72 dBFS)
+    const bool hyperFocus = smartHyperFocus_.load(std::memory_order_relaxed);
+    const bool smartEnabled = smartDisableEnabled_.load(std::memory_order_relaxed) || hyperFocus;
+    const bool isMonitoredEq = (static_cast<int32_t>(chIdx) == proEqMonitorCh_.load(std::memory_order_relaxed) &&
+                                static_cast<int32_t>(slotIdx) == proEqMonitorSlot_.load(std::memory_order_relaxed));
+    bool wakeNow = (slot.wakeRequested.exchange(0, std::memory_order_relaxed) != 0);
+    float smartInPeak = 0.0f;
+    if (smartEnabled && !isMonitoredEq) {
+        const int32_t totalSamps = frames * 2;
+        for (int32_t i = 0; i < totalSamps; ++i) {
+            const float a = std::abs(buf[i]);
+            if (a > smartInPeak) smartInPeak = a;
+        }
+        constexpr float kSmartThresh = 0.00025f; // ~-72 dBFS noise floor
+        if (smartInPeak > kSmartThresh || wakeNow) {
+            slot.silentFrames = 0;
+            slot.smartSleeping.store(0, std::memory_order_relaxed);
+        } else if (slot.smartSleeping.load(std::memory_order_relaxed) != 0) {
+            // Plugin is in intelligent sleep: decay meters smoothly and skip all DSP math!
+            for (int m = 0; m < 5; ++m) {
+                const float prev = slot.meterValues[m].load(std::memory_order_relaxed);
+                slot.meterValues[m].store(prev > 0.001f ? prev * 0.85f : 0.0f, std::memory_order_relaxed);
+            }
+            return;
+        }
+    } else {
+        slot.silentFrames = 0;
+        slot.smartSleeping.store(0, std::memory_order_relaxed);
     }
 
     const float p0 = slot.params[0].load(std::memory_order_relaxed);
@@ -4812,7 +5272,8 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
     const bool supportsSlotMs = (slot.activeType != MixerPluginType::SIDECHAIN &&
                                  slot.activeType != MixerPluginType::PRO_EQ_4V &&
                                  slot.activeType != MixerPluginType::OTT &&
-                                 slot.activeType != MixerPluginType::FREE_CLIP);
+                                 slot.activeType != MixerPluginType::FREE_CLIP &&
+                                 slot.activeType != MixerPluginType::EXCITER_X);
     const int msMode = !supportsSlotMs ? 0 : (msParam < 0.25f ? 0 : (msParam < 0.75f ? 1 : 2));
     float msOtherBuf[MAX_AUDIO_CHUNK_FRAMES];
     if (msMode != 0 && frames <= static_cast<int32_t>(MAX_AUDIO_CHUNK_FRAMES)) {
@@ -4921,20 +5382,31 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
         case MixerPluginType::DELAY: {
             int16_t pidx = slot.poolIndex;
             if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_DELAY_POOL) {
-                delayPool_[pidx].processBlock(buf, frames, p0, p1, p2, p3, sr, alpha);
+                const float curBpm = bpm_.load(std::memory_order_relaxed);
+                delayPool_[pidx].processBlock(buf, frames, p0, p1, p2, p3, sr, alpha, p4, p5, curBpm);
             }
             break;
         }
         case MixerPluginType::REVERB: {
             int16_t pidx = slot.poolIndex;
             if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_REVERB_POOL) {
+                const float curBpm = bpm_.load(std::memory_order_relaxed);
+                const bool bpmSync = (p4 >= 0.5f);
+                const float syncSec = bpmSync ? bpmSyncSecondsFromNorm(p5, curBpm) : 0.0f;
+                const int32_t preDelaySamps = bpmSync
+                    ? std::min(Freeverb::PRE_DELAY_MAX - 1, static_cast<int32_t>(syncSec * sr))
+                    : 0;
+                // When BPM sync is on, also nudge room size toward musical beat tail duration
+                const float effSize = bpmSync
+                    ? clampFloat(p0 * 0.45f + clampFloat(syncSec * 0.85f, 0.0f, 0.55f), 0.0f, 0.98f)
+                    : p0;
                 float boostWidth = 0.5f + p2 * 1.5f;
                 float inPk = 0.0f, outPk = 0.0f;
                 for (int32_t i = 0; i < frames; ++i) {
                     float l = buf[i * 2];
                     float r = buf[i * 2 + 1];
                     inPk = std::max(inPk, std::max(std::abs(l), std::abs(r)));
-                    reverbPool_[pidx].processSample(l, r, p0, p1, clampFloat(p3 * boostWidth, 0.0f, 1.0f), 0.0f, alpha);
+                    reverbPool_[pidx].processSample(l, r, effSize, p1, clampFloat(p3 * boostWidth, 0.0f, 1.0f), 0.0f, alpha, preDelaySamps);
                     outPk = std::max(outPk, std::max(std::abs(l), std::abs(r)));
                     buf[i * 2]     = l;
                     buf[i * 2 + 1] = r;
@@ -5042,7 +5514,9 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
                     }
                 }
 
-                sidechainPool_[pidx].processBlock(buf, keyPtr, hasKey, frames, p0, p1, p2, p3, p4, sr, alpha);
+                const float p6 = slot.params[6].load(std::memory_order_relaxed);
+                const float p7 = slot.params[7].load(std::memory_order_relaxed);
+                sidechainPool_[pidx].processBlock(buf, keyPtr, hasKey, frames, p0, p1, p2, p3, p4, sr, alpha, p6, p7);
                 slot.meterValues[0].store(sidechainPool_[pidx].meterBroad, std::memory_order_relaxed);
                 for (int b = 0; b < 4; ++b) {
                     slot.meterValues[1 + b].store(sidechainPool_[pidx].meterBands[b], std::memory_order_relaxed);
@@ -5267,6 +5741,55 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
             slot.meterValues[4].store(slot.karburatorDsp.meterGuard, std::memory_order_relaxed);
             break;
         }
+        case MixerPluginType::EXCITER_X: {
+            const int16_t pidx = slot.poolIndex;
+            if (pidx >= 0 && static_cast<size_t>(pidx) < MAX_CHAN_EXCITER_X_POOL) {
+                const bool isMon = (static_cast<int32_t>(chIdx) == proEqMonitorCh_.load(std::memory_order_relaxed) &&
+                                    static_cast<int32_t>(slotIdx) == proEqMonitorSlot_.load(std::memory_order_relaxed));
+                uint32_t wStart = 0;
+                if (isMon) {
+                    wStart = proEqRingWriteIdx_.load(std::memory_order_relaxed);
+                    for (int32_t i = 0; i < frames; ++i) {
+                        proEqPreRing_[(wStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (buf[i * 2] + buf[i * 2 + 1]);
+                    }
+                }
+                exciterXPool_[pidx].processBlock(buf, frames, slot.params, sr);
+                if (isMon) {
+                    for (int32_t i = 0; i < frames; ++i) {
+                        proEqPostRing_[(wStart + static_cast<uint32_t>(i)) & EQ_RING_MASK] = 0.5f * (buf[i * 2] + buf[i * 2 + 1]);
+                    }
+                    proEqRingWriteIdx_.store((wStart + static_cast<uint32_t>(frames)) & EQ_RING_MASK, std::memory_order_release);
+                }
+                const ExciterXPoolItem& ex = exciterXPool_[pidx];
+                slot.meterValues[0].store(ex.liveExciteLevel[0].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[1].store(ex.liveExciteLevel[1].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[2].store(ex.liveExciteLevel[2].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[3].store(ex.liveStereoRatio.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                slot.meterValues[4].store(
+                    std::max(ex.liveMidRms[1].load(std::memory_order_relaxed), ex.liveSideRms[1].load(std::memory_order_relaxed)),
+                    std::memory_order_relaxed
+                );
+            }
+            break;
+        }
+        case MixerPluginType::SUPER_COMP: {
+            slot.superCompDsp.processBlock(buf, frames, slot.params, sr, alpha);
+            slot.meterValues[0].store(slot.superCompDsp.meterIn, std::memory_order_relaxed);
+            slot.meterValues[1].store(slot.superCompDsp.meterOut, std::memory_order_relaxed);
+            slot.meterValues[2].store(slot.superCompDsp.meterGrNorm, std::memory_order_relaxed);
+            slot.meterValues[3].store(slot.superCompDsp.meterArcNorm, std::memory_order_relaxed);
+            slot.meterValues[4].store(slot.superCompDsp.meterWarm, std::memory_order_relaxed);
+            break;
+        }
+        case MixerPluginType::TRANSIENT_SHAPE: {
+            slot.transientShapeDsp.processBlock(buf, frames, slot.params, sr, alpha);
+            slot.meterValues[0].store(slot.transientShapeDsp.meterIn, std::memory_order_relaxed);
+            slot.meterValues[1].store(slot.transientShapeDsp.meterOut, std::memory_order_relaxed);
+            slot.meterValues[2].store(slot.transientShapeDsp.meterTransient, std::memory_order_relaxed);
+            slot.meterValues[3].store(slot.transientShapeDsp.meterSustain, std::memory_order_relaxed);
+            slot.meterValues[4].store(slot.transientShapeDsp.meterGainDelta, std::memory_order_relaxed);
+            break;
+        }
         case MixerPluginType::NONE:
         default:
             break;
@@ -5280,6 +5803,34 @@ void AudioEngine::processMixerSlot(uint8_t chIdx, uint8_t slotIdx, MixerPluginSl
             float s = (msMode == 1) ? other : proc;
             buf[i * 2]     = sanitizeFloat((m + s) * kInvSqrt2);
             buf[i * 2 + 1] = sanitizeFloat((m - s) * kInvSqrt2);
+        }
+    }
+
+    // Smart Disable tail countdown: sleep plugin cleanly once both input & output stay silent past grace tail
+    if (smartEnabled && !isMonitoredEq) {
+        constexpr float kSmartThresh = 0.00025f;
+        if (smartInPeak <= kSmartThresh) {
+            float outPeak = 0.0f;
+            const int32_t totalSamps = frames * 2;
+            for (int32_t i = 0; i < totalSamps; ++i) {
+                const float a = std::abs(buf[i]);
+                if (a > outPeak) outPeak = a;
+            }
+            if (outPeak <= kSmartThresh) {
+                const bool isTailPlugin = (slot.activeType == MixerPluginType::REVERB ||
+                                           slot.activeType == MixerPluginType::DELAY ||
+                                           slot.activeType == MixerPluginType::CHORUS ||
+                                           slot.activeType == MixerPluginType::SIDECHAIN);
+                const float tailGraceSec = hyperFocus ? 1.2f : 3.5f;
+                const float dryGraceSec = hyperFocus ? 0.35f : 1.2f;
+                const uint32_t graceFrames = static_cast<uint32_t>(sr * (isTailPlugin ? tailGraceSec : dryGraceSec));
+                slot.silentFrames += static_cast<uint32_t>(frames);
+                if (slot.silentFrames >= graceFrames) {
+                    slot.smartSleeping.store(1, std::memory_order_relaxed);
+                }
+            } else {
+                slot.silentFrames = 0;
+            }
         }
     }
 }
@@ -5371,6 +5922,7 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         }
     }
 
+    bool channelActive[NUM_MIXER_CHANNELS]{false};
     bool padActive[NUM_PADS]{false};
     for (size_t v = 0; v < VOICE_POOL_SIZE; ++v) {
         if (voices_[v].active) {
@@ -5430,8 +5982,23 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
 
         evaluateAutomationAtBeat(beat0, true, activePatternIndex_.load(std::memory_order_relaxed), 4.0);
 
+        std::memset(directOutScratch_, 0, static_cast<size_t>(chunkFrames) * 2 * sizeof(float));
         for (size_t tr = 0; tr < MAX_TIMELINE_TRACKS; ++tr) {
-            timelineTracks_[tr].renderAdd(chunkOut, chunkFrames, beat0, liveBpm, sr, anyTimelineSolo, resampleQuality);
+            const bool bypassMaster = (timelineTracks_[tr].bypassMasterFx.load(std::memory_order_acquire) != 0);
+            const int32_t mCh = timelineTracks_[tr].mixerChannel.load(std::memory_order_acquire);
+            float* targetBuf;
+            if (bypassMaster) {
+                targetBuf = directOutScratch_;
+            } else if (mCh >= 0 && mCh < static_cast<int32_t>(NUM_MIXER_CHANNELS)) {
+                if (!channelActive[mCh]) {
+                    std::memset(channelMixBuffers_[mCh], 0, static_cast<size_t>(chunkFrames) * 2 * sizeof(float));
+                    channelActive[mCh] = true;
+                }
+                targetBuf = channelMixBuffers_[mCh];
+            } else {
+                targetBuf = chunkOut;
+            }
+            timelineTracks_[tr].renderAdd(targetBuf, chunkFrames, beat0, liveBpm, sr, anyTimelineSolo, resampleQuality);
         }
 
         if (loopOn && beat0 < loopEnd && beat1 >= loopEnd) {
@@ -5560,9 +6127,23 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             );
         }
 
-        // Render Timeline audio tracks synced to continuous song beat position
+        // Render Timeline audio tracks synced to continuous song beat position (routed to Mixer CH or Master)
         for (size_t tr = 0; tr < MAX_TIMELINE_TRACKS; ++tr) {
-            timelineTracks_[tr].renderAdd(chunkOut, chunkFrames, timelineBeatPos_, liveBpm, sr, anyTimelineSolo, resampleQuality);
+            const bool bypassMaster = (timelineTracks_[tr].bypassMasterFx.load(std::memory_order_acquire) != 0);
+            const int32_t mCh = timelineTracks_[tr].mixerChannel.load(std::memory_order_acquire);
+            float* targetBuf;
+            if (bypassMaster) {
+                targetBuf = chunkOut;
+            } else if (mCh >= 0 && mCh < static_cast<int32_t>(NUM_MIXER_CHANNELS)) {
+                if (!channelActive[mCh]) {
+                    std::memset(channelMixBuffers_[mCh], 0, static_cast<size_t>(chunkFrames) * 2 * sizeof(float));
+                    channelActive[mCh] = true;
+                }
+                targetBuf = channelMixBuffers_[mCh];
+            } else {
+                targetBuf = chunkOut;
+            }
+            timelineTracks_[tr].renderAdd(targetBuf, chunkFrames, timelineBeatPos_, liveBpm, sr, anyTimelineSolo, resampleQuality);
         }
         timelineBeatPos_ += (static_cast<double>(chunkFrames) * static_cast<double>(liveBpm)) / (60.0 * static_cast<double>(sr));
         timelinePlayheadBeat_.store(static_cast<float>(timelineBeatPos_), std::memory_order_relaxed);
@@ -5684,7 +6265,6 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
     }
 
     // Check which mixer channels have pad audio OR active time-based FX tails (Delay/Reverb/Chorus)
-    bool channelActive[NUM_MIXER_CHANNELS]{false};
     for (size_t c = 0; c < NUM_MIXER_CHANNELS; ++c) {
         bool hasTailFx = false;
         for (size_t s = 0; s < NUM_MIXER_SLOTS; ++s) {
@@ -5694,7 +6274,7 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
                 break;
             }
         }
-        if (hasTailFx) {
+        if (hasTailFx && !channelActive[c]) {
             std::memset(channelMixBuffers_[c], 0, static_cast<size_t>(chunkFrames) * 2 * sizeof(float));
             channelActive[c] = true;
         }
@@ -5747,10 +6327,25 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             if (target > scEnv_[p]) scEnv_[p] += (target - scEnv_[p]) * attCoef;
             else scEnv_[p] += (target - scEnv_[p]) * relCoef;
             scGrRead_[p].store(clampFloat(scEnv_[p] * std::max(duckAmt, maskAmt), 0.0f, 1.0f), std::memory_order_relaxed);
+            scKeyPeakRead_[p].store(clampFloat(keyPeak * 1.45f, 0.0f, 1.5f), std::memory_order_relaxed);
         } else {
             scEnv_[p] *= 0.80f;
             scGrRead_[p].store(0.0f, std::memory_order_relaxed);
+            // Still report key peak if a trigger pad is assigned so the visualizer reacts immediately
+            float keyPeak = 0.0f;
+            if (srcMask != 0ULL) {
+                uint64_t activeSources = srcMask & activePadMask;
+                while (activeSources != 0ULL) {
+                    const unsigned long sIdx = static_cast<unsigned long>(__builtin_ctzll(activeSources));
+                    activeSources &= (activeSources - 1ULL);
+                    if (sIdx < NUM_PADS && scPadChunkEnv_[sIdx] > keyPeak) {
+                        keyPeak = scPadChunkEnv_[sIdx];
+                    }
+                }
+            }
+            scKeyPeakRead_[p].store(clampFloat(keyPeak * 1.45f, 0.0f, 1.5f), std::memory_order_relaxed);
         }
+        scTargetPeakRead_[p].store(padActive[p] ? clampFloat(scPadChunkEnv_[p] * 1.25f, 0.0f, 1.5f) : 0.0f, std::memory_order_relaxed);
 
         if (!padActive[p]) continue;
 
@@ -5853,8 +6448,8 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
             capturedMonitorThisChunk = true;
         }
 
-        int8_t destCh = padConfigs_[p].mixerChannel;
-        if (destCh >= 0 && destCh < static_cast<int8_t>(NUM_MIXER_CHANNELS)) {
+        const int32_t destCh = padMixerChannel_[p].load(std::memory_order_acquire);
+        if (destCh >= 0 && destCh < static_cast<int32_t>(NUM_MIXER_CHANNELS)) {
             if (!channelActive[destCh]) {
                 simd::clearBuffer(channelMixBuffers_[destCh], chunkFrames * 2);
                 channelActive[destCh] = true;
@@ -5929,29 +6524,44 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         bool isMuted = (ch.mute.load(std::memory_order_relaxed) != 0) ||
                        (anySolo && ch.solo.load(std::memory_order_relaxed) == 0);
         float vol = isMuted ? 0.0f : ch.volume.load(std::memory_order_relaxed);
-        float pan = ch.pan.load(std::memory_order_relaxed);
-        float panRad = (pan + 1.0f) * (0.25f * kPi);
-        float targetGL = std::cos(panRad) * vol * 1.41421356f;
-        float targetGR = std::sin(panRad) * vol * 1.41421356f;
+        float panX = ch.pan.load(std::memory_order_relaxed);
+        float panY = ch.panY.load(std::memory_order_relaxed);
+        float panZ = ch.panZ.load(std::memory_order_relaxed);
 
         float chPeakL = 0.0f;
         float chPeakR = 0.0f;
-        if (std::abs(targetGL - ch.smoothGainL) < 1e-4f && std::abs(targetGR - ch.smoothGainR) < 1e-4f) {
-            ch.smoothGainL = targetGL;
-            ch.smoothGainR = targetGR;
-            simd::mixScaleAddStereo(chunkOut, cBuf, chunkFrames, targetGL, targetGR, chPeakL, chPeakR);
+        if (!ch.spatialPan.isBypassable(panX, panY, panZ)) {
+            ch.spatialPan.processAndMixAdd(
+                chunkOut, cBuf, chunkFrames,
+                panX, panY, panZ,
+                vol, ch.smoothVol, sr, alpha,
+                chPeakL, chPeakR
+            );
+            const float panRad = (panX + 1.0f) * (0.25f * kPi);
+            ch.smoothGainL = std::cos(panRad) * vol * 1.41421356f;
+            ch.smoothGainR = std::sin(panRad) * vol * 1.41421356f;
         } else {
-            for (int32_t i = 0; i < chunkFrames; ++i) {
-                ch.smoothGainL += (targetGL - ch.smoothGainL) * alpha;
-                ch.smoothGainR += (targetGR - ch.smoothGainR) * alpha;
-                float outL = cBuf[i * 2]     * ch.smoothGainL;
-                float outR = cBuf[i * 2 + 1] * ch.smoothGainR;
-                chunkOut[i * 2]     += outL;
-                chunkOut[i * 2 + 1] += outR;
-                float aL = std::abs(outL);
-                float aR = std::abs(outR);
-                if (aL > chPeakL) chPeakL = aL;
-                if (aR > chPeakR) chPeakR = aR;
+            ch.smoothVol = vol;
+            float panRad = (panX + 1.0f) * (0.25f * kPi);
+            float targetGL = std::cos(panRad) * vol * 1.41421356f;
+            float targetGR = std::sin(panRad) * vol * 1.41421356f;
+            if (std::abs(targetGL - ch.smoothGainL) < 1e-4f && std::abs(targetGR - ch.smoothGainR) < 1e-4f) {
+                ch.smoothGainL = targetGL;
+                ch.smoothGainR = targetGR;
+                simd::mixScaleAddStereo(chunkOut, cBuf, chunkFrames, targetGL, targetGR, chPeakL, chPeakR);
+            } else {
+                for (int32_t i = 0; i < chunkFrames; ++i) {
+                    ch.smoothGainL += (targetGL - ch.smoothGainL) * alpha;
+                    ch.smoothGainR += (targetGR - ch.smoothGainR) * alpha;
+                    float outL = cBuf[i * 2]     * ch.smoothGainL;
+                    float outR = cBuf[i * 2 + 1] * ch.smoothGainR;
+                    chunkOut[i * 2]     += outL;
+                    chunkOut[i * 2 + 1] += outR;
+                    float aL = std::abs(outL);
+                    float aR = std::abs(outR);
+                    if (aL > chPeakL) chPeakL = aL;
+                    if (aR > chPeakR) chPeakR = aR;
+                }
             }
         }
         float chPeak = std::max(chPeakL, chPeakR);
@@ -6058,6 +6668,51 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         if (aL > mPeakL) mPeakL = aL;
         if (aR > mPeakR) mPeakR = aR;
     }
+    // Sum direct unrouted consolidated Timeline waveforms AFTER Master FX (zero double-processing!)
+    if (playing && songMode) {
+        for (int32_t i = 0; i < chunkFrames; ++i) {
+            float directL = directOutScratch_[i * 2];
+            float directR = directOutScratch_[i * 2 + 1];
+            if (std::abs(directL) > 1e-7f || std::abs(directR) > 1e-7f) {
+                float mixL = chunkOut[i * 2] + directL;
+                float mixR = chunkOut[i * 2 + 1] + directR;
+                constexpr float kKnee = 0.89f;
+                constexpr float kHead = 0.995f - kKnee;
+                if (std::abs(mixL) > kKnee) {
+                    float s = mixL >= 0.0f ? 1.0f : -1.0f;
+                    mixL = s * (kKnee + kHead * std::tanh((std::abs(mixL) - kKnee) / kHead));
+                }
+                if (std::abs(mixR) > kKnee) {
+                    float s = mixR >= 0.0f ? 1.0f : -1.0f;
+                    mixR = s * (kKnee + kHead * std::tanh((std::abs(mixR) - kKnee) / kHead));
+                }
+                chunkOut[i * 2] = mixL;
+                chunkOut[i * 2 + 1] = mixR;
+            }
+        }
+    }
+
+    // Update live Smart Disable sleeping/active plugin counters (integer only, zero alloc/lock)
+    int32_t smartSleepingTotal = 0;
+    int32_t smartActiveTotal = 0;
+    const bool sdOn = smartDisableEnabled_.load(std::memory_order_relaxed) ||
+                      smartHyperFocus_.load(std::memory_order_relaxed);
+    for (size_t b = 0; b < TOTAL_MIXER_BUSES; ++b) {
+        for (size_t sl = 0; sl < NUM_MIXER_SLOTS; ++sl) {
+            const MixerPluginSlotDsp& ms = mixerChannels_[b].slots[sl];
+            if (ms.activeType == MixerPluginType::NONE || ms.bypassed.load(std::memory_order_relaxed) != 0) continue;
+            if (sdOn && (!channelActive[b] && b < NUM_MIXER_CHANNELS)) {
+                ++smartSleepingTotal;
+            } else if (sdOn && ms.smartSleeping.load(std::memory_order_relaxed) != 0) {
+                ++smartSleepingTotal;
+            } else {
+                ++smartActiveTotal;
+            }
+        }
+    }
+    smartSleepingCount_.store(smartSleepingTotal, std::memory_order_relaxed);
+    smartActiveCount_.store(smartActiveTotal, std::memory_order_relaxed);
+
     float prevMasterL = masterPeakL_.load(std::memory_order_relaxed);
     float prevMasterR = masterPeakR_.load(std::memory_order_relaxed);
     masterPeakL_.store(std::max(mPeakL, prevMasterL * 0.90f), std::memory_order_relaxed);
@@ -6071,4 +6726,26 @@ void AudioEngine::renderAudioChunk(float* chunkOut, int32_t chunkFrames, int32_t
         corr = clampFloat(corrNum_ / std::sqrt(corrDenL_ * corrDenR_), -1.0f, 1.0f);
     }
     masterCorrelation_.store(corr, std::memory_order_relaxed);
+
+    // Feed lock-free live stereo scope ring (zero alloc, zero locks, NaN/Inf-safe)
+    uint32_t scopeW = scopeWriteIdx_.load(std::memory_order_relaxed);
+    for (int32_t i = 0; i < chunkFrames; ++i) {
+        const uint32_t idx = (scopeW + static_cast<uint32_t>(i)) & SCOPE_RING_MASK;
+        scopeRingL_[idx] = clampFloat(sanitizeFloat(chunkOut[i * 2]), -1.5f, 1.5f);
+        scopeRingR_[idx] = clampFloat(sanitizeFloat(chunkOut[i * 2 + 1]), -1.5f, 1.5f);
+    }
+    scopeWriteIdx_.store((scopeW + static_cast<uint32_t>(chunkFrames)) & SCOPE_RING_MASK, std::memory_order_release);
+}
+
+bool AudioEngine::readLiveScopeStereo(float* outL, float* outR, int32_t count) const noexcept {
+    if (!outL || !outR || count <= 0) return false;
+    const int32_t n = (count > static_cast<int32_t>(SCOPE_RING_SIZE)) ? static_cast<int32_t>(SCOPE_RING_SIZE) : count;
+    const uint32_t w = scopeWriteIdx_.load(std::memory_order_acquire);
+    const uint32_t start = (w + SCOPE_RING_SIZE - static_cast<uint32_t>(n)) & SCOPE_RING_MASK;
+    for (int32_t i = 0; i < n; ++i) {
+        const uint32_t idx = (start + static_cast<uint32_t>(i)) & SCOPE_RING_MASK;
+        outL[i] = scopeRingL_[idx];
+        outR[i] = scopeRingR_[idx];
+    }
+    return true;
 }

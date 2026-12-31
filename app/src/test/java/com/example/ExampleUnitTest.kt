@@ -497,7 +497,7 @@ class ExampleUnitTest {
 
   @Test
   fun testExtended16ScalesAndPadMidiKeyboardMap() {
-    assertEquals(28, com.example.ui.components.MusicalScale.entries.size)
+    assertEquals(30, com.example.ui.components.MusicalScale.entries.size)
     val keyMap = com.example.ui.components.PatternBankUtils.buildPadMidiKeyboardMap(
       rootSemitone = 0, // C
       scale = com.example.ui.components.MusicalScale.PENTATONIC_MINOR,
@@ -1846,6 +1846,788 @@ class ExampleUnitTest {
     val reloaded = store.load()
     assertEquals(0.18f, reloaded.padActionsPosXFrac, 0.001f)
     assertEquals(0.72f, reloaded.padActionsPosYFrac, 0.001f)
+  }
+
+  @Test
+  fun testExciterXCatalogSaturationAndHeavyProjectCheck() {
+    val ex = com.example.ui.components.MixerPluginId.EXCITER_X
+    assertEquals(21, ex.id)
+    assertEquals("Exciter X", ex.title)
+    assertEquals(24, ex.params.size)
+    assertTrue(com.example.ui.components.MixerPluginId.selectablePlugins.contains(ex))
+    val allIds = com.example.ui.components.MixerPluginId.entries.map { it.id }
+    assertEquals("Plugin IDs must be unique", allIds.size, allIds.toSet().size)
+
+    // 7 saturation modes & 4 routing modes
+    assertEquals(7, com.example.ui.components.EXCITER_X_SAT_LABELS.size)
+    assertEquals(listOf("ST", "MID", "SIDE", "M/S"), com.example.ui.components.EXCITER_X_ROUTE_LABELS)
+    for (mode in 0..6) {
+      val zeroOut = com.example.ui.components.exciterXSaturateSample(0f, mode, 0.65f)
+      assertTrue("Mode $mode zero output must be finite & near zero (got $zeroOut)", zeroOut.isFinite() && kotlin.math.abs(zeroOut) < 0.15f)
+      val yPos = com.example.ui.components.exciterXSaturateSample(0.6f, mode, 0.65f)
+      val yNeg = com.example.ui.components.exciterXSaturateSample(-0.6f, mode, 0.65f)
+      val yHigh = com.example.ui.components.exciterXSaturateSample(2.0f, mode, 0.85f)
+      assertTrue("Mode $mode must stay bounded & finite", yPos.isFinite() && yNeg.isFinite() && yHigh.isFinite())
+      assertTrue("Mode $mode output must saturate in [-1.5, 1.5]", yHigh in -1.5f..1.5f && yPos > 0f && yNeg < 0f)
+    }
+
+    // Crossover log-frequency round-trip
+    assertEquals(220f, com.example.ui.components.exciterXLoFreqFromNorm(com.example.ui.components.exciterXLoNormFromFreq(220f)), 1.5f)
+    assertEquals(4200f, com.example.ui.components.exciterXHiFreqFromNorm(com.example.ui.components.exciterXHiNormFromFreq(4200f)), 10f)
+
+    // Reactive band color intensity grows with drive & live harmonic energy
+    val gLow = com.example.ui.components.exciterXBandGlowIntensity(driveNorm = 0.1f, liveExcite = 0.0f, isActive = false)
+    val gHigh = com.example.ui.components.exciterXBandGlowIntensity(driveNorm = 0.9f, liveExcite = 0.8f, isActive = true)
+    assertTrue("Higher drive/energy must strengthen band color glow ($gLow -> $gHigh)", gHigh > gLow)
+
+    // Koala-style heavy project threshold detection
+    val tmpDir = java.io.File(System.getProperty("java.io.tmpdir"), "exciter_heavy_${System.currentTimeMillis()}")
+    try {
+      tmpDir.mkdirs()
+      assertFalse("Empty project must not be heavy", com.example.project.ProjectManager.isHeavyProject(tmpDir))
+      for (i in 0 until 4) {
+        java.io.File(tmpDir, "pad_$i.wav").writeBytes(ByteArray(1024))
+      }
+      assertFalse("4 small WAVs must stay instant (light)", com.example.project.ProjectManager.isHeavyProject(tmpDir))
+      for (i in 4 until 13) {
+        java.io.File(tmpDir, "pad_$i.wav").writeBytes(ByteArray(1024))
+      }
+      assertTrue("13 audio files must trigger heavy loading overlay", com.example.project.ProjectManager.isHeavyProject(tmpDir))
+    } finally {
+      tmpDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun testSuperCompTransientShapeBpmSyncAndSidechainPhaseMask() {
+    // Catalog IDs & uniqueness
+    val scmp = com.example.ui.components.MixerPluginId.SUPER_COMP
+    val trn = com.example.ui.components.MixerPluginId.TRANSIENT_SHAPE
+    assertEquals(22, scmp.id)
+    assertEquals(23, trn.id)
+    assertEquals(10, scmp.params.size)
+    assertEquals(7, trn.params.size)
+    assertTrue(com.example.ui.components.MixerPluginId.selectablePlugins.contains(scmp))
+    assertTrue(com.example.ui.components.MixerPluginId.selectablePlugins.contains(trn))
+    val allIds = com.example.ui.components.MixerPluginId.entries.map { it.id }
+    assertEquals("All plugin IDs must be unique", allIds.size, allIds.toSet().size)
+
+    // RCompressor transfer curve math: unity below knee, compression >1:1, expansion <1:1, soft knee smooth
+    val thresh = -20f
+    assertEquals(-40f, com.example.ui.components.evaluateSuperCompCurveDb(-40f, thresh, 4f, 6f), 0.01f)
+    assertEquals(-15f, com.example.ui.components.evaluateSuperCompCurveDb(0f, thresh, 4f, 0f), 0.01f)
+    val kneeAtThresh = com.example.ui.components.evaluateSuperCompCurveDb(thresh, thresh, 4f, 6f)
+    assertTrue("Soft knee must already gently compress at threshold ($kneeAtThresh)", kneeAtThresh < thresh && kneeAtThresh > thresh - 3f)
+    val expanded = com.example.ui.components.evaluateSuperCompCurveDb(-10f, thresh, 0.5f, 0f)
+    assertTrue("Ratio 0.5:1 must expand above threshold ($expanded)", expanded > -10f)
+    assertTrue("Ratio mapping supports <1:1 expansion", com.example.ui.components.superCompRatioFromNorm(0f) == 0.5f)
+    assertEquals(1f, com.example.ui.components.superCompRatioFromNorm(0.20f), 0.01f)
+    assertEquals(50f, com.example.ui.components.superCompRatioFromNorm(1.0f), 0.1f)
+
+    // Sidechain PHASE & MASK params
+    val sc = com.example.ui.components.MixerPluginId.SIDECHAIN
+    assertEquals(8, sc.params.size)
+    assertEquals("PHASE", sc.params[6].name)
+    assertEquals("MASK", sc.params[7].name)
+    assertEquals(listOf("OFF", "ALIGN", "INV"), listOf(0f, 0.5f, 1f).map { com.example.ui.components.sidechainPhaseLabel(it) })
+
+    // Delay & Reverb BPM sync params & exact musical ms at 120 BPM
+    val dly = com.example.ui.components.MixerPluginId.DELAY
+    val rev = com.example.ui.components.MixerPluginId.REVERB
+    assertEquals(6, dly.params.size)
+    assertEquals(6, rev.params.size)
+    assertEquals(14, com.example.ui.components.BPM_SYNC_DIV_LABELS.size)
+    assertEquals(500f, com.example.ui.components.bpmSyncDivMs(4, 120f), 0.5f) // 1/4 @ 120 BPM
+    assertEquals(250f, com.example.ui.components.bpmSyncDivMs(7, 120f), 0.5f) // 1/8 @ 120 BPM
+    assertEquals(375f, com.example.ui.components.bpmSyncDivMs(8, 120f), 0.5f) // 1/8D @ 120 BPM
+    assertEquals(125f, com.example.ui.components.bpmSyncDivMs(10, 120f), 0.5f) // 1/16 @ 120 BPM
+
+    // Upgraded SmartBpmAnalyzer: 120 BPM kick pulse starting at +0.20s -> checks BPM, phaseOffsetSec, stability
+    val sr = 16000
+    val len = sr * 6 // 6 seconds
+    val mono = FloatArray(len)
+    val startOffset = (0.20f * sr).toInt()
+    val beatSamps = (0.50f * sr).toInt() // 120 BPM
+    var pos = startOffset
+    while (pos < len) {
+      for (i in 0 until minOf(1200, len - pos)) {
+        val env = kotlin.math.exp(-i / 220f)
+        mono[pos + i] += env * kotlin.math.sin(2.0 * kotlin.math.PI * 75.0 * i / sr).toFloat()
+      }
+      pos += beatSamps
+    }
+    val res = com.example.audio.SmartBpmAnalyzer.analyzeMonoSamples(mono, sr)
+    assertTrue("Expected ~120 BPM (or octave), got ${res.bpm}", res.bpm in 117f..123f || res.bpm in 58f..62f)
+    assertTrue("Stability must be positive & bounded (got ${res.stability})", res.stability in 0.25f..1.0f)
+    assertTrue("Phase offset must be finite non-negative (got ${res.phaseOffsetSec})", res.phaseOffsetSec >= 0f && res.phaseOffsetSec < 1.1f)
+  }
+
+  @Test
+  fun testKoalaSongRecordingUsbDacAndXperiaX8Theme() {
+    // 1. USB-C DAC detection priority & Bit-Perfect sample-rate selection
+    val outputs = listOf(
+      com.example.audio.OutputDeviceDescriptor(id = 1, type = android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, name = "Wired"),
+      com.example.audio.OutputDeviceDescriptor(id = 2, type = android.media.AudioDeviceInfo.TYPE_USB_DEVICE, name = "FiiO KA11 DAC", supportedSampleRates = listOf(44100, 48000, 96000, 192000))
+    )
+    val route = com.example.audio.AudioRouteClassifier.classify(outputs, sampleRate = 48000, framesPerBurst = 192)
+    assertEquals(com.example.audio.AudioRouteType.USB, route.routeType)
+    assertTrue(route.isUsbDac)
+    assertEquals("FiiO KA11 DAC", route.deviceName)
+    assertEquals(48000, com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(listOf(44100, 48000, 96000), fallbackRate = 48000))
+    assertEquals(96000, com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(listOf(96000, 192000), fallbackRate = 48000))
+    assertEquals(44100, com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(listOf(44100), fallbackRate = 48000))
+    assertEquals(48000, com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(emptyList(), fallbackRate = 48000))
+
+    // 2. Authentic skeuomorphic 2010 Sony Ericsson Xperia X8 theme tokens check
+    val x8 = com.example.ui.theme.resolveVisualTokens(
+      com.example.ui.theme.AppThemeStyle.XPERIA_X8,
+      com.example.ui.theme.Wp8Accent.COBALT,
+      true
+    )
+    assertEquals(com.example.ui.theme.AppThemeStyle.XPERIA_X8, x8.style)
+    assertTrue("Xperia X8 theme should use glossy glass panels", x8.isGlass)
+    assertTrue("Xperia X8 theme should use skeuomorphic bevels", x8.isSkeuomorphic)
+    assertTrue("Xperia X8 primary background should be dark charcoal-indigo", x8.bgPrimary.blue > x8.bgPrimary.red && x8.bgPrimary.red < 0.15f)
+    assertTrue("Xperia X8 accent should be restrained Timescape sky-blue", x8.accentPrimary.blue > 0.8f && x8.accentPrimary.red < 0.30f)
+    assertTrue("Xperia X8 secondary should be subtle emerald LED", x8.accentSecondary.green > x8.accentSecondary.blue)
+
+    // 3. MasterTimelineCommitter: FREE vs 1/16 vs 1/32 + Pattern loop (commitNotes = false)
+    val baseBank = listOf(com.example.project.PatternSlotConfig(index = 0, lengthSteps = 16, notes = emptyList()))
+    val dummySpec = com.example.ui.components.AutomationTargetSpec(
+      label = "Filter",
+      targetType = com.example.project.AutomationTargetType.GLOBAL_PARAM,
+      targetId = 0,
+      targetSubId = 0,
+      targetParamId = 0,
+      minValue = 0f,
+      maxValue = 1f,
+      currentValue = 0.5f,
+      colorHex = 0xFF00C4FFL
+    )
+    val log = com.example.audio.MasterEventLog(
+      noteEvents = listOf(
+        com.example.audio.CapturedPadEvent(padIndex = 0, velocity = 0.9f, pitchOffset = 0f, beatPos = 0.31f, isMidiEvent = false)
+      ),
+      automationEvents = listOf(
+        com.example.audio.CapturedAutomationEvent(spec = dummySpec, beatPos = 0.5f, valueNorm = 0.72f)
+      ),
+      durationBeats = 2.0f
+    )
+
+    // Pattern loop mode: does not duplicate notes into a new timeline clip, still commits automation
+    val patRes = com.example.audio.MasterTimelineCommitter.commitEventsToTimeline(
+      patternBank = baseBank, preferredPatternIndex = 0, timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(), timelineLanes = emptyList(), log = log,
+      autoQuantize = false, originBeat = 0f, quantizeMode = 0, commitNotes = false
+    )
+    assertNull(patRes.committedPatternIndex)
+    assertTrue(patRes.updatedPatternClips.isEmpty())
+    assertEquals(1, patRes.updatedAutomationClips.size)
+
+    // Song mode FREE (0): preserves non-zero micro-shift offset (0.31 * 4 = 1.24 steps -> tick 2 + non-zero shift)
+    val freeRes = com.example.audio.MasterTimelineCommitter.commitEventsToTimeline(
+      patternBank = baseBank, preferredPatternIndex = 0, timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(), timelineLanes = emptyList(), log = log,
+      autoQuantize = false, originBeat = 0f, quantizeMode = 0, commitNotes = true
+    )
+    val freeNote = freeRes.updatedPatternBank[0].notes.single()
+    assertTrue("FREE mode must preserve exact micro-shift (got ${freeNote.shift})", freeNote.shift != 0f)
+
+    // Song mode 1/16 (1): snaps cleanly with shift == 0
+    val q16Res = com.example.audio.MasterTimelineCommitter.commitEventsToTimeline(
+      patternBank = baseBank, preferredPatternIndex = 0, timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(), timelineLanes = emptyList(), log = log,
+      autoQuantize = true, originBeat = 0f, quantizeMode = 1, commitNotes = true
+    )
+    val q16Note = q16Res.updatedPatternBank[0].notes.single()
+    assertEquals(2, q16Note.tick)
+    assertEquals(0f, q16Note.shift, 0.0001f)
+
+    // Song mode 1/32 (2): snaps cleanly to nearest 32nd tick (0.31*4*2 = 2.48 -> tick 2, shift == 0)
+    val q32Res = com.example.audio.MasterTimelineCommitter.commitEventsToTimeline(
+      patternBank = baseBank, preferredPatternIndex = 0, timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(), timelineLanes = emptyList(), log = log,
+      autoQuantize = true, originBeat = 0f, quantizeMode = 2, commitNotes = true
+    )
+    val q32Note = q32Res.updatedPatternBank[0].notes.single()
+    assertEquals(2, q32Note.tick)
+    assertEquals(0f, q32Note.shift, 0.0001f)
+  }
+
+  @Test
+  fun testSmartDisableAndTimelineDirectConsolidation() {
+    // 1. ConsolidationMode options: RAW vs WITH_FX (channel only) vs WITH_MASTER_FX (channel + master)
+    val rawOpts = com.example.audio.MasterTimelineCommitter.resolveConsolidationOptions(com.example.audio.ConsolidationMode.RAW)
+    assertFalse(rawOpts.includeInserts)
+    assertFalse(rawOpts.includeSends)
+    assertFalse(rawOpts.includeMasterFx)
+
+    val chOpts = com.example.audio.MasterTimelineCommitter.resolveConsolidationOptions(com.example.audio.ConsolidationMode.WITH_FX)
+    assertTrue(chOpts.includeInserts)
+    assertTrue(chOpts.includeSends)
+    assertFalse(chOpts.includeMasterFx)
+
+    val masterOpts = com.example.audio.MasterTimelineCommitter.resolveConsolidationOptions(com.example.audio.ConsolidationMode.WITH_MASTER_FX)
+    assertTrue(masterOpts.includeInserts)
+    assertTrue(masterOpts.includeSends)
+    assertTrue(masterOpts.includeMasterFx)
+
+    // 2. TimelineTrackConfig defaults stay backward-compatible and support unrouted direct waveforms
+    val normalTrack = com.example.project.TimelineTrackConfig(trackIndex = 0)
+    assertFalse(normalTrack.unrouted)
+    assertFalse(normalTrack.bypassMasterFx)
+    val directTrack = normalTrack.copy(unrouted = true, bypassMasterFx = true)
+    assertTrue(directTrack.unrouted)
+    assertTrue(directTrack.bypassMasterFx)
+    assertEquals(12, com.example.NativeEngine.TIMELINE_PARAM_BYPASS_MASTER_FX)
+
+    // 3. Smart Disable defaults to enabled with clean zero counts in JVM test environment
+    val sdStatus = com.example.NativeEngine.SmartDisableStatus()
+    assertTrue(sdStatus.enabled)
+    assertEquals(0, sdStatus.sleepingPlugins)
+    assertEquals(0, sdStatus.activePlugins)
+  }
+
+  @Test
+  fun testIndependentSampleSequenceLayoutAndVisualizerWidgets() {
+    val base = com.example.ui.components.ModularLayoutState()
+
+    // 1. Sample vs Sequence pad order, pad sizes, panel specs, and snap mode are fully isolated
+    val editedSample = com.example.ui.components.reorderPadMagneticSlotForTab(
+      com.example.ui.components.resizePadInLayoutForTab(
+        com.example.ui.components.toggleSnapForTab(base, com.example.ui.components.WorkspaceLayoutTab.SAMPLE),
+        com.example.ui.components.WorkspaceLayoutTab.SAMPLE,
+        padIndex = 0,
+        newScale = 1.30f
+      ),
+      com.example.ui.components.WorkspaceLayoutTab.SAMPLE,
+      bankOffset = 0,
+      srcPadIndex = 0,
+      targetVisualSlotInBank = 3
+    )
+    assertFalse(editedSample.snapEnabledFor(com.example.ui.components.WorkspaceLayoutTab.SAMPLE))
+    assertTrue("Sequence snap must stay unaffected by Sample edits", editedSample.snapEnabledFor(com.example.ui.components.WorkspaceLayoutTab.SEQUENCE))
+    assertEquals(1.30f, editedSample.padSizesFor(com.example.ui.components.WorkspaceLayoutTab.SAMPLE)[0] ?: 0f, 0.001f)
+    assertTrue("Sequence pad sizes must stay unaffected", editedSample.padSizesFor(com.example.ui.components.WorkspaceLayoutTab.SEQUENCE).isEmpty())
+    assertEquals(0, editedSample.padSlotOrderFor(com.example.ui.components.WorkspaceLayoutTab.SAMPLE)[3])
+    assertEquals(0, editedSample.padSlotOrderFor(com.example.ui.components.WorkspaceLayoutTab.SEQUENCE)[0])
+
+    // Editing Sequence SEQ_PADS & seqSnapEnabled does not affect Sample PADS
+    val editedSeq = com.example.ui.components.setModularPanelSize(
+      com.example.ui.components.toggleSnapForTab(editedSample, com.example.ui.components.WorkspaceLayoutTab.SEQUENCE),
+      com.example.ui.components.ModularPanelId.SEQ_PADS,
+      widthScale = 0.82f,
+      heightWeight = 1.24f
+    )
+    assertEquals(1.0f, editedSeq.specFor(com.example.ui.components.ModularPanelId.PADS).heightWeight, 0.001f)
+    assertEquals(1.24f, editedSeq.specFor(com.example.ui.components.ModularPanelId.SEQ_PADS).heightWeight, 0.001f)
+
+    // Resetting Sequence keeps Sample custom layout intact
+    val afterSeqReset = com.example.ui.components.resetWorkspaceLayout(editedSeq, com.example.ui.components.WorkspaceLayoutTab.SEQUENCE)
+    assertEquals(1.0f, afterSeqReset.specFor(com.example.ui.components.ModularPanelId.SEQ_PADS).heightWeight, 0.001f)
+    assertEquals(1.30f, afterSeqReset.padSizesFor(com.example.ui.components.WorkspaceLayoutTab.SAMPLE)[0] ?: 0f, 0.001f)
+    assertFalse(afterSeqReset.snapEnabledFor(com.example.ui.components.WorkspaceLayoutTab.SAMPLE))
+
+    // 2. Visualizer widget clamping & speed/fps constraints
+    val w1 = com.example.ui.components.toggleVectorscopeWidget(base)
+    val w2 = com.example.ui.components.setVectorscopeOpacity(w1, 0.02f)
+    assertTrue(w2.visualizerWidgets.vectorscopeEnabled)
+    assertEquals(0.10f, w2.visualizerWidgets.vectorscopeOpacity, 0.001f)
+
+    val w3 = com.example.ui.components.toggleOscilloscopeWidget(w2)
+    val w4 = com.example.ui.components.setOscilloscopeSpeed(w3, 5)
+    val w5 = com.example.ui.components.setOscilloscopeFps(w4, 60)
+    assertTrue(w5.visualizerWidgets.oscilloscopeEnabled)
+    assertEquals(5, w5.visualizerWidgets.oscilloscopeSpeedX)
+    assertEquals(60, w5.visualizerWidgets.oscilloscopeFps)
+
+    val w6 = com.example.ui.components.setOscilloscopeSpeed(w5, 6)
+    assertEquals(6, w6.visualizerWidgets.oscilloscopeSpeedX)
+    val sanitized = com.example.ui.components.sanitizeVisualizerWidgetConfig(
+      w6.visualizerWidgets.copy(oscilloscopeSpeedX = 99, oscilloscopeFps = 144, vectorscopeOpacity = 5f)
+    )
+    assertEquals(6, sanitized.oscilloscopeSpeedX)
+    assertEquals(60, sanitized.oscilloscopeFps)
+    assertEquals(1.0f, sanitized.vectorscopeOpacity, 0.001f)
+  }
+
+  @Test
+  fun testMaterialYouExtractionAndHarmonization() {
+    // Dominant vibrant teal-cyan + secondary warm coral pixels
+    val pixels = IntArray(100) { idx ->
+      when {
+        idx < 70 -> android.graphics.Color.argb(255, 16, 200, 190)
+        idx < 90 -> android.graphics.Color.argb(255, 240, 100, 80)
+        else -> android.graphics.Color.argb(255, 18, 22, 28)
+      }
+    }
+    val seed = com.example.ui.theme.extractMaterialYouSeedFromPixels(pixels)
+    assertTrue("Primary extracted color should be greenish-blue", seed.primary.green > seed.primary.red && seed.primary.blue > seed.primary.red)
+    assertTrue("Secondary color should be distinct from primary", seed.secondary != seed.primary)
+
+    val base = com.example.ui.theme.resolveVisualTokens(
+      com.example.ui.theme.AppThemeStyle.BITWIG,
+      com.example.ui.theme.Wp8Accent.COBALT,
+      false
+    )
+    val harmonized = com.example.ui.theme.harmonizeTokensWithMaterialYou(base, seed)
+    assertEquals(seed.primary, harmonized.accentPrimary)
+    assertEquals(seed.secondary, harmonized.accentSecondary)
+    // Sample Editor tokens MUST also harmonize with the wallpaper seed
+    assertEquals(seed.primary, harmonized.editorAccent)
+    assertEquals(seed.secondary, harmonized.editorSecondaryAccent)
+    assertNotEquals(base.editorBg, harmonized.editorBg)
+    assertNotEquals(base.editorWaveformBg, harmonized.editorWaveformBg)
+    assertNotEquals(base.editorBorder, harmonized.editorBorder)
+  }
+
+  @Test
+  fun testFreeVsSnapQuantizationAndCountIn() {
+    val committer = com.example.audio.MasterTimelineCommitter
+    // Default countIn3s is false (opt-in)
+    assertFalse(com.example.audio.MasterRecorderConfig().countIn3s)
+
+    // TimelineSnap.NONE maps strictly to REC_QUANT_FREE
+    assertEquals(
+      NativeEngine.REC_QUANT_FREE,
+      committer.timelineSnapToRecQuantMode(com.example.ui.components.TimelineSnap.NONE, 36f)
+    )
+    assertEquals(0f, committer.recQuantModeToSnapBeats(NativeEngine.REC_QUANT_FREE), 0.0001f)
+    assertEquals(2.0f, committer.recQuantModeToSnapBeats(NativeEngine.REC_QUANT_1_2), 0.0001f)
+    assertEquals(1.0f, committer.recQuantModeToSnapBeats(NativeEngine.REC_QUANT_1_4), 0.0001f)
+    assertEquals(0.5f, committer.recQuantModeToSnapBeats(NativeEngine.REC_QUANT_1_8), 0.0001f)
+    assertEquals(0.25f, committer.recQuantModeToSnapBeats(NativeEngine.REC_QUANT_1_16), 0.0001f)
+    assertEquals(0.125f, committer.recQuantModeToSnapBeats(NativeEngine.REC_QUANT_1_32), 0.0001f)
+
+    // Unquantized FREE mode preserves exact micro-timing for BOTH MIDI notes and automation points
+    val cutoffSpec = com.example.ui.components.AutomationTargetSpec(
+      label = "CUTOFF",
+      targetType = com.example.project.AutomationTargetType.GLOBAL_PARAM,
+      targetId = -1,
+      targetParamId = 1,
+      minValue = 0f,
+      maxValue = 1f,
+      currentValue = 0.5f
+    )
+    val freeLog = com.example.audio.MasterEventLog(
+      durationBeats = 4.0f,
+      noteEvents = listOf(
+        com.example.audio.CapturedPadEvent(padIndex = 1, velocity = 0.9f, pitchOffset = 0f, beatPos = 0.37f, isMidiEvent = false)
+      ),
+      automationEvents = listOf(
+        com.example.audio.CapturedAutomationEvent(
+          spec = cutoffSpec,
+          beatPos = 0.31f,
+          valueNorm = 0.25f
+        ),
+        com.example.audio.CapturedAutomationEvent(
+          spec = cutoffSpec,
+          beatPos = 0.34f, // closer than old 0.05f threshold — must NOT be lost in FREE mode!
+          valueNorm = 0.75f
+        )
+      )
+    )
+    val lanes = listOf(com.example.project.TimelineLaneConfig(laneIndex = 0))
+    val emptyBank = List(4) { idx -> com.example.project.PatternSlotConfig(index = idx, lengthSteps = 16, notes = emptyList()) }
+
+    val freeCommit = committer.commitEventsToTimeline(
+      patternBank = emptyBank,
+      preferredPatternIndex = 0,
+      timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(),
+      timelineLanes = lanes,
+      log = freeLog,
+      autoQuantize = false,
+      quantizeMode = NativeEngine.REC_QUANT_FREE,
+      snapBeatsOverride = 0f
+    )
+    val freeNote = freeCommit.updatedPatternBank[0].notes.single()
+    // 0.37 beats * 4 steps/beat = 1.48 steps -> NOT quantized to 1.0 or 2.0 (tick*0.5 + shift ~= 1.48)
+    val actualStep = freeNote.tick * 0.5f + freeNote.shift
+    assertEquals(1.48f, actualStep, 0.02f)
+    val freeAutoPts = freeCommit.updatedAutomationClips.single().points
+    assertEquals("Close automation points must be preserved in FREE mode", 2, freeAutoPts.size)
+    assertEquals(0.31f, freeAutoPts[0].beatOffset, 0.005f)
+    assertEquals(0.34f, freeAutoPts[1].beatOffset, 0.005f)
+
+    // Quantized 1/4 mode (1.0 beat) snaps BOTH MIDI notes and automation points identically to 1.0 beat grid
+    val snapLog = freeLog.copy(
+      noteEvents = listOf(
+        com.example.audio.CapturedPadEvent(padIndex = 1, velocity = 0.9f, pitchOffset = 0f, beatPos = 1.38f, isMidiEvent = false)
+      ),
+      automationEvents = listOf(
+        com.example.audio.CapturedAutomationEvent(
+          spec = cutoffSpec,
+          beatPos = 1.38f,
+          valueNorm = 0.6f
+        )
+      )
+    )
+    val snapCommit = committer.commitEventsToTimeline(
+      patternBank = emptyBank,
+      preferredPatternIndex = 0,
+      timelinePatternClips = emptyList(),
+      timelineAutomationClips = emptyList(),
+      timelineLanes = lanes,
+      log = snapLog,
+      autoQuantize = true,
+      quantizeMode = NativeEngine.REC_QUANT_1_4,
+      snapBeatsOverride = 1.0f
+    )
+    val snappedNote = snapCommit.updatedPatternBank[0].notes.single()
+    assertEquals(1.0f, (snappedNote.tick * 0.5f + snappedNote.shift) / 4f, 0.001f)
+    assertEquals(0f, snappedNote.shift, 0.001f)
+    assertEquals(1.0f, snapCommit.updatedAutomationClips.single().points.single().beatOffset, 0.001f)
+  }
+
+  @Test
+  fun testKoalaLaunchQuantizeAndLfoGenerator() {
+    // All 5 KoalaLaunchQuantize modes round-trip by id and quantize properly
+    assertEquals(5, com.example.audio.KoalaLaunchQuantize.entries.size)
+    com.example.audio.KoalaLaunchQuantize.entries.forEach { mode ->
+      assertEquals(mode, com.example.audio.KoalaLaunchQuantize.fromId(mode.id))
+    }
+    assertEquals(1.3f, com.example.audio.computeQuantizedLaunchBeat(1.3f, com.example.audio.KoalaLaunchQuantize.OFF, 4f), 0.001f)
+    assertEquals(1.3f, com.example.audio.computeQuantizedLaunchBeat(1.3f, com.example.audio.KoalaLaunchQuantize.AUTO_PLAY, 4f), 0.001f)
+    assertEquals(2.0f, com.example.audio.computeQuantizedLaunchBeat(1.3f, com.example.audio.KoalaLaunchQuantize.BEAT_1, 4f), 0.001f)
+    assertEquals(4.0f, com.example.audio.computeQuantizedLaunchBeat(1.3f, com.example.audio.KoalaLaunchQuantize.BAR_1, 4f), 0.001f)
+    assertEquals(8.0f, com.example.audio.computeQuantizedLaunchBeat(4.1f, com.example.audio.KoalaLaunchQuantize.SEQ_END, 8f), 0.001f)
+
+    // LFO generator — TEMPO_SYNC & HERTZ modes stay strictly inside [0, 1] and oscillate
+    val syncPts = com.example.ui.components.generateLfoAutomationPoints(
+      clipLengthBeats = 4f,
+      bpm = 120f,
+      config = com.example.ui.components.AutomationLfoConfig(
+        wave = com.example.ui.components.AutomationLfoWave.SIN,
+        rateMode = com.example.ui.components.AutomationLfoRateMode.TEMPO_SYNC,
+        syncBeats = 1f,
+        depth = 0.8f,
+        center = 0.5f
+      )
+    )
+    assertTrue("Expected multiple sync LFO points", syncPts.size >= 16)
+    assertTrue(syncPts.all { it.valueNorm in 0f..1f })
+    assertTrue((syncPts.maxOf { it.valueNorm } - syncPts.minOf { it.valueNorm }) > 0.7f)
+
+    val hzPts = com.example.ui.components.generateLfoAutomationPoints(
+      clipLengthBeats = 4f,
+      bpm = 120f,
+      config = com.example.ui.components.AutomationLfoConfig(
+        wave = com.example.ui.components.AutomationLfoWave.SQR,
+        rateMode = com.example.ui.components.AutomationLfoRateMode.HERTZ,
+        rateHz = 2.0f,
+        depth = 1.0f,
+        center = 0.5f
+      )
+    )
+    assertTrue("Expected multiple Hz LFO points", hzPts.size >= 16)
+    assertTrue(hzPts.all { it.valueNorm in 0f..1f })
+    assertEquals(0f, hzPts.first().beatOffset, 0.001f)
+    assertEquals(4f, hzPts.last().beatOffset, 0.001f)
+  }
+
+  @Test
+  fun testImportUrlClassifierAndSampleBadgeParser() {
+    assertEquals(
+      com.example.media.ImportLinkKind.DIRECT_MEDIA,
+      com.example.media.classifyImportUrl("https://cdn.example.com/drums/kick.wav")
+    )
+    assertEquals(
+      com.example.media.ImportLinkKind.DIRECT_MEDIA,
+      com.example.media.classifyImportUrl("https://cdn.example.com/loop.mp3?token=123")
+    )
+    assertEquals(
+      com.example.media.ImportLinkKind.SOUNDCLOUD_PAGE,
+      com.example.media.classifyImportUrl("https://soundcloud.com/artist/track")
+    )
+    assertEquals(
+      com.example.media.ImportLinkKind.YOUTUBE_PAGE,
+      com.example.media.classifyImportUrl("https://youtu.be/abc123")
+    )
+    assertEquals(
+      com.example.media.ImportLinkKind.BANDCAMP_PAGE,
+      com.example.media.classifyImportUrl("https://artist.bandcamp.com/track/demo")
+    )
+    assertEquals(
+      com.example.media.ImportLinkKind.INVALID,
+      com.example.media.classifyImportUrl("not-a-url")
+    )
+
+    // Filename Key / BPM badge parser
+    val loopBadge = com.example.browser.SampleInfoAnalyzer.parseFilenameBadge("Amen_Break_174BPM_Fm.wav")
+    assertNotNull(loopBadge)
+    assertFalse(loopBadge!!.isOneShot)
+    assertEquals("174 BPM", loopBadge.bpmLabel)
+    assertEquals("Fm", loopBadge.keyLabel)
+
+    val oneShotBadge = com.example.browser.SampleInfoAnalyzer.parseFilenameBadge("808_Sub_C#.wav")
+    assertNotNull(oneShotBadge)
+    assertTrue(oneShotBadge!!.isOneShot)
+    assertEquals("C#", oneShotBadge.keyLabel)
+
+    // Pure-Kotlin Goertzel musical key detector on a 440Hz sine -> "A"
+    val sr = 44100
+    val sineA4 = FloatArray(8192) { i ->
+      kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / sr).toFloat() * 0.8f
+    }
+    assertEquals("A", com.example.browser.SampleInfoAnalyzer.detectMusicalKeyLabel(sineA4, sr))
+  }
+
+  @Test
+  fun testCutGroupAndChordCheatPacks() {
+    val defaultNote = com.example.project.SequenceNote(padIndex = 0, tick = 0)
+    assertFalse("SequenceNote.isSlide must default to false", defaultNote.isSlide)
+    assertTrue("SequenceNote.isSlide copy true", defaultNote.copy(isSlide = true).isSlide)
+
+    assertEquals(com.example.ui.components.MusicalScale.DEEP_HOUSE, com.example.ui.components.MusicalScale.fromName("DEEP HOUSE"))
+    assertEquals(com.example.ui.components.MusicalScale.DRUM_AND_BASS, com.example.ui.components.MusicalScale.fromName("DNB"))
+
+    val packs = com.example.ui.components.CHORD_CHEAT_PACKS
+    assertTrue("Expected at least 5 chord cheat packs", packs.size >= 5)
+    assertTrue(packs.any { it.label == "DEEP HOUSE" })
+    assertTrue(packs.any { it.label == "DRUM & BASS" })
+    packs.forEach { pack ->
+      assertTrue("Pack ${pack.label} must not be empty", pack.chords.isNotEmpty())
+      pack.chords.forEach { chord ->
+        assertTrue("Chord ${chord.name} must contain intervals", chord.intervals.isNotEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun testGraphicsSettingsDefaultsAndHelpers() {
+    val defaults = com.example.ui.graphics.GraphicsSettings()
+    assertFalse("Developer graphics mode must default to OFF", defaults.devModeEnabled)
+    assertEquals(
+      com.example.ui.graphics.GraphicsBackend.SYSTEM_DEFAULT,
+      defaults.preferredBackend
+    )
+    assertEquals(0, defaults.targetRefreshRateHz)
+    assertEquals(com.example.ui.graphics.VisualQualityTier.FULL, defaults.qualityTier)
+    assertFalse(defaults.showFpsOverlay)
+
+    com.example.ui.graphics.GraphicsBackend.entries.forEach { b ->
+      assertEquals(b, com.example.ui.graphics.GraphicsBackend.fromId(b.id))
+    }
+    com.example.ui.graphics.VisualQualityTier.entries.forEach { t ->
+      assertEquals(t, com.example.ui.graphics.VisualQualityTier.fromId(t.id))
+    }
+
+    val modeId = com.example.ui.graphics.pickBestDisplayModeId(
+      listOf(1 to 60f, 2 to 90f, 3 to 120f),
+      targetHz = 120
+    )
+    assertEquals(3, modeId)
+    assertEquals(0, com.example.ui.graphics.pickBestDisplayModeId(listOf(1 to 60f), targetHz = 0))
+
+    val caps = com.example.ui.graphics.GraphicsCapabilities(
+      androidSdk = 34,
+      androidRelease = "14",
+      isHardwareAccelerated = true,
+      glEsVersion = "3.2",
+      hasVulkan = true,
+      vulkanHardwareLevel = 1,
+      vulkanVersionLabel = "1.3.0",
+      currentRefreshRateHz = 120f,
+      supportedRefreshRatesHz = listOf(60, 90, 120),
+      hwuiRendererProp = "skiavk",
+      packageName = "com.aistudio.padsampler.zsrhxm"
+    )
+    assertEquals("Vulkan (SkiaVK)", caps.activePipelineSummary)
+    assertTrue(caps.checkPipelineCommand().contains("dumpsys gfxinfo com.aistudio.padsampler.zsrhxm"))
+    assertTrue(caps.setRendererCommand(com.example.ui.graphics.GraphicsBackend.OPENGL_ES).contains("skiagl"))
+    assertTrue(caps.setRendererCommand(com.example.ui.graphics.GraphicsBackend.VULKAN).contains("skiavk"))
+  }
+
+  @Test
+  fun testKoalaPatternMixAndAppend() {
+    val src = com.example.project.PatternSlotConfig(
+      index = 0,
+      lengthSteps = 16,
+      notes = listOf(
+        com.example.project.SequenceNote(padIndex = 0, tick = 0, velocity = 0.9f, durationTicks = 2),
+        com.example.project.SequenceNote(padIndex = 1, tick = 8, velocity = 0.8f, durationTicks = 2)
+      )
+    )
+    val dst = com.example.project.PatternSlotConfig(
+      index = 1,
+      lengthSteps = 16,
+      notes = listOf(
+        com.example.project.SequenceNote(padIndex = 0, tick = 0, velocity = 1.0f, durationTicks = 2),
+        com.example.project.SequenceNote(padIndex = 2, tick = 16, velocity = 0.7f, durationTicks = 2)
+      )
+    )
+
+    // Mix: overlays notes in place, preserves max length, deduplicates identical pad+tick hits
+    val mixed = com.example.ui.components.PatternBankUtils.mixPatternSlots(src, dst)
+    assertEquals(1, mixed.index)
+    assertEquals(16, mixed.lengthSteps)
+    assertEquals(3, mixed.notes.size)
+    assertTrue(mixed.notes.any { it.padIndex == 1 && it.tick == 8 })
+    assertTrue(mixed.notes.any { it.padIndex == 2 && it.tick == 16 })
+
+    // Add to end: appends source immediately after dst (16 steps = 32 ticks offset)
+    val appended = com.example.ui.components.PatternBankUtils.appendPatternSlot(src, dst)
+    assertEquals(1, appended.index)
+    assertEquals(32, appended.lengthSteps)
+    assertEquals(4, appended.notes.size)
+    assertTrue(appended.notes.any { it.padIndex == 0 && it.tick == 32 })
+    assertTrue(appended.notes.any { it.padIndex == 1 && it.tick == 40 })
+  }
+
+  @Test
+  fun testPerformanceSchedulerHyperFocusFreezer() {
+    val scheduler = com.example.core.PerformanceScheduler
+    try {
+      scheduler.setPopupBoostActive(false)
+      scheduler.setHeavyGestureActive(false)
+      scheduler.setLowPowerTheme(false)
+      scheduler.setWorkspace(com.example.core.ActiveWorkspace.PIANO_ROLL)
+
+      // OFF state: nothing frozen, balanced label, normal background intervals
+      scheduler.setHyperFocusEnabled(false)
+      assertFalse(scheduler.shouldFreezeWorkspace(com.example.core.ActiveWorkspace.MIXER))
+      assertEquals("PIANO ROLL • balanceado", scheduler.focusStatusLabel())
+      assertEquals(280L, scheduler.subsystemIntervalMs(com.example.core.ActiveWorkspace.MIXER, isPlaying = true))
+      assertTrue(scheduler.shouldPollAutomation(isPlaying = true, hasAutoClips = true))
+      assertTrue(scheduler.allowAmbientEffects(com.example.core.ActiveWorkspace.PADS, lowPower = false))
+
+      // ON state: inactive workspaces frozen, deep sleep intervals, animated bg & ambient effects off
+      scheduler.setHyperFocusEnabled(true)
+      assertFalse(scheduler.shouldFreezeWorkspace(com.example.core.ActiveWorkspace.PIANO_ROLL))
+      assertTrue(scheduler.shouldFreezeWorkspace(com.example.core.ActiveWorkspace.MIXER))
+      assertTrue(scheduler.shouldFreezeWorkspace(com.example.core.ActiveWorkspace.BROWSER))
+      assertEquals("PIANO ROLL • resto em freezer", scheduler.focusStatusLabel())
+      assertEquals(900L, scheduler.subsystemIntervalMs(com.example.core.ActiveWorkspace.MIXER, isPlaying = true))
+      assertEquals(1500L, scheduler.subsystemIntervalMs(com.example.core.ActiveWorkspace.MIXER, isPlaying = false))
+      assertEquals(400L, scheduler.telemetryIntervalMs(com.example.core.ActiveWorkspace.BROWSER, isPlaying = true))
+      assertEquals(280L, scheduler.telemetryIntervalMs(com.example.core.ActiveWorkspace.PADS, isPlaying = false))
+      assertTrue(scheduler.shouldPauseAnimatedBackground(com.example.core.ActiveWorkspace.PADS, lowPower = false))
+      assertFalse(scheduler.allowAmbientEffects(com.example.core.ActiveWorkspace.PADS, lowPower = false))
+      assertFalse(scheduler.shouldPollAutomation(isPlaying = true, hasAutoClips = true))
+
+      // Heavy gesture under Hyperfocus stretches telemetry interval
+      scheduler.setHeavyGestureActive(true)
+      assertEquals(220L, scheduler.telemetryIntervalMs(com.example.core.ActiveWorkspace.PADS, isPlaying = true))
+      scheduler.setHeavyGestureActive(false)
+
+      // Focused Pads still polls automation
+      scheduler.setWorkspace(com.example.core.ActiveWorkspace.PADS)
+      assertEquals("PADS • resto em freezer", scheduler.focusStatusLabel())
+      assertTrue(scheduler.shouldPollAutomation(isPlaying = true, hasAutoClips = true))
+
+      // Popup boost unfreezes target workspace temporarily
+      scheduler.setPopupBoostActive(true)
+      assertFalse(scheduler.shouldFreezeWorkspace(com.example.core.ActiveWorkspace.MIXER))
+      assertTrue(scheduler.shouldPollAutomation(isPlaying = true, hasAutoClips = true))
+    } finally {
+      scheduler.setPopupBoostActive(false)
+      scheduler.setHeavyGestureActive(false)
+      scheduler.setLowPowerTheme(false)
+      scheduler.setHyperFocusEnabled(false)
+      scheduler.setWorkspace(com.example.core.ActiveWorkspace.PADS)
+    }
+  }
+
+  @Test
+  fun testPresentationTimeNormalizerRebasesUptime() {
+    val normalizer = com.example.media.PresentationTimeNormalizer(
+      nominalStepUs = 16_667L,
+      maxStepJumpUs = 5_000_000L
+    )
+    // Simulate a device booted for 55 hours (CLOCK_MONOTONIC raw timestamp)
+    val fiftyFiveHoursUs = 55L * 3600L * 1_000_000L
+    assertEquals(0L, normalizer.normalize(fiftyFiveHoursUs))
+    assertEquals(16_667L, normalizer.normalize(fiftyFiveHoursUs + 16_667L))
+    assertEquals(33_334L, normalizer.normalize(fiftyFiveHoursUs + 33_334L))
+
+    // Backwards timestamp re-anchors smoothly by nominalStepUs (33_334 + 16_667 = 50_001)
+    assertEquals(50_001L, normalizer.normalize(fiftyFiveHoursUs + 10_000L))
+
+    // Huge clock jump (+2 hours) must re-anchor and advance by nominal step instead of inflating duration
+    val twoHoursUs = 2L * 3600L * 1_000_000L
+    assertEquals(50_001L + 16_667L, normalizer.normalize(fiftyFiveHoursUs + twoHoursUs))
+
+    // Reset allows next session to start cleanly at 0 us
+    normalizer.reset()
+    assertEquals(0L, normalizer.normalize(999_999_999_999L))
+  }
+
+  @Test
+  fun testAdaptiveUiScaleDpiAndIconOnlyTheme() {
+    // 1080px phone at 3.0 density (= 360dp wide): max scale for >= 320dp is 360 / 320 = 1.125f
+    val phoneScale = com.example.ui.theme.computeAdaptiveUiScaleDpi(
+      requestedScale = 1.35f,
+      screenWidthPx = 1080,
+      baseDensity = 3.0f,
+      minLogicalWidthDp = 320f
+    )
+    assertEquals(1.125f, phoneScale, 0.001f)
+
+    // Wide tablet (1600px at 2.0 density = 800dp): allows full 1.35f scale
+    val tabletScale = com.example.ui.theme.computeAdaptiveUiScaleDpi(
+      requestedScale = 1.35f,
+      screenWidthPx = 1600,
+      baseDensity = 2.0f,
+      minLogicalWidthDp = 320f
+    )
+    assertEquals(1.35f, tabletScale, 0.001f)
+
+    // Invalid dimensions fall back safely to standard clamp
+    assertEquals(1.20f, com.example.ui.theme.computeAdaptiveUiScaleDpi(1.20f, 0, 0f), 0.001f)
+
+    // iconOnlyUi defaults to false and propagates when enabled
+    val defaultTokens = com.example.ui.theme.resolveVisualTokens(
+      com.example.ui.theme.AppThemeStyle.WINDOWS_PHONE_8,
+      com.example.ui.theme.Wp8Accent.COBALT,
+      liveTilesEnabled = true
+    )
+    assertFalse(defaultTokens.iconOnlyUi)
+    val iconTokens = com.example.ui.theme.resolveVisualTokens(
+      com.example.ui.theme.AppThemeStyle.WINDOWS_PHONE_8,
+      com.example.ui.theme.Wp8Accent.COBALT,
+      liveTilesEnabled = true,
+      iconOnlyUi = true
+    )
+    assertTrue(iconTokens.iconOnlyUi)
+  }
+
+  @Test
+  fun testSmoothPlayheadPllAndWrap() {
+    // Smooth extrapolation + gentle pull toward audio engine position
+    val p1 = com.example.ui.components.advanceSmoothPlayhead(
+      current = 4.00f,
+      enginePos = 4.10f,
+      dtSec = 1f / 60f,
+      ratePerSec = 8f,
+      wrapLength = 16f,
+      snapThreshold = 1.5f,
+      pullGain = 0.30f
+    )
+    assertTrue(p1 > 4.10f && p1 < 4.15f)
+
+    // Large seek jump snaps cleanly instead of drifting slowly
+    val jumped = com.example.ui.components.advanceSmoothPlayhead(
+      current = 2.0f,
+      enginePos = 12.0f,
+      dtSec = 1f / 60f,
+      ratePerSec = 8f,
+      wrapLength = 16f,
+      snapThreshold = 1.5f
+    )
+    assertEquals(12.0f, jumped, 0.0001f)
+
+    // Seamless wrap across pattern loop boundary (15.95 -> ~0.08)
+    val wrapped = com.example.ui.components.advanceSmoothPlayhead(
+      current = 15.95f,
+      enginePos = 0.08f,
+      dtSec = 1f / 60f,
+      ratePerSec = 8f,
+      wrapLength = 16f,
+      snapThreshold = 1.5f,
+      pullGain = 0.30f
+    )
+    assertTrue(wrapped in 0f..0.2f)
   }
 }
 

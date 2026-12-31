@@ -38,7 +38,9 @@ import com.example.project.ProjectManager
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.BgScaleMode
 import com.example.ui.theme.LocalPadForgeVisuals
+import com.example.ui.theme.MaterialYouSeed
 import com.example.ui.theme.Wp8Accent
+import com.example.ui.theme.xperiaSkeuomorphicBevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,6 +96,9 @@ fun StudioMixdownTab(
     onSelectBgScaleMode: (BgScaleMode) -> Unit = {},
     onChangeBgDimAlpha: (Float) -> Unit = {},
     onClearWallpaper: () -> Unit = {},
+    materialYouEnabled: Boolean = false,
+    materialYouSeed: MaterialYouSeed? = null,
+    onToggleMaterialYou: (Boolean) -> Unit = {},
     activeProjectId: String = "default",
     projectRefreshKey: Int = 0,
     onSaveNamedProject: (String) -> Unit = {},
@@ -101,6 +106,9 @@ fun StudioMixdownTab(
     onDeleteNamedProject: (ProjectManager.ProjectEntryInfo) -> Unit = {},
     selectedPadLabel: String = "PAD 1",
     onConsolidatePatternToPad: ((slotIdx: Int, mode: ConsolidationMode) -> Unit)? = null,
+    customRenderDirLabel: String? = null,
+    onPickRenderFolder: (() -> Unit)? = null,
+    onClearRenderFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
@@ -454,6 +462,52 @@ fun StudioMixdownTab(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black
                                 )
+                            }
+                        }
+                    }
+
+                    if (onPickRenderFolder != null) {
+                        DawParamLabel("PASTA DE RENDER")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                    .background(v.bgPrimary)
+                                    .border(1.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                    .clickable(enabled = !isRendering) { onPickRenderFolder() }
+                                    .padding(horizontal = 10.dp)
+                                    .testTag("mixdown_pick_folder_btn"),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = customRenderDirLabel?.takeIf { it.isNotBlank() } ?: "PADRAO (ESCOLHER PASTA...)",
+                                    color = if (!customRenderDirLabel.isNullOrBlank()) v.accentPrimary else v.textSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!customRenderDirLabel.isNullOrBlank() && onClearRenderFolder != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                        .background(v.bgPrimary)
+                                        .border(1.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                        .clickable(enabled = !isRendering) { onClearRenderFolder() }
+                                        .padding(horizontal = 8.dp)
+                                        .testTag("mixdown_clear_folder_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("X", color = v.accentRecord, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                }
                             }
                         }
                     }
@@ -1088,6 +1142,14 @@ fun StudioMixdownTab(
                             modifier = Modifier.weight(1f).testTag("daw_theme_studio_light"),
                             onClick = { onSelectTheme(AppThemeStyle.STUDIO_LIGHT) }
                         )
+                        DawChipTile(
+                            title = "XPERIA X8",
+                            selected = currentTheme == AppThemeStyle.XPERIA_X8,
+                            enabled = true,
+                            accent = Color(0xFF2A9DF4),
+                            modifier = Modifier.weight(1f).testTag("daw_theme_xperia_x8"),
+                            onClick = { onSelectTheme(AppThemeStyle.XPERIA_X8) }
+                        )
                     }
 
                     DawParamLabel("CUSTOM WALLPAPER (PNG / JPG / GIF)")
@@ -1130,6 +1192,41 @@ fun StudioMixdownTab(
                             valueRange = 0.15f..0.90f,
                             modifier = Modifier.fillMaxWidth().testTag("daw_bg_dim_slider")
                         )
+                    }
+                    DawSwitchRow(
+                        label = "MATERIAL YOU (CORES DO FUNDO)",
+                        checked = materialYouEnabled,
+                        enabled = true,
+                        testTagName = "daw_material_you_toggle",
+                        onToggle = onToggleMaterialYou
+                    )
+                    if (materialYouEnabled && materialYouSeed != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
+                            listOf(
+                                materialYouSeed.primary,
+                                materialYouSeed.secondary,
+                                androidx.compose.ui.graphics.lerp(materialYouSeed.surfaceBase, materialYouSeed.primary, 0.28f),
+                                materialYouSeed.surfaceBase
+                            ).forEach { sw ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(sw)
+                                        .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                )
+                            }
+                            Text(
+                                text = "Harmonizando toda a UI + Sample Editor",
+                                color = v.textSecondary,
+                                fontSize = 9.sp,
+                                fontFamily = v.bodyFont
+                            )
+                        }
                     }
 
                     if (currentTheme == AppThemeStyle.WINDOWS_PHONE_8) {
@@ -1225,8 +1322,15 @@ private fun DawSectionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(v.cornerRadiusDp))
-            .background(v.bgPanel.copy(alpha = if (v.isGlass) 0.72f else 1f))
-            .border(1.dp, if (v.isGlass) Color.White.copy(alpha = 0.16f) else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+            .background(v.bgPanel.copy(alpha = if (v.isGlass && !v.isSkeuomorphic) 0.72f else 1f))
+            .let { mod ->
+                if (v.isSkeuomorphic) {
+                    with(mod) {
+                        xperiaSkeuomorphicBevel(true, v.cornerRadiusDp, glossAlpha = 0.14f)
+                    }
+                } else mod
+            }
+            .border(1.dp, if (v.isGlass) Color(0xFF8DA0B8).copy(alpha = if (v.isSkeuomorphic) 0.55f else 0.25f) else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

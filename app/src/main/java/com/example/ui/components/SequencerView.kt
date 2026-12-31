@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -63,11 +65,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -160,9 +165,18 @@ fun SequencerView(
     var showMergeDialog by remember { mutableStateOf(false) }
     var mergeSelectedIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
     var selectedAutoClipId by remember(activePatternIndex) { mutableStateOf<String?>(null) }
+    // Timeline-style GPU-only pinch-zoom for Sequencer Pattern Bank (zero relayout while pinching!)
+    var bankHeightScale by remember { mutableFloatStateOf(1.0f) }
+    var bankPinchPreviewY by remember { mutableFloatStateOf(1.0f) }
 
     val activeSlot = patternBank.getOrElse(activePatternIndex) { PatternSlotConfig(activePatternIndex) }
     val lengthSteps = activeSlot.lengthSteps.coerceIn(4, PatternBankUtils.MAX_STEPS)
+    val smoothPlayheadStepState = rememberSmoothPlayheadStep(
+        isPlaying = isPlaying,
+        fallbackStep = playheadStepFloat,
+        lengthSteps = lengthSteps,
+        bpm = bpm
+    )
     val activePatternAutos = remember(patternAutoClips, activePatternIndex) {
         patternAutoClips.filter { it.patternIndex == activePatternIndex }
     }
@@ -182,6 +196,45 @@ fun SequencerView(
             border = BorderStroke(1.dp, visuals.borderColor),
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    if (bankPinchPreviewY != 1f) {
+                        scaleY = bankPinchPreviewY
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var isPinching = false
+                        var startScale = bankHeightScale
+                        var targetScale = bankHeightScale
+                        while (true) {
+                            val evt = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressedCount = evt.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val rawZoom = evt.calculateZoom()
+                                if (rawZoom.isFinite() && kotlin.math.abs(rawZoom - 1f) > 0.004f) {
+                                    if (!isPinching) {
+                                        isPinching = true
+                                        startScale = bankHeightScale
+                                        targetScale = startScale
+                                        com.example.core.PerformanceScheduler.setHeavyGestureActive(true)
+                                    }
+                                    targetScale = (targetScale * rawZoom.coerceIn(0.84f, 1.20f)).coerceIn(0.82f, 1.48f)
+                                    bankPinchPreviewY = (targetScale / startScale.coerceAtLeast(0.5f)).coerceIn(0.65f, 1.7f)
+                                    evt.changes.forEach { if (it.pressed) it.consume() }
+                                }
+                            } else if (pressedCount == 0) {
+                                if (isPinching) {
+                                    bankPinchPreviewY = 1f
+                                    bankHeightScale = targetScale
+                                    com.example.core.PerformanceScheduler.setHeavyGestureActive(false)
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
                 .testTag("seq_pattern_bank")
         ) {
             Row(
@@ -239,8 +292,9 @@ fun SequencerView(
                                             isActive = isActive,
                                             hasNotes = hasNotes,
                                             isPlaying = isPlaying && isActive,
-                                            playheadStepFloat = playheadStepFloat,
+                                            playheadStepState = smoothPlayheadStepState,
                                             isCompactHeight = isCompactHeight,
+                                            heightScale = bankHeightScale,
                                             isDropTargetAvailable = (isPatternDragActive || isEditMode) && !isDragSrc,
                                             isDropHovered = isDropHovered,
                                             isBeingDragged = isDragSrc,
@@ -969,6 +1023,12 @@ private fun MasterRecorderConfigDialog(
                     testTag = "master_rec_cfg_quantize",
                     onToggle = { cfg = cfg.copy(autoQuantizeEvents = it) }
                 )
+                MasterRecToggleRow(
+                    label = "COUNT-IN 3s (FL STYLE)",
+                    checked = cfg.countIn3s,
+                    testTag = "master_rec_cfg_countin3s",
+                    onToggle = { cfg = cfg.copy(countIn3s = it) }
+                )
 
                 Text(
                     text = "FORMATO DE EXPORTAÇÃO",
@@ -1081,8 +1141,9 @@ private fun PatternBlockTile(
     isActive: Boolean,
     hasNotes: Boolean,
     isPlaying: Boolean,
-    playheadStepFloat: Float,
+    playheadStepState: androidx.compose.runtime.FloatState,
     isCompactHeight: Boolean,
+    heightScale: Float = 1.0f,
     isDropTargetAvailable: Boolean = false,
     isDropHovered: Boolean = false,
     isBeingDragged: Boolean = false,
@@ -1114,8 +1175,9 @@ private fun PatternBlockTile(
         else -> visuals.borderColor
     }
     val noteDotColor = if (isActive || isDropHovered) visuals.onAccentPrimary else visuals.accentPrimary
-    val visualHeight = if (isCompactHeight) 42.dp else 48.dp
-    val containerHeight = if (isCompactHeight) 50.dp else 54.dp
+    val safeScale = heightScale.coerceIn(0.82f, 1.48f)
+    val visualHeight = (if (isCompactHeight) 42f else 48f).dp * safeScale
+    val containerHeight = ((if (isCompactHeight) 50f else 54f).dp * safeScale).coerceAtLeast(48.dp)
 
     Box(
         modifier = modifier
@@ -1188,17 +1250,19 @@ private fun PatternBlockTile(
                     RoundedCornerShape(visuals.cornerRadiusDp.coerceAtLeast(4.dp))
                 )
         ) {
+            var tileInnerWidthPx by remember { mutableFloatStateOf(0f) }
+            val lenSteps = slot.lengthSteps.coerceIn(8, PatternBankUtils.MAX_STEPS)
+            val lenStepsF = lenSteps.toFloat()
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 3.dp, vertical = 3.dp)
+                    .onSizeChanged { tileInnerWidthPx = it.width.toFloat() }
             ) {
-                val lenSteps = slot.lengthSteps.coerceIn(8, PatternBankUtils.MAX_STEPS)
-                val lenStepsF = lenSteps.toFloat()
                 val maxTicks = lenStepsF * 2f
                 val rowH = (size.height / 16f).coerceAtLeast(1.8.dp.toPx())
                 val minW = 3.dp.toPx()
-                val phStrokeW = 1.8.dp.toPx()
                 val usableH = size.height - rowH
                 val slotNotes = slot.notes
                 for (i in slotNotes.indices) {
@@ -1212,16 +1276,21 @@ private fun PatternBlockTile(
                         size = Size(nw, rowH)
                     )
                 }
+            }
 
-                if (isPlaying) {
-                    val phX = (playheadStepFloat / lenStepsF).coerceIn(0f, 1f) * size.width
-                    drawLine(
-                        color = if (isActive) visuals.onAccentPrimary else visuals.accentPrimary,
-                        start = Offset(phX, 0f),
-                        end = Offset(phX, size.height),
-                        strokeWidth = phStrokeW
-                    )
-                }
+            // Isolated GPU-only playhead bar (0 note mini-map Canvas redraws per tick!)
+            if (isPlaying) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .padding(horizontal = 3.dp, vertical = 3.dp)
+                        .width(1.8.dp)
+                        .graphicsLayer {
+                            translationX = (playheadStepState.floatValue / lenStepsF).coerceIn(0f, 1f) * tileInnerWidthPx
+                        }
+                        .background(if (isActive) visuals.onAccentPrimary else visuals.accentPrimary)
+                )
             }
         }
     }

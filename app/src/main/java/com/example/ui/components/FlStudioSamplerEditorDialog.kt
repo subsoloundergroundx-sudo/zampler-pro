@@ -268,27 +268,62 @@ fun FlStudioSamplerEditorDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            // Clear Mixer Routing Badge
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(v.bgPanelElevated)
-                                    .border(1.dp, v.accentPrimary.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                    .clickable {
-                                        val nextTrk = (track.mixerTrack + 1) % 11
-                                        onUpdateTrack(track.copy(mixerTrack = nextTrk))
+                            // Real Mixer Channel / Bus Routing Selector (synced to C++ TIMELINE_PARAM_MIXER_CH)
+                            var showMixerRouteMenu by remember { mutableStateOf(false) }
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(v.bgPanelElevated)
+                                        .border(
+                                            1.dp,
+                                            if (track.mixerTrack > 0) v.accentSecondary else v.accentPrimary.copy(alpha = 0.7f),
+                                            RoundedCornerShape(4.dp)
+                                        )
+                                        .clickable { showMixerRouteMenu = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("fl_sampler_bus_badge"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (track.mixerTrack == 0) "MASTER" else "CH ${track.mixerTrack} (BUS)",
+                                        fontFamily = v.bodyFont,
+                                        color = if (track.mixerTrack > 0) v.accentSecondary else v.accentPrimary,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showMixerRouteMenu,
+                                    onDismissRequest = { showMixerRouteMenu = false },
+                                    containerColor = v.bgPopup
+                                ) {
+                                    (0..NativeEngine.NUM_MIXER_CHANNELS).forEach { idx ->
+                                        val isSelected = track.mixerTrack == idx
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (idx == 0) "MASTER (Direto)" else "CH $idx (Mixer Bus $idx)",
+                                                    fontFamily = v.bodyFont,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Black else FontWeight.Medium,
+                                                    color = if (isSelected) v.accentPrimary else v.textPrimary
+                                                )
+                                            },
+                                            onClick = {
+                                                showMixerRouteMenu = false
+                                                NativeEngine.setTimelineTrackParam(
+                                                    track.trackIndex,
+                                                    NativeEngine.TIMELINE_PARAM_MIXER_CH,
+                                                    (idx - 1).toFloat()
+                                                )
+                                                onUpdateTrack(track.copy(mixerTrack = idx))
+                                            }
+                                        )
                                     }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp)
-                                    .testTag("fl_sampler_bus_badge"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    if (track.mixerTrack == 0) "Master" else "Bus ${track.mixerTrack}",
-                                    fontFamily = v.bodyFont,
-                                    color = v.accentPrimary,
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                }
                             }
                         }
                     }

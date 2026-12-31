@@ -15,7 +15,7 @@ constexpr size_t NUM_MIXER_SLOTS = 10;
 constexpr size_t MAX_TIMELINE_TRACKS = 8;
 
 constexpr size_t MAX_CHAN_DELAY_POOL = 28;
-constexpr int32_t CHAN_DELAY_SAMPLES = 24000; // 0.5s stereo at 48kHz
+constexpr int32_t CHAN_DELAY_SAMPLES = 48000; // 1.0s stereo at 48kHz for BPM sync
 constexpr size_t MAX_CHAN_REVERB_POOL = 16;
 constexpr size_t MAX_CHAN_CHORUS_POOL = 28;
 constexpr int32_t CHAN_CHORUS_SAMPLES = 2048;
@@ -24,6 +24,7 @@ constexpr size_t MAX_CHAN_PROEQ_POOL = 16;
 constexpr size_t MAX_CHAN_OTT_POOL = 16;
 constexpr size_t MAX_CHAN_VULF_POOL = 16;
 constexpr size_t MAX_CHAN_TAPE_POOL = 16;
+constexpr size_t MAX_CHAN_EXCITER_X_POOL = 16;
 constexpr int32_t GHZ_WOBBLE_SAMPLES = 1024;
 constexpr size_t MAX_MIXER_SLOT_PARAMS = 24;
 
@@ -48,7 +49,10 @@ enum class MixerPluginType : uint8_t {
     GHZ_TUPE = 17,
     PUNCHER = 18,
     TRANSIENT_STEREO = 19,
-    KARBURATOR = 20
+    KARBURATOR = 20,
+    EXCITER_X = 21,
+    SUPER_COMP = 22,
+    TRANSIENT_SHAPE = 23
 };
 
 inline float clampFloat(float v, float lo, float hi) noexcept {
@@ -56,7 +60,36 @@ inline float clampFloat(float v, float lo, float hi) noexcept {
 }
 
 inline float sanitizeFloat(float v) noexcept {
-    return (std::abs(v) < 1e-18f) ? 0.0f : v;
+    return (std::isfinite(v) && std::abs(v) >= 1e-18f) ? v : 0.0f;
+}
+
+// 14 musical note divisions matching Kotlin BPM_SYNC_DIV_LABELS:
+// 0:1/1, 1:1/2, 2:1/2D, 3:1/2T, 4:1/4, 5:1/4D, 6:1/4T, 7:1/8, 8:1/8D, 9:1/8T, 10:1/16, 11:1/16D, 12:1/16T, 13:1/32
+inline float bpmNoteDivisionBeats(int divIdx) noexcept {
+    static constexpr float kBeats[14] = {
+        4.0f,         // 1/1
+        2.0f,         // 1/2
+        3.0f,         // 1/2D
+        4.0f / 3.0f,  // 1/2T
+        1.0f,         // 1/4
+        1.5f,         // 1/4D
+        2.0f / 3.0f,  // 1/4T
+        0.5f,         // 1/8
+        0.75f,        // 1/8D
+        1.0f / 3.0f,  // 1/8T
+        0.25f,        // 1/16
+        0.375f,       // 1/16D
+        1.0f / 6.0f,  // 1/16T
+        0.125f        // 1/32
+    };
+    const int idx = (divIdx < 0) ? 0 : ((divIdx > 13) ? 13 : divIdx);
+    return kBeats[idx];
+}
+
+inline float bpmSyncSecondsFromNorm(float pDivNorm, float projectBpm) noexcept {
+    const float safeBpm = clampFloat(projectBpm, 40.0f, 300.0f);
+    const int divIdx = static_cast<int>(std::round(clampFloat(pDivNorm, 0.0f, 1.0f) * 13.0f));
+    return (60.0f / safeBpm) * bpmNoteDivisionBeats(divIdx);
 }
 
 // =============================================================================
@@ -713,14 +746,21 @@ struct ChannelDelayPoolItem {
 
     inline void processBlock(float* buf, int32_t frames,
                              float pTime, float pFb, float pTone, float pWet,
-                             float sr, float alpha) noexcept {
+                             float sr, float alpha,
+                             float pSync = 0.0f, float pDiv = 0.538f, float projectBpm = 120.0f) noexcept {
+        const bool bpmSync = (pSync >= 0.5f);
+        const float syncedSec = bpmSync ? bpmSyncSecondsFromNorm(pDiv, projectBpm) : (0.01f + pTime * 0.94f);
+        const float targetTimeNorm = bpmSync
+            ? clampFloat((syncedSec - 0.01f) / 0.94f, 0.0f, 1.0f)
+            : clampFloat(pTime, 0.0f, 1.0f);
+
         for (int32_t i = 0; i < frames; ++i) {
-            sTime += (pTime - sTime) * alpha;
+            sTime += (targetTimeNorm - sTime) * alpha;
             sFb   += (pFb   - sFb)   * alpha;
             sTone += (pTone - sTone) * alpha;
             sWet  += (pWet  - sWet)  * alpha;
 
-            float delaySec = 0.01f + sTime * 0.47f; // 10ms .. 480ms
+            float delaySec = 0.01f + sTime * 0.94f; // 10ms .. 950ms (covers BPM sync divisions)
             float delaySamps = clampFloat(delaySec * sr, 1.0f, static_cast<float>(CHAN_DELAY_SAMPLES - 2));
             float fb = clampFloat(sFb * 0.85f, 0.0f, 0.85f);
             float toneCoeff = 0.08f + clampFloat(sTone, 0.0f, 1.0f) * 0.90f;
@@ -875,6 +915,11 @@ struct ChannelSidechainPoolItem {
 
     float smoothThresh{0.45f};
     float smoothDepth{0.75f};
+    float smoothMask{0.0f};
+    float corrXy{0.0f}, corrXx{0.0f}, corrYy{0.0f};
+    float autoPolSign{1.0f};
+    // Subtle phase-alignment allpass for DUCK mode so target locks in phase with key trigger
+    ZdfCrossoverLp keyAlignAp;
 
     // Telemetry read lock-free by UI visualizer
     std::atomic<float> meterKeyPeak{0.0f};
@@ -884,6 +929,8 @@ struct ChannelSidechainPoolItem {
     std::atomic<float> meterModeIdx{0.0f};
     std::atomic<float> meterKeyActive{0.0f};
     std::atomic<float> meterThreshNorm{0.45f};
+    std::atomic<float> meterPhaseCorr{1.0f};   // -1..+1 live correlation (key vs target)
+    std::atomic<float> meterMaskGr{0.0f};      // 0..1 live spectral mask depth in DUCK mode
 
     // Legacy compatibility fields mirrored for slot.meterValues[0..4]
     float meterBroad{0.0f};
@@ -905,10 +952,14 @@ struct ChannelSidechainPoolItem {
         keyX1.reset(); keyX2.reset(); keyX3.reset();
         tgtX1.reset(); tgtX2.reset(); tgtX3.reset();
         apB0_2.reset(); apB0_3.reset(); apB1_3.reset();
+        keyAlignAp.reset();
         broadEnvDb = -90.0f;
         holdCounterSec = 0.0f;
         smoothGrLin = 1.0f;
         broadTgtAvgEnv = 0.0f;
+        corrXy = corrXx = corrYy = 0.0f;
+        autoPolSign = 1.0f;
+        smoothMask = 0.0f;
         for (int b = 0; b < 4; ++b) {
             bandKeyEnv[b] = 0.0f;
             bandTgtEnv[b] = 0.0f;
@@ -923,6 +974,8 @@ struct ChannelSidechainPoolItem {
         meterModeIdx.store(0.0f, std::memory_order_relaxed);
         meterKeyActive.store(0.0f, std::memory_order_relaxed);
         meterThreshNorm.store(0.45f, std::memory_order_relaxed);
+        meterPhaseCorr.store(1.0f, std::memory_order_relaxed);
+        meterMaskGr.store(0.0f, std::memory_order_relaxed);
         smoothThresh = 0.55f;
         smoothDepth = 0.80f;
         cachedSr = 0.0f;
@@ -939,11 +992,16 @@ struct ChannelSidechainPoolItem {
                              float pRel,
                              float pMode,
                              float sr,
-                             float alpha) noexcept {
-        // 0 = DUCK (pure broadband), 1 = SOOTHE (dynamic resonance suppressor), 2 = GULLFOSS (adaptive perceptual EQ)
+                             float alpha,
+                             float pPhase = 0.5f,
+                             float pMask = 0.0f) noexcept {
+        // 0 = DUCK (broadband + optional phase sync & spectral mask), 1 = SOOTHE, 2 = GULLFOSS
         const int mode = (pMode < 0.25f) ? 0 : ((pMode < 0.75f) ? 1 : 2);
         const bool isSoothe = (mode == 1);
         const bool isGullfoss = (mode == 2);
+        // pPhase: 0.0 = OFF, 0.5 = PHASE ALIGN (auto-polarity + phase match), 1.0 = ALIGN + INV (180 deg)
+        const int phaseMode = (pPhase < 0.25f) ? 0 : ((pPhase < 0.75f) ? 1 : 2);
+        const float targetMask = clampFloat(pMask, 0.0f, 1.0f);
 
         if (sr != cachedSr) {
             cachedSr = sr;
@@ -977,29 +1035,49 @@ struct ChannelSidechainPoolItem {
         float blkKeyPk = 0.0f;
         float blkOutPk = 0.0f;
         float blkBroadGr = 0.0f;
+        float blkMaskGr = 0.0f;
         float blkBandDelta[4]{0.0f, 0.0f, 0.0f, 0.0f};
+        constexpr float kCorrC = 0.004f;
 
         for (int32_t i = 0; i < frames; ++i) {
             smoothThresh += (pThresh - smoothThresh) * alpha;
             smoothDepth  += (pDepth  - smoothDepth)  * alpha;
+            smoothMask   += (targetMask - smoothMask) * alpha;
 
             // Higher SENS/THRESH knob = lower dB threshold (-2dB -> -44dB) = triggers easier!
             const float threshDb = -2.0f - clampFloat(smoothThresh, 0.0f, 1.0f) * 42.0f;
             const float depth = clampFloat(smoothDepth, 0.0f, 1.0f);
 
-            const float inL = tgtBuf[i * 2];
-            const float inR = tgtBuf[i * 2 + 1];
+            const float inL = sanitizeFloat(tgtBuf[i * 2]);
+            const float inR = sanitizeFloat(tgtBuf[i * 2 + 1]);
 
             // External key if routed & active; SOOTHE / GULLFOSS naturally self-analyze target when no external key
-            const float kL = (hasKeySignal && keyBuf) ? keyBuf[i * 2] : ((mode != 0) ? inL : 0.0f);
-            const float kR = (hasKeySignal && keyBuf) ? keyBuf[i * 2 + 1] : ((mode != 0) ? inR : 0.0f);
+            const float kL = (hasKeySignal && keyBuf) ? sanitizeFloat(keyBuf[i * 2]) : ((mode != 0) ? inL : 0.0f);
+            const float kR = (hasKeySignal && keyBuf) ? sanitizeFloat(keyBuf[i * 2 + 1]) : ((mode != 0) ? inR : 0.0f);
             const float kPeak = std::max(std::abs(kL), std::abs(kR));
             if (kPeak > blkKeyPk) blkKeyPk = kPeak;
 
+            // Live mono phase correlation between incoming key and target (used by Phase Sync & UI badge)
+            if (hasKeySignal && mode == 0) {
+                const float kMono = 0.5f * (kL + kR);
+                const float tMono = 0.5f * (inL + inR);
+                corrXy = sanitizeFloat(corrXy + (kMono * tMono - corrXy) * kCorrC);
+                corrXx = sanitizeFloat(corrXx + (kMono * kMono - corrXx) * kCorrC);
+                corrYy = sanitizeFloat(corrYy + (tMono * tMono - corrYy) * kCorrC);
+                const float denom = std::sqrt(std::max(1e-12f, corrXx * corrYy));
+                const float corr = clampFloat(corrXy / denom, -1.0f, 1.0f);
+                // Smooth polarity lock when PHASE ALIGN is enabled and strong anti-phase overlap occurs
+                const float desiredSign = (phaseMode == 2) ? -1.0f : ((phaseMode == 1 && corr < -0.28f && kPeak > 0.02f) ? -1.0f : 1.0f);
+                autoPolSign += (desiredSign - autoPolSign) * 0.008f;
+            } else {
+                const float desiredSign = (phaseMode == 2) ? -1.0f : 1.0f;
+                autoPolSign += (desiredSign - autoPolSign) * 0.008f;
+            }
+
             if (mode == 0) {
                 // =============================================================
-                // Pure Broadband DUCK mode (zero filtering, zero phase smear)
-                // True dB-domain gain computer + 18ms punch hold for tight pumping
+                // DUCK mode with Phase Alignment (auto-polarity + phase-matched allpass)
+                // and optional Trackspacer-style 4-band Spectral Masking (smoothMask > 0)
                 // =============================================================
                 const float kDb = (kPeak > 1e-5f) ? (20.0f * std::log10(kPeak)) : -90.0f;
                 if (kDb > broadEnvDb) {
@@ -1015,7 +1093,6 @@ struct ChannelSidechainPoolItem {
                 float grDb = 0.0f;
                 if (broadEnvDb > threshDb && depth > 0.001f) {
                     const float overDb = broadEnvDb - threshDb;
-                    // High musical ducking ratio (up to 16:1 at 100% depth) with soft 3dB knee
                     const float kneeOver = (overDb < 3.0f) ? (overDb * overDb / 6.0f) : (overDb - 1.5f);
                     const float maxDuckDb = 30.0f * depth;
                     grDb = -clampFloat(kneeOver * (0.65f + depth * 1.15f), 0.0f, maxDuckDb);
@@ -1024,18 +1101,86 @@ struct ChannelSidechainPoolItem {
                 const float gSmoothC = (targetGain < smoothGrLin) ? std::max(attCoeff, 0.08f) : std::max(relCoeff, 0.015f);
                 smoothGrLin = sanitizeFloat(smoothGrLin + (targetGain - smoothGrLin) * gSmoothC);
 
-                const float outL = inL * smoothGrLin;
-                const float outR = inR * smoothGrLin;
-                tgtBuf[i * 2] = outL;
-                tgtBuf[i * 2 + 1] = outR;
-
-                const float oPk = std::max(std::abs(outL), std::abs(outR));
-                if (oPk > blkOutPk) blkOutPk = oPk;
-                const float grNorm = clampFloat(1.0f - smoothGrLin, 0.0f, 1.0f);
-                if (grNorm > blkBroadGr) blkBroadGr = grNorm;
-                for (int b = 0; b < 4; ++b) {
-                    if (grNorm > std::abs(blkBandDelta[b])) blkBandDelta[b] = -grNorm;
+                // Phase-aligned polarity & low-end group-delay match when enabled
+                float drySigL = inL * autoPolSign;
+                float drySigR = inR * autoPolSign;
+                if (phaseMode >= 1 && smoothMask <= 0.005f) {
+                    // Exact-flat 180Hz LR2 allpass aligns sub/kick crossover phase without altering magnitude
+                    keyAlignAp.allpass(drySigL, drySigR, a1_1, a2_1, a3_1, kLr2Damp, drySigL, drySigR);
                 }
+
+                float procL = drySigL;
+                float procR = drySigR;
+
+                if (smoothMask > 0.005f && hasKeySignal) {
+                    // Trackspacer-style spectral mask carving across the 4 phase-aligned LR2 bands
+                    float tb0L, thi1L, tb0R, thi1R;
+                    tgtX1.split(drySigL, drySigR, a1_1, a2_1, a3_1, kLr2Damp, tb0L, thi1L, tb0R, thi1R);
+                    float tb1L, thi2L, tb1R, thi2R;
+                    tgtX2.split(thi1L, thi1R, a1_2, a2_2, a3_2, kLr2Damp, tb1L, thi2L, tb1R, thi2R);
+                    float tb2L, tb3L, tb2R, tb3R;
+                    tgtX3.split(thi2L, thi2R, a1_3, a2_3, a3_3, kLr2Damp, tb2L, tb3L, tb2R, tb3R);
+
+                    float b0ApL, b0ApR, b0FinalL, b0FinalR, b1FinalL, b1FinalR;
+                    apB0_2.allpass(tb0L, tb0R, a1_2, a2_2, a3_2, kLr2Damp, b0ApL, b0ApR);
+                    apB0_3.allpass(b0ApL, b0ApR, a1_3, a2_3, a3_3, kLr2Damp, b0FinalL, b0FinalR);
+                    apB1_3.allpass(tb1L, tb1R, a1_3, a2_3, a3_3, kLr2Damp, b1FinalL, b1FinalR);
+
+                    float kb0L, khi1L, kb0R, khi1R;
+                    keyX1.split(kL, kR, a1_1, a2_1, a3_1, kLr2Damp, kb0L, khi1L, kb0R, khi1R);
+                    float kb1L, khi2L, kb1R, khi2R;
+                    keyX2.split(khi1L, khi1R, a1_2, a2_2, a3_2, kLr2Damp, kb1L, khi2L, kb1R, khi2R);
+                    float kb2L, kb3L, kb2R, kb3R;
+                    keyX3.split(khi2L, khi2R, a1_3, a2_3, a3_3, kLr2Damp, kb2L, kb3L, kb2R, kb3R);
+
+                    const float kBandPk[4] = {
+                        std::max(std::abs(kb0L), std::abs(kb0R)),
+                        std::max(std::abs(kb1L), std::abs(kb1R)),
+                        std::max(std::abs(kb2L), std::abs(kb2R)),
+                        std::max(std::abs(kb3L), std::abs(kb3R))
+                    };
+                    const float refThresh = std::pow(10.0f, threshDb * 0.05f);
+                    float maxBandCut = 0.0f;
+                    float gMask[4];
+                    for (int b = 0; b < 4; ++b) {
+                        const float kc = (kBandPk[b] > bandKeyEnv[b]) ? attCoeff : relCoeff;
+                        bandKeyEnv[b] = sanitizeFloat(bandKeyEnv[b] + (kBandPk[b] - bandKeyEnv[b]) * kc);
+                        const float excess = std::max(0.0f, bandKeyEnv[b] - refThresh);
+                        const float cutRatio = excess / std::max(0.025f, bandKeyEnv[b] + refThresh * 0.35f);
+                        const float cutDb = -clampFloat(cutRatio * 20.0f * depth * smoothMask, 0.0f, 18.0f * smoothMask);
+                        const float tgtG = std::pow(10.0f, cutDb * 0.05f);
+                        bandSmoothGain[b] = sanitizeFloat(bandSmoothGain[b] + (tgtG - bandSmoothGain[b]) * 0.045f);
+                        gMask[b] = bandSmoothGain[b];
+                        const float cNorm = clampFloat(1.0f - gMask[b], 0.0f, 1.0f);
+                        if (cNorm > maxBandCut) maxBandCut = cNorm;
+                        if (cNorm > std::abs(blkBandDelta[b])) blkBandDelta[b] = -cNorm;
+                    }
+                    if (maxBandCut > blkMaskGr) blkMaskGr = maxBandCut;
+
+                    const float maskL = b0FinalL * gMask[0] + b1FinalL * gMask[1] + tb2L * gMask[2] + tb3L * gMask[3];
+                    const float maskR = b0FinalR * gMask[0] + b1FinalR * gMask[1] + tb2R * gMask[2] + tb3R * gMask[3];
+
+                    // Blend cleanly from broadband duck (mask=0) into spectral key mask carving (mask=1)
+                    const float broadAmt = 1.0f - smoothMask * 0.72f;
+                    const float duckFactor = 1.0f - (1.0f - smoothGrLin) * broadAmt;
+                    procL = maskL * duckFactor;
+                    procR = maskR * duckFactor;
+                } else {
+                    procL = drySigL * smoothGrLin;
+                    procR = drySigR * smoothGrLin;
+                    const float grNormOnly = clampFloat(1.0f - smoothGrLin, 0.0f, 1.0f);
+                    for (int b = 0; b < 4; ++b) {
+                        if (grNormOnly > std::abs(blkBandDelta[b])) blkBandDelta[b] = -grNormOnly;
+                    }
+                }
+
+                tgtBuf[i * 2] = sanitizeFloat(procL);
+                tgtBuf[i * 2 + 1] = sanitizeFloat(procR);
+
+                const float oPk = std::max(std::abs(procL), std::abs(procR));
+                if (oPk > blkOutPk) blkOutPk = oPk;
+                const float grNorm = clampFloat(std::max(1.0f - smoothGrLin, blkMaskGr), 0.0f, 1.0f);
+                if (grNorm > blkBroadGr) blkBroadGr = grNorm;
             } else {
                 // =============================================================
                 // Exact-Flat LR2 4-Band Phase-Aligned Split (0.000 dB ripple!)
@@ -1091,9 +1236,6 @@ struct ChannelSidechainPoolItem {
                 for (int b = 0; b < 4; ++b) {
                     float deltaDb = 0.0f;
                     if (isSoothe) {
-                        // SOOTHE2-style dynamic resonance tamer:
-                        // When keyed externally: carve target bands colliding with key.
-                        // When self-keyed (Master): only tame bands sticking sharply ABOVE the track's own average!
                         const float ref = hasKeySignal
                             ? std::pow(10.0f, threshDb * 0.05f)
                             : std::max(0.015f, broadTgtAvgEnv * kPerceptRef[b] * (1.55f - smoothThresh * 0.85f));
@@ -1103,16 +1245,12 @@ struct ChannelSidechainPoolItem {
                             deltaDb = -clampFloat(ratio * (14.0f * depth), 0.0f, 12.0f * depth);
                         }
                     } else if (isGullfoss) {
-                        // GULLFOSS-style adaptive perceptual EQ:
-                        // Gently RECOVERS masked/quiet bands (+dB) and TAMES dominant/harsh bands (-dB)
                         const float targetLvl = std::max(0.008f, broadTgtAvgEnv * kPerceptRef[b]);
                         if (broadTgtAvgEnv > 0.008f && depth > 0.001f) {
                             const float ratio = clampFloat(bandTgtEnv[b] / targetLvl, 0.25f, 4.0f);
                             const float errDb = 20.0f * std::log10(ratio);
-                            // Bias shifts recover vs tame sensitivity smoothly around 0 dB
                             const float biasShift = (smoothThresh - 0.5f) * 4.0f;
                             const float balanced = clampFloat(-(errDb - biasShift) * 0.42f * depth, -6.5f * depth, 5.5f * depth);
-                            // Gentle deadzone prevents busy EQ pumping on already-balanced mixes
                             deltaDb = (std::abs(balanced) < 0.35f) ? 0.0f : balanced;
                         }
                     }
@@ -1128,8 +1266,8 @@ struct ChannelSidechainPoolItem {
 
                 const float outL = b0FinalL * gBand[0] + b1FinalL * gBand[1] + tb2L * gBand[2] + tb3L * gBand[3];
                 const float outR = b0FinalR * gBand[0] + b1FinalR * gBand[1] + tb2R * gBand[2] + tb3R * gBand[3];
-                tgtBuf[i * 2] = outL;
-                tgtBuf[i * 2 + 1] = outR;
+                tgtBuf[i * 2] = sanitizeFloat(outL);
+                tgtBuf[i * 2 + 1] = sanitizeFloat(outR);
 
                 const float oPk = std::max(std::abs(outL), std::abs(outR));
                 if (oPk > blkOutPk) blkOutPk = oPk;
@@ -1140,6 +1278,9 @@ struct ChannelSidechainPoolItem {
         // Smooth telemetry outputs
         const float prevKey = meterKeyPeak.load(std::memory_order_relaxed);
         const float prevOut = meterOutPeak.load(std::memory_order_relaxed);
+        const float prevMask = meterMaskGr.load(std::memory_order_relaxed);
+        const float denom = std::sqrt(std::max(1e-12f, corrXx * corrYy));
+        const float liveCorr = hasKeySignal ? clampFloat((corrXy / denom) * (autoPolSign >= 0.0f ? 1.0f : -1.0f), -1.0f, 1.0f) : 1.0f;
         meterKeyPeak.store(std::max(clampFloat(blkKeyPk, 0.0f, 1.5f), prevKey * 0.80f), std::memory_order_relaxed);
         meterOutPeak.store(std::max(clampFloat(blkOutPk, 0.0f, 1.5f), prevOut * 0.84f), std::memory_order_relaxed);
         meterBroad = std::max(blkBroadGr, meterBroad * 0.82f);
@@ -1147,6 +1288,8 @@ struct ChannelSidechainPoolItem {
         meterModeIdx.store(static_cast<float>(mode), std::memory_order_relaxed);
         meterKeyActive.store((hasKeySignal || mode != 0) ? 1.0f : 0.0f, std::memory_order_relaxed);
         meterThreshNorm.store(clampFloat(smoothThresh, 0.0f, 1.0f), std::memory_order_relaxed);
+        meterPhaseCorr.store(liveCorr, std::memory_order_relaxed);
+        meterMaskGr.store(std::max(clampFloat(blkMaskGr, 0.0f, 1.0f), prevMask * 0.82f), std::memory_order_relaxed);
 
         for (int b = 0; b < 4; ++b) {
             const float prevD = meterBandDelta[b].load(std::memory_order_relaxed);

@@ -142,6 +142,13 @@ fun SmartBpmFitDialog(
                             fontSize = 18.sp,
                             color = v.textPrimary
                         )
+                        val stabPct = (pending.analysis.stability * 100f).toInt().coerceIn(0, 99)
+                        Text(
+                            text = "1.1 @ %.2fs • Stab %d%%".format(pending.analysis.phaseOffsetSec, stabPct),
+                            fontFamily = v.bodyFont,
+                            fontSize = 8.sp,
+                            color = v.accentSecondary.copy(alpha = 0.85f)
+                        )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(

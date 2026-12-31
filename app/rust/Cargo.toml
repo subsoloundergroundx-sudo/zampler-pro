@@ -5,6 +5,7 @@ members = [
     "crates/zampler-sampler",
     "crates/zampler-dsp",
     "crates/zampler-ffi",
+    "crates/zampler-recorder",
     "crates/engine-abi",
     "crates/engine-core",
 ]

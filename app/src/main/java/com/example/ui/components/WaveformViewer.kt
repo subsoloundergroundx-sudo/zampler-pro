@@ -94,21 +94,22 @@ fun WaveformViewer(
             }
             drawLine(gridColor, Offset(0f, midY), Offset(w, midY), strokeWidth = 1f)
 
-            // 2. Draw Waveform Peaks
+            // 2. Draw Waveform Peaks (zero allocations inside loop)
             val points = if (waveformPoints.isNotEmpty()) waveformPoints else List(64) { 0.2f }
             val step = w / points.size.toFloat()
-
-            val wavePath = Path()
-            wavePath.moveTo(0f, midY)
+            val waveStrokePx = 2.dp.toPx()
+            val waveColor = activeColor.copy(alpha = 0.85f)
+            val dimColor = Color.Black.copy(alpha = 0.55f)
+            val maxPeakH = (midY - 4f).coerceAtLeast(2f)
 
             for (i in points.indices) {
                 val px = i * step
-                val peakH = (points[i] * (midY - 4f)).coerceIn(2f, midY - 2f)
+                val peakH = (points[i] * maxPeakH).coerceIn(2f, maxPeakH)
                 drawLine(
-                    color = activeColor.copy(alpha = 0.85f),
+                    color = waveColor,
                     start = Offset(px, midY - peakH),
                     end = Offset(px, midY + peakH),
-                    strokeWidth = 2.dp.toPx()
+                    strokeWidth = waveStrokePx
                 )
             }
 
@@ -118,14 +119,14 @@ fun WaveformViewer(
 
             // Left dimmed region
             drawRect(
-                color = Color.Black.copy(alpha = 0.55f),
+                color = dimColor,
                 topLeft = Offset(0f, 0f),
                 size = androidx.compose.ui.geometry.Size(startPx, h)
             )
 
             // Right dimmed region
             drawRect(
-                color = Color.Black.copy(alpha = 0.55f),
+                color = dimColor,
                 topLeft = Offset(endPx, 0f),
                 size = androidx.compose.ui.geometry.Size(w - endPx, h)
             )

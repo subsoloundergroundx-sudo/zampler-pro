@@ -54,6 +54,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -67,11 +69,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.example.NativeEngine
 import com.example.audio.CapturedAutomationEvent
 import com.example.audio.CapturedPadEvent
 import com.example.project.AutomationTargetType
+import com.example.project.MixerChannelConfig
 import com.example.project.PatternSlotConfig
 import com.example.project.TimelineAutomationClip
 import com.example.project.TimelineLaneConfig
@@ -147,6 +151,9 @@ fun TimelineView(
     liveRecStartBeat: Float = 0f,
     liveRecordedNotes: List<CapturedPadEvent> = emptyList(),
     liveRecordedAutomations: List<CapturedAutomationEvent> = emptyList(),
+    onSnapModeChanged: ((TimelineSnap, Float) -> Unit)? = null,
+    onAddLane: (() -> Unit)? = null,
+    mixerChannels: List<MixerChannelConfig> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
@@ -160,7 +167,20 @@ fun TimelineView(
     var showSnapMenu by remember { mutableStateOf(false) }
     var showAddPatMenu by remember { mutableStateOf(false) }
     var showAddAutoMenu by remember { mutableStateOf(false) }
+    var pickerExpanded by remember { mutableStateOf(false) }
+    var pickerTab by remember { mutableIntStateOf(0) } // 0=PATTERNS, 1=AUDIO, 2=AUTO
+    var pickerDragPayload by remember { mutableStateOf<TimelinePickerDragPayload?>(null) }
+    var pickerDragRootPos by remember { mutableStateOf(Offset.Zero) }
+    var gridRootRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val smoothPlayheadBeat = rememberSmoothPlayheadBeat(
+        isPlaying = isPlaying,
+        fallbackBeat = playheadBeat,
+        bpm = projectBpm
+    )
     var pxPerBeatDp by remember { mutableFloatStateOf(36f) }
+    LaunchedEffect(snapMode, pxPerBeatDp) {
+        onSnapModeChanged?.invoke(snapMode, pxPerBeatDp)
+    }
     var viewportWidthPx by remember { mutableIntStateOf(1080) }
     var laneHeightRawDp by remember { mutableFloatStateOf(68f) }
     var selectedItem by remember { mutableStateOf<SelectedTimelineItem?>(null) }
@@ -839,142 +859,20 @@ fun TimelineView(
                 .background(v.bgPanel)
                 .border(1.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
         ) {
-            // Left Track Headers Column
-            Column(
-                modifier = Modifier
-                    .width(114.dp)
-                    .fillMaxHeight()
-                    .background(v.bgPanel)
-                    .border(1.dp, v.borderColor)
-            ) {
-                // Ruler corner badge (aligned with 30.dp right ruler)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(30.dp)
-                        .background(v.bgSurface)
-                        .border(1.dp, v.borderColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "%.0f BPM".format(projectBpm),
-                        fontFamily = HelveticaFontFamily,
-                        color = v.accentPrimary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(vScrollState)
-                ) {
-                    safeLanes.forEach { lane ->
-                        val laneColor = laneAccentColor(lane.colorIndex)
-                        val isTrackSelected = selectedLaneIndex == lane.laneIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(laneHeightDp)
-                                .background(
-                                    when {
-                                        isTrackSelected -> Color(0x66D92B3A)
-                                        lane.mute -> v.bgPrimary
-                                        else -> v.bgSurface
-                                    }
-                                )
-                                .border(
-                                    if (isTrackSelected) 1.5.dp else 0.5.dp,
-                                    if (isTrackSelected) Color(0xFFFF4D5A) else v.borderColor
-                                )
-                                // Double-tap empty header area selects the entire track in RED (never opens rename!)
-                                .pointerInput(lane.laneIndex) {
-                                    detectTapGestures(
-                                        onDoubleTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            selectedLaneIndex = if (selectedLaneIndex == lane.laneIndex) null else lane.laneIndex
-                                        }
-                                    )
-                                }
-                                .testTag("timeline_lane_header_${lane.laneIndex}"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(5.dp)
-                                    .fillMaxHeight()
-                                    .background(if (isTrackSelected) Color(0xFFFF4D5A) else laneColor)
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 3.dp, vertical = 2.dp),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                // Strictly double-tapping the track name text opens the Rename dialog
-                                Text(
-                                    text = lane.name,
-                                    fontFamily = HelveticaFontFamily,
-                                    color = when {
-                                        isTrackSelected -> Color(0xFFFFB3B9)
-                                        lane.mute -> v.textSecondary
-                                        else -> v.textPrimary
-                                    },
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .padding(horizontal = 3.dp)
-                                        .pointerInput(lane) {
-                                            detectTapGestures(
-                                                onDoubleTap = { renamingLane = lane }
-                                            )
-                                        }
-                                        .testTag("timeline_lane_name_${lane.laneIndex}")
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .clickable { onUpdateLane(lane.copy(mute = !lane.mute)) }
-                                            .testTag("timeline_lane_mute_${lane.laneIndex}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp, 22.dp)
-                                                .background(if (lane.mute) v.accentRecord else v.bgPrimary)
-                                                .border(1.dp, v.borderColor),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text("M", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .clickable { onUpdateLane(lane.copy(solo = !lane.solo)) }
-                                            .testTag("timeline_lane_solo_${lane.laneIndex}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp, 22.dp)
-                                                .background(if (lane.solo) Color(0xFFF0A30A) else v.bgPrimary)
-                                                .border(1.dp, v.borderColor),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text("S", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            TimelineTrackHeadersColumn(
+                projectBpm = projectBpm,
+                safeLanes = safeLanes,
+                laneHeightDp = laneHeightDp,
+                selectedLaneIndex = selectedLaneIndex,
+                vScrollState = vScrollState,
+                onToggleSelectLane = { laneIdx ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    selectedLaneIndex = if (selectedLaneIndex == laneIdx) null else laneIdx
+                },
+                onRenameLane = { renamingLane = it },
+                onUpdateLane = onUpdateLane,
+                onAddLane = onAddLane
+            )
 
             // Right Timeline Grid + Bar Ruler + Draggable/Loopable/Stretchable Clips
             Column(
@@ -1053,9 +951,17 @@ fun TimelineView(
                                 strokeWidth = if (isBar) 2f else 1f
                             )
                         }
-                        val phX = playheadBeat * beatWidthPx
-                        drawLine(v.accentRecord, Offset(phX, 0f), Offset(phX, size.height), strokeWidth = 3f)
                     }
+                    // GPU-only 60 FPS interpolated ruler playhead cursor (0 ruler redraws per tick)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(2.dp)
+                            .graphicsLayer {
+                                translationX = smoothPlayheadBeat.floatValue * beatWidthPx
+                            }
+                            .background(v.accentRecord)
+                    )
                     Row(modifier = Modifier.fillMaxSize()) {
                         for (bar in 0 until (totalBeats / 4)) {
                             Box(
@@ -1081,6 +987,7 @@ fun TimelineView(
                     modifier = Modifier
                         .width(gridWidthDp)
                         .weight(1f)
+                        .onGloballyPositioned { gridRootRect = it.boundsInRoot() }
                         .verticalScroll(vScrollState)
                 ) {
                     val totalGridHeightDp = laneHeightDp * safeLanes.size
@@ -1191,6 +1098,24 @@ fun TimelineView(
                                 )
                                 drawLine(rangeColor, Offset(rs * beatWidthPx, 0f), Offset(rs * beatWidthPx, size.height), strokeWidth = 2f)
                                 drawLine(rangeColor, Offset(re * beatWidthPx, 0f), Offset(re * beatWidthPx, size.height), strokeWidth = 2f)
+                            }
+                            val activeDrag = pickerDragPayload
+                            if (activeDrag != null && gridRootRect.contains(pickerDragRootPos)) {
+                                val localX = (pickerDragRootPos.x - gridRootRect.left) + hScrollState.value.toFloat()
+                                val localY = (pickerDragRootPos.y - gridRootRect.top) + vScrollState.value.toFloat()
+                                val dropBeat = snapBeat((localX / beatWidthPx.coerceAtLeast(1f)).coerceAtLeast(0f), snapMode, pxPerBeatDp)
+                                val dropLane = (localY / laneHeightPx.coerceAtLeast(1f)).toInt().coerceIn(0, safeLanes.lastIndex)
+                                drawRect(
+                                    color = v.accentPrimary.copy(alpha = 0.28f),
+                                    topLeft = Offset(dropBeat * beatWidthPx, dropLane * laneHeightPx),
+                                    size = Size(4f * beatWidthPx, laneHeightPx)
+                                )
+                                drawRect(
+                                    color = v.accentPrimary,
+                                    topLeft = Offset(dropBeat * beatWidthPx, dropLane * laneHeightPx),
+                                    size = Size(4f * beatWidthPx, laneHeightPx),
+                                    style = Stroke(width = 2.5f)
+                                )
                             }
                         }
 
@@ -1365,8 +1290,13 @@ fun TimelineView(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
+                                        val routeTag = when {
+                                            track.bypassMasterFx -> " • DIRETO"
+                                            track.unrouted -> " • SEM CANAL"
+                                            else -> ""
+                                        }
                                         Text(
-                                            text = "${track.name} • ${"%.0f".format(track.sourceBpm)}",
+                                            text = "${track.name} • ${"%.0f".format(track.sourceBpm)}$routeTag",
                                             fontFamily = HelveticaFontFamily,
                                             color = Color.White,
                                             fontSize = 8.sp,
@@ -1726,6 +1656,8 @@ fun TimelineView(
                                     sliceToolActive = sliceToolActive,
                                     multiSelectMode = multiSelectMode,
                                     cameraLodTier = cameraLodTier,
+                                    playheadBeat = playheadBeat,
+                                    isPlaying = isPlaying,
                                     onTapSelect = { c, tapX ->
                                         if (sliceToolActive) {
                                             val rawSplit = c.startBeat + (tapX / beatWidthPx.coerceAtLeast(1f))
@@ -1762,55 +1694,66 @@ fun TimelineView(
                             )
                         }
 
-                        // Live Playhead Vertical Line
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val phX = playheadBeat * beatWidthPx
-                            drawLine(v.accentRecord, Offset(phX, 0f), Offset(phX, size.height), strokeWidth = 2.5f)
-                        }
+                        // Live 60 FPS Interpolated Playhead Vertical Line (GPU-only translationX)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .width(2.dp)
+                                .graphicsLayer {
+                                    translationX = smoothPlayheadBeat.floatValue * beatWidthPx
+                                }
+                                .background(v.accentRecord)
+                        )
                     }
                 }
             }
         }
 
-        // 3. Inline Mini Pattern / Automation Clip Editor (Audio Editor floats over Timeline!)
-        when (val sel = selectedItem) {
-            is SelectedTimelineItem.AudioClip -> Unit
-            is SelectedTimelineItem.PatternClip -> {
-                val clip = patternClips.firstOrNull { it.clipId == sel.clipId }
-                if (clip != null) {
-                    TimelineMiniPatternEditor(
-                        clip = clip,
-                        patternBank = patternBank,
-                        onUpdateClip = onUpdatePatternClip,
-                        onDeleteClip = { id ->
-                            selectedItem = null
-                            onRemovePatternClip(id)
-                        },
-                        onEditPatternInSequencer = onEditPatternInSequencer,
-                        onMakeUnique = if (onMakePatternClipUnique != null) {
-                            { onMakePatternClipUnique(clip) }
-                        } else null,
-                        onRenameClip = { renameTarget = RenameTarget.Pattern(clip) },
-                        onCloseEditor = { selectedItem = null }
-                    )
-                }
-            }
-            is SelectedTimelineItem.AutomationClip -> {
-                val clip = automationClips.firstOrNull { it.clipId == sel.clipId }
-                if (clip != null) {
-                    TimelineAutomationEditor(
-                        clip = clip,
-                        onUpdateClip = onUpdateAutomationClip,
-                        onDeleteClip = { id ->
-                            selectedItem = null
-                            onRemoveAutomationClip(id)
-                        },
-                        onCloseEditor = { selectedItem = null }
-                    )
-                }
-            }
-            null -> Unit
-        }
+        TimelineInlineSelectedEditor(
+            selectedItem = selectedItem,
+            patternClips = patternClips,
+            automationClips = automationClips,
+            patternBank = patternBank,
+            onUpdatePatternClip = onUpdatePatternClip,
+            onRemovePatternClip = onRemovePatternClip,
+            onEditPatternInSequencer = onEditPatternInSequencer,
+            onMakePatternClipUnique = onMakePatternClipUnique,
+            onRenamePatternClip = { renameTarget = RenameTarget.Pattern(it) },
+            onUpdateAutomationClip = onUpdateAutomationClip,
+            onRemoveAutomationClip = onRemoveAutomationClip,
+            onClearSelection = { selectedItem = null }
+        )
+
+        TimelinePickerDragHost(
+            pickerExpanded = pickerExpanded,
+            pickerTab = pickerTab,
+            onSetExpanded = { pickerExpanded = it },
+            onSetTab = { pickerTab = it },
+            playheadBeat = playheadBeat,
+            snapMode = snapMode,
+            pxPerBeatDp = pxPerBeatDp,
+            selectedLaneIndex = selectedLaneIndex,
+            safeLanes = safeLanes,
+            patternBank = patternBank,
+            tracks = tracks,
+            mixerChannels = mixerChannels,
+            gridRootRect = gridRootRect,
+            hScrollValue = hScrollState.value,
+            vScrollValue = vScrollState.value,
+            beatWidthPx = beatWidthPx,
+            laneHeightPx = laneHeightPx,
+            pickerDragPayload = pickerDragPayload,
+            pickerDragRootPos = pickerDragRootPos,
+            onSetDragPayload = { pickerDragPayload = it },
+            onSetDragRootPos = { pickerDragRootPos = it },
+            onAddPatternClip = onAddPatternClip,
+            onRequestAddAudio = onRequestAddAudio,
+            onRequestAddAudioAt = onRequestAddAudioAt,
+            onCloneAudioTrack = onCloneAudioTrack,
+            onUpdateTrack = onUpdateTrack,
+            onAddAutomationClip = onAddAutomationClip,
+            onHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+        )
     }
 
     TimelineRangePopupHost(
@@ -2434,6 +2377,8 @@ private fun TimelineAutomationClipItem(
     sliceToolActive: Boolean,
     multiSelectMode: Boolean,
     cameraLodTier: Int,
+    playheadBeat: Float = 0f,
+    isPlaying: Boolean = false,
     onTapSelect: (TimelineAutomationClip, Float) -> Unit,
     onSelect: (TimelineAutomationClip) -> Unit,
     onOpenContext: (TimelineAutomationClip) -> Unit,
@@ -2459,6 +2404,11 @@ private fun TimelineAutomationClipItem(
     val widthDp = max(48f, displayBeats * pxPerBeatDp).dp
     val baseTopDp = laneHeightDp * laneIdx + 2.dp
     val handleWidthDp = if (widthDp < 64.dp) 12.dp else 16.dp
+    val localPlayBeat = playheadBeat - clip.startBeat
+    val isPlayheadInside = isPlaying && !clip.mute && localPlayBeat >= 0f && localPlayBeat <= clip.lengthBeats
+    val liveNorm = if (isPlayheadInside && clip.points.isNotEmpty()) {
+        evaluateAutomationNorm(clip.points, localPlayBeat).coerceIn(0f, 1f)
+    } else null
 
     Box(
         modifier = Modifier
@@ -2473,8 +2423,8 @@ private fun TimelineAutomationClipItem(
             .clip(RoundedCornerShape(v.cornerRadiusDp))
             .background(if (clip.mute) Color.DarkGray else clipColor.copy(alpha = 0.22f))
             .border(
-                if (isSelected || isMultiSelected) 2.dp else 1.dp,
-                if (isMultiSelected) v.accentSecondary else if (isSelected) Color.White else if (sliceToolActive) v.accentRecord else clipColor,
+                if (isSelected || isMultiSelected || isPlayheadInside) 2.dp else 1.dp,
+                if (isMultiSelected) v.accentSecondary else if (isSelected || isPlayheadInside) Color.White else if (sliceToolActive) v.accentRecord else clipColor,
                 RoundedCornerShape(v.cornerRadiusDp)
             )
             .pointerInput(clip.clipId) {
@@ -2540,6 +2490,16 @@ private fun TimelineAutomationClipItem(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (liveNorm != null) {
+                Text(
+                    text = "${(liveNorm * 100f).toInt()}%",
+                    fontFamily = HelveticaFontFamily,
+                    color = Color.Black,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.padding(end = 2.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .width(26.dp)
@@ -2590,8 +2550,33 @@ private fun TimelineAutomationClipItem(
                 fill.lineTo(w, lastY)
                 fill.lineTo(w, h)
                 fill.close()
-                drawPath(fill, color = clipColor.copy(alpha = 0.28f))
-                drawPath(stroke, color = Color.White, style = Stroke(width = 1.8.dp.toPx()))
+                drawPath(fill, color = clipColor.copy(alpha = if (isPlayheadInside) 0.42f else 0.28f))
+                drawPath(stroke, color = Color.White, style = Stroke(width = if (isPlayheadInside) 2.2.dp.toPx() else 1.8.dp.toPx()))
+                if (isPlayheadInside && liveNorm != null) {
+                    val phX = (localPlayBeat / lenB).coerceIn(0f, 1f) * w
+                    val phY = (1f - liveNorm) * h
+                    drawRect(
+                        color = clipColor.copy(alpha = 0.24f),
+                        topLeft = Offset(0f, 0f),
+                        size = androidx.compose.ui.geometry.Size(phX, h)
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.90f),
+                        start = Offset(phX, 0f),
+                        end = Offset(phX, h),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                    drawCircle(
+                        color = clipColor.copy(alpha = 0.55f),
+                        radius = 7.dp.toPx(),
+                        center = Offset(phX, phY)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 3.5.dp.toPx(),
+                        center = Offset(phX, phY)
+                    )
+                }
             }
         }
 
@@ -2828,3 +2813,313 @@ private fun TimelineRangePopupHost(
         modifier = modifier
     )
 }
+
+@Composable
+private fun TimelineTrackHeadersColumn(
+    projectBpm: Float,
+    safeLanes: List<TimelineLaneConfig>,
+    laneHeightDp: androidx.compose.ui.unit.Dp,
+    selectedLaneIndex: Int?,
+    vScrollState: androidx.compose.foundation.ScrollState,
+    onToggleSelectLane: (Int) -> Unit,
+    onRenameLane: (TimelineLaneConfig) -> Unit,
+    onUpdateLane: (TimelineLaneConfig) -> Unit,
+    onAddLane: (() -> Unit)?
+) {
+    val v = LocalPadForgeVisuals.current
+    Column(
+        modifier = Modifier
+            .width(114.dp)
+            .fillMaxHeight()
+            .background(v.bgPanel)
+            .border(1.dp, v.borderColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .background(v.bgSurface)
+                .border(1.dp, v.borderColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "%.0f BPM".format(projectBpm),
+                fontFamily = HelveticaFontFamily,
+                color = v.accentPrimary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(vScrollState)
+        ) {
+            safeLanes.forEach { lane ->
+                val laneColor = laneAccentColor(lane.colorIndex)
+                val isTrackSelected = selectedLaneIndex == lane.laneIndex
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(laneHeightDp)
+                        .background(
+                            when {
+                                isTrackSelected -> Color(0x66D92B3A)
+                                lane.mute -> v.bgPrimary
+                                else -> v.bgSurface
+                            }
+                        )
+                        .border(
+                            if (isTrackSelected) 1.5.dp else 0.5.dp,
+                            if (isTrackSelected) Color(0xFFFF4D5A) else v.borderColor
+                        )
+                        .pointerInput(lane.laneIndex) {
+                            detectTapGestures(onDoubleTap = { onToggleSelectLane(lane.laneIndex) })
+                        }
+                        .testTag("timeline_lane_header_${lane.laneIndex}"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(5.dp)
+                            .fillMaxHeight()
+                            .background(if (isTrackSelected) Color(0xFFFF4D5A) else laneColor)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = lane.name,
+                            fontFamily = HelveticaFontFamily,
+                            color = when {
+                                isTrackSelected -> Color(0xFFFFB3B9)
+                                lane.mute -> v.textSecondary
+                                else -> v.textPrimary
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(horizontal = 3.dp)
+                                .pointerInput(lane) {
+                                    detectTapGestures(onDoubleTap = { onRenameLane(lane) })
+                                }
+                                .testTag("timeline_lane_name_${lane.laneIndex}")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clickable { onUpdateLane(lane.copy(mute = !lane.mute)) }
+                                    .testTag("timeline_lane_mute_${lane.laneIndex}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp, 22.dp)
+                                        .background(if (lane.mute) v.accentRecord else v.bgPrimary)
+                                        .border(1.dp, v.borderColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("M", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clickable { onUpdateLane(lane.copy(solo = !lane.solo)) }
+                                    .testTag("timeline_lane_solo_${lane.laneIndex}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp, 22.dp)
+                                        .background(if (lane.solo) Color(0xFFF0A30A) else v.bgPrimary)
+                                        .border(1.dp, v.borderColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("S", fontFamily = HelveticaFontFamily, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (onAddLane != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(v.bgSurface)
+                        .border(1.dp, v.accentPrimary.copy(alpha = 0.7f), RoundedCornerShape(v.cornerRadiusDp))
+                        .clickable { onAddLane() }
+                        .testTag("timeline_add_lane_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "+ TRACK ${safeLanes.size + 1}",
+                        fontFamily = HelveticaFontFamily,
+                        color = v.accentPrimary,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineInlineSelectedEditor(
+    selectedItem: SelectedTimelineItem?,
+    patternClips: List<TimelinePatternClip>,
+    automationClips: List<TimelineAutomationClip>,
+    patternBank: List<PatternSlotConfig>,
+    onUpdatePatternClip: (TimelinePatternClip) -> Unit,
+    onRemovePatternClip: (String) -> Unit,
+    onEditPatternInSequencer: (Int) -> Unit,
+    onMakePatternClipUnique: ((TimelinePatternClip) -> Unit)?,
+    onRenamePatternClip: (TimelinePatternClip) -> Unit,
+    onUpdateAutomationClip: (TimelineAutomationClip) -> Unit,
+    onRemoveAutomationClip: (String) -> Unit,
+    onClearSelection: () -> Unit
+) {
+    when (val sel = selectedItem) {
+        is SelectedTimelineItem.AudioClip -> Unit
+        is SelectedTimelineItem.PatternClip -> {
+            val clip = patternClips.firstOrNull { it.clipId == sel.clipId }
+            if (clip != null) {
+                TimelineMiniPatternEditor(
+                    clip = clip,
+                    patternBank = patternBank,
+                    onUpdateClip = onUpdatePatternClip,
+                    onDeleteClip = { id ->
+                        onClearSelection()
+                        onRemovePatternClip(id)
+                    },
+                    onEditPatternInSequencer = onEditPatternInSequencer,
+                    onMakeUnique = onMakePatternClipUnique?.let { fn -> { fn(clip) } },
+                    onRenameClip = { onRenamePatternClip(clip) },
+                    onCloseEditor = onClearSelection
+                )
+            }
+        }
+        is SelectedTimelineItem.AutomationClip -> {
+            val clip = automationClips.firstOrNull { it.clipId == sel.clipId }
+            if (clip != null) {
+                TimelineAutomationEditor(
+                    clip = clip,
+                    onUpdateClip = onUpdateAutomationClip,
+                    onDeleteClip = { id ->
+                        onClearSelection()
+                        onRemoveAutomationClip(id)
+                    },
+                    onCloseEditor = onClearSelection
+                )
+            }
+        }
+        null -> Unit
+    }
+}
+
+@Composable
+private fun TimelinePickerDragHost(
+    pickerExpanded: Boolean,
+    pickerTab: Int,
+    onSetExpanded: (Boolean) -> Unit,
+    onSetTab: (Int) -> Unit,
+    playheadBeat: Float,
+    snapMode: TimelineSnap,
+    pxPerBeatDp: Float,
+    selectedLaneIndex: Int?,
+    safeLanes: List<TimelineLaneConfig>,
+    patternBank: List<PatternSlotConfig>,
+    tracks: List<TimelineTrackConfig>,
+    mixerChannels: List<MixerChannelConfig>,
+    gridRootRect: androidx.compose.ui.geometry.Rect,
+    hScrollValue: Int,
+    vScrollValue: Int,
+    beatWidthPx: Float,
+    laneHeightPx: Float,
+    pickerDragPayload: TimelinePickerDragPayload?,
+    pickerDragRootPos: Offset,
+    onSetDragPayload: (TimelinePickerDragPayload?) -> Unit,
+    onSetDragRootPos: (Offset) -> Unit,
+    onAddPatternClip: (TimelinePatternClip) -> Unit,
+    onRequestAddAudio: () -> Unit,
+    onRequestAddAudioAt: ((Float, Int) -> Unit)?,
+    onCloneAudioTrack: ((TimelineTrackConfig) -> Unit)?,
+    onUpdateTrack: (TimelineTrackConfig) -> Unit,
+    onAddAutomationClip: (TimelineAutomationClip) -> Unit,
+    onHaptic: () -> Unit
+) {
+    TimelineBottomPickerPanelEx(
+        pickerExpanded = pickerExpanded,
+        pickerTab = pickerTab,
+        onToggleExpanded = { onSetExpanded(!pickerExpanded) },
+        onSelectTab = { idx ->
+            if (pickerExpanded && pickerTab == idx) {
+                onSetExpanded(false)
+            } else {
+                onSetTab(idx)
+                onSetExpanded(true)
+            }
+        },
+        placeBeat = snapBeat(playheadBeat, snapMode, pxPerBeatDp),
+        targetLane = (selectedLaneIndex ?: 0).coerceIn(0, safeLanes.lastIndex),
+        patternBank = patternBank,
+        tracks = tracks,
+        mixerChannels = mixerChannels,
+        onAddPatternClip = onAddPatternClip,
+        onRequestAddAudio = onRequestAddAudio,
+        onRequestAddAudioAt = onRequestAddAudioAt,
+        onCloneAudioTrack = onCloneAudioTrack,
+        onAddAutomationClip = onAddAutomationClip,
+        onDragStart = { payload, rootPos ->
+            onHaptic()
+            onSetDragPayload(payload)
+            onSetDragRootPos(rootPos)
+        },
+        onDragMove = onSetDragRootPos,
+        onDragEnd = {
+            val payload = pickerDragPayload
+            val pos = pickerDragRootPos
+            onSetDragPayload(null)
+            if (payload != null && gridRootRect.contains(pos)) {
+                val localX = (pos.x - gridRootRect.left) + hScrollValue.toFloat()
+                val localY = (pos.y - gridRootRect.top) + vScrollValue.toFloat()
+                val dropBeat = snapBeat((localX / beatWidthPx.coerceAtLeast(1f)).coerceAtLeast(0f), snapMode, pxPerBeatDp)
+                val dropLane = (localY / laneHeightPx.coerceAtLeast(1f)).toInt().coerceIn(0, safeLanes.lastIndex)
+                when (payload) {
+                    is TimelinePickerDragPayload.Pattern -> onAddPatternClip(
+                        TimelinePatternClip(
+                            clipId = UUID.randomUUID().toString(),
+                            patternIndex = payload.slot.index,
+                            customName = "PAT ${payload.slot.index + 1}",
+                            laneIndex = dropLane,
+                            startBeat = dropBeat,
+                            lengthBeats = (payload.slot.lengthSteps / 4f).coerceAtLeast(1f)
+                        )
+                    )
+                    is TimelinePickerDragPayload.AudioClone -> {
+                        onUpdateTrack(payload.track.copy(startBeat = dropBeat, laneIndex = dropLane))
+                    }
+                    is TimelinePickerDragPayload.AutoPreset -> onAddAutomationClip(
+                        payload.preset.toAutomationClip(startBeat = dropBeat, laneIndex = dropLane)
+                    )
+                }
+            }
+        },
+        onDragCancel = { onSetDragPayload(null) }
+    )
+}
+
+

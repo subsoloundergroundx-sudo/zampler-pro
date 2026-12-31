@@ -56,6 +56,33 @@ object AudioDecoder {
         }
     }
 
+    // Bounded LRU cache for instant timbre/sample previews without re-decoding on every tap
+    private const val MAX_PREVIEW_CACHE_ENTRIES = 6
+    private const val MAX_PREVIEW_CACHE_BYTES = 24L * 1024L * 1024L
+    private val previewCacheLock = Any()
+    private var previewCacheBytes = 0L
+    private val previewCache = object : LinkedHashMap<String, DecodedAudio>(MAX_PREVIEW_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedAudio>?): Boolean {
+            if (eldest != null && (size > MAX_PREVIEW_CACHE_ENTRIES || previewCacheBytes > MAX_PREVIEW_CACHE_BYTES)) {
+                previewCacheBytes -= eldest.value.directBuffer.capacity().toLong()
+                return true
+            }
+            return false
+        }
+    }
+
+    fun getCachedPreview(key: String): DecodedAudio? = synchronized(previewCacheLock) {
+        previewCache[key]
+    }
+
+    fun putCachedPreview(key: String, decoded: DecodedAudio) = synchronized(previewCacheLock) {
+        val cap = decoded.directBuffer.capacity().toLong()
+        if (cap > MAX_PREVIEW_CACHE_BYTES / 2) return@synchronized
+        previewCache.remove(key)?.let { previewCacheBytes -= it.directBuffer.capacity().toLong() }
+        previewCache[key] = decoded
+        previewCacheBytes += cap
+    }
+
     suspend fun decodeAudioFile(
         file: java.io.File,
         targetSampleRate: Int
@@ -63,10 +90,16 @@ object AudioDecoder {
         if (!file.exists()) {
             return@withContext Result.failure(Exception("File not found: ${file.absolutePath}"))
         }
+        val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}:$targetSampleRate"
+        getCachedPreview(cacheKey)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.absolutePath)
-            decodeFromExtractor(extractor, file.name, targetSampleRate)
+            val res = decodeFromExtractor(extractor, file.name, targetSampleRate)
+            res.onSuccess { putCachedPreview(cacheKey, it) }
+            res
         } catch (e: Exception) {
             Log.e(TAG, "Audio decode error for file: ${file.name}", e)
             Result.failure(e)

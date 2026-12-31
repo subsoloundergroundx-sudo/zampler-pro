@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.withFrameNanos
 import com.example.NativeEngine
 import com.example.core.AppDispatchers
 import com.example.core.PerformanceScheduler
@@ -129,55 +130,69 @@ fun ProEq4vPopupBody(
         }
     }
 
-    // Real-time FFT & resonance telemetry polled off-thread on AppDispatchers.Telemetry
+    // Real-time FFT & resonance telemetry locked to display refresh (60/90/120Hz via withFrameNanos)
     val preSpec = remember { FloatArray(64) }
     val postSpec = remember { FloatArray(64) }
     val peakHoldSpec = remember { FloatArray(64) }
     val resCutDb6 = remember { FloatArray(6) }
     val rawTelemetry = remember { FloatArray(138) }
+    val meterTick = remember { mutableIntStateOf(0) }
+    val curveTick = remember { mutableIntStateOf(0) }
     var midRms by remember { mutableFloatStateOf(0f) }
     var sideRms by remember { mutableFloatStateOf(0f) }
     var totalSupDb by remember { mutableFloatStateOf(0f) }
-    var meterTick by remember { mutableIntStateOf(0) }
+    var lastSlowHudNs by remember { mutableStateOf(0L) }
 
     LaunchedEffect(channelIndex, slotIndex, isEngineRunning, slot.bypassed) {
+        var lastNanos = withFrameNanos { it }
         while (isActive) {
             if (isEngineRunning && !slot.bypassed && NativeEngine.isAvailable) {
+                val nowNanos = withFrameNanos { it }
+                val dtSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                lastNanos = nowNanos
                 val ok = withContext(AppDispatchers.Telemetry) {
                     NativeEngine.readMixerEqTelemetry(rawTelemetry)
                 }
                 if (ok) {
-                    applySpectrumBallistics(preSpec, rawTelemetry, targetOffset = 0, dtSec = 0.022f)
-                    applySpectrumBallistics(postSpec, rawTelemetry, targetOffset = 64, dtSec = 0.022f)
+                    applySpectrumBallistics(preSpec, rawTelemetry, targetOffset = 0, dtSec = dtSec)
+                    applySpectrumBallistics(postSpec, rawTelemetry, targetOffset = 64, dtSec = dtSec)
+                    val holdDrop = dtSec * 0.24f
                     for (i in 0 until 64) {
                         val p = postSpec[i]
-                        peakHoldSpec[i] = if (p >= peakHoldSpec[i]) p else (peakHoldSpec[i] - 0.008f).coerceAtLeast(p)
+                        peakHoldSpec[i] = if (p >= peakHoldSpec[i]) p else (peakHoldSpec[i] - holdDrop).coerceAtLeast(p)
                     }
                     for (r in 0 until 6) {
                         val tgt = rawTelemetry[128 + r]
-                        resCutDb6[r] += (tgt - resCutDb6[r]) * 0.45f
+                        resCutDb6[r] += (tgt - resCutDb6[r]) * 0.55f
                         if (abs(resCutDb6[r]) < 0.04f) resCutDb6[r] = 0f
                     }
-                    midRms = rawTelemetry[134].coerceIn(0f, 1.5f)
-                    sideRms = rawTelemetry[135].coerceIn(0f, 1.5f)
-                    totalSupDb = rawTelemetry[136].coerceIn(0f, 18f)
+                    // Throttle text/bar HUD recomposition (~20Hz) while Canvas FFT runs at full 60/120Hz!
+                    if (nowNanos - lastSlowHudNs >= 50_000_000L) {
+                        lastSlowHudNs = nowNanos
+                        midRms = rawTelemetry[134].coerceIn(0f, 1.5f)
+                        sideRms = rawTelemetry[135].coerceIn(0f, 1.5f)
+                        totalSupDb = rawTelemetry[136].coerceIn(0f, 18f)
+                    }
+                    meterTick.intValue++
                 }
             } else {
+                var anyActive = false
                 for (i in 0 until 64) {
-                    preSpec[i] *= 0.82f
-                    postSpec[i] *= 0.82f
-                    peakHoldSpec[i] *= 0.86f
+                    preSpec[i] *= 0.80f
+                    postSpec[i] *= 0.80f
+                    peakHoldSpec[i] *= 0.84f
+                    if (peakHoldSpec[i] > 0.002f || preSpec[i] > 0.002f) anyActive = true
                 }
                 for (r in 0 until 6) {
-                    resCutDb6[r] *= 0.80f
+                    resCutDb6[r] *= 0.78f
+                    if (abs(resCutDb6[r]) > 0.05f) anyActive = true
                 }
-                midRms *= 0.82f
-                sideRms *= 0.82f
-                totalSupDb *= 0.80f
+                if (midRms > 0.002f) midRms *= 0.80f else midRms = 0f
+                if (sideRms > 0.002f) sideRms *= 0.80f else sideRms = 0f
+                if (totalSupDb > 0.05f) totalSupDb *= 0.78f else totalSupDb = 0f
+                if (anyActive) meterTick.intValue++
+                delay(45L)
             }
-            meterTick++
-            // High-priority 50fps FFT polling while Pro-Q 4 popup is actively visible
-            delay(if (isEngineRunning && !slot.bypassed) 20L else 60L)
         }
     }
 
@@ -199,7 +214,7 @@ fun ProEq4vPopupBody(
     val resFill = remember { Path() }
     val selectedBandPath = remember { Path() }
     val selectedBandFill = remember { Path() }
-    val staticYBuf = remember { FloatArray(89) }
+    val staticYBuf = remember { FloatArray(113) }
 
     Column(
         modifier = Modifier
@@ -294,8 +309,6 @@ fun ProEq4vPopupBody(
         var canvasSize by remember { mutableStateOf(IntSize(320, 180)) }
 
         @Suppress("UNUSED_VARIABLE")
-        val tick = meterTick
-        @Suppress("UNUSED_VARIABLE")
         val rev = paramRev
 
         val selColor = PRO_EQ_BAND_COLORS[selectedBand.coerceIn(0, 3)]
@@ -379,10 +392,14 @@ fun ProEq4vPopupBody(
                         onDragEnd = {
                             isDraggingNode = false
                             val b = selectedBand
+                            paramRev++
                             onParamCommit(b * 4 + 0, bandFreqs[b])
                             onParamCommit(b * 4 + 1, bandGains[b])
                         },
-                        onDragCancel = { isDraggingNode = false },
+                        onDragCancel = {
+                            isDraggingNode = false
+                            paramRev++
+                        },
                         onDrag = { change, _ ->
                             change.consume()
                             val w = canvasSize.width.toFloat().coerceAtLeast(1f)
@@ -393,15 +410,26 @@ fun ProEq4vPopupBody(
                             val ng = proEqNormFromGain(db)
                             bandFreqs[b] = nf
                             bandGains[b] = ng
-                            paramRev++
-                            onParamDrag(b * 4 + 0, nf)
-                            onParamDrag(b * 4 + 1, ng)
+                            // Invalidate ONLY the Canvas draw phase for silky 0-lag finger tracking!
+                            curveTick.intValue++
+                            if (NativeEngine.isAvailable) {
+                                NativeEngine.setMixerSlotParam(channelIndex, slotIndex, b * 4 + 0, nf)
+                                NativeEngine.setMixerSlotParam(channelIndex, slotIndex, b * 4 + 1, ng)
+                            } else {
+                                onParamDrag(b * 4 + 0, nf)
+                                onParamDrag(b * 4 + 1, ng)
+                            }
                         }
                     )
                 }
                 .testTag("pro_eq_canvas")
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                // Read frame ticks strictly inside draw scope to avoid recomposing knobs/chips!
+                @Suppress("UNUSED_VARIABLE")
+                val fftFrame = meterTick.intValue
+                @Suppress("UNUSED_VARIABLE")
+                val dragFrame = curveTick.intValue
                 val w = size.width
                 val h = size.height
                 val zeroY = h * 0.5f
@@ -500,8 +528,8 @@ fun ProEq4vPopupBody(
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // Precompute 4 band responses across 88 horizontal samples (reused cached Paths + staticYBuf)
-                val steps = 88
+                // Precompute 4 band responses across 112 horizontal samples (smoother high-freq bells, zero alloc)
+                val steps = 112
                 val resSharp = 3.2f + resSens * 4.5f
                 compositeStroke.reset()
                 compositeFill.reset()

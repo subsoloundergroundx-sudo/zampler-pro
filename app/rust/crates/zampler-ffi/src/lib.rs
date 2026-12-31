@@ -6,10 +6,11 @@
 
 pub use zampler_control::ffi::*;
 pub use zampler_dsp::ffi::*;
+pub use zampler_recorder::ffi::*;
 pub use zampler_sampler::ffi::*;
 
 /// ABI compatibility version checked by C++ `RustEngineAdapter` on startup.
-pub const ZAMPLER_RUST_ABI_VERSION: u32 = 2;
+pub const ZAMPLER_RUST_ABI_VERSION: u32 = 3;
 
 #[no_mangle]
 pub extern "C" fn zampler_rust_abi_version() -> u32 {

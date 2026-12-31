@@ -3,6 +3,7 @@ pub mod export;
 pub mod ffi;
 pub mod mixdown;
 pub mod plugins;
+pub mod spatial_pan;
 
 pub use error::{validate_audio_config, DspError};
 pub use export::{write_wav_file, ExportFormat};
@@ -10,6 +11,10 @@ pub use mixdown::{MixdownConfig, OfflineMixdownState};
 pub use plugins::{
     KarburatorParams, MixerPluginType, PuncherParams, RtPluginParams, SaturationMode,
     SoftClipProcessor, TransientStereoParams, TransportUiState, MAX_MIXER_SLOT_PARAMS,
+};
+pub use spatial_pan::{
+    SpatialPan3dState, SpatialPanBank, SpatialPanChannelAtomics, SpatialPanParams,
+    NUM_SPATIAL_CHANNELS,
 };
 
 #[cfg(test)]

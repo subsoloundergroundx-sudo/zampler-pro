@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import com.example.ui.theme.xperiaSkeuomorphicBevel
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -119,7 +120,9 @@ fun PadGrid4x4(
     isDeleteMode: Boolean = false,
     deleteSelectedPads: Set<Int> = emptySet(),
     onToggleDeletePad: ((Int) -> Unit)? = null,
-    onCopyPadDragDrop: ((srcPad: Int, dstPad: Int) -> Unit)? = null
+    onCopyPadDragDrop: ((srcPad: Int, dstPad: Int) -> Unit)? = null,
+    onEmptyPadLongPress: ((Int) -> Unit)? = null,
+    activePlaybackMask: Long = 0L
 ) {
     val visuals = LocalPadForgeVisuals.current
     val haptic = LocalHapticFeedback.current
@@ -173,6 +176,11 @@ fun PadGrid4x4(
             var octaveShift by remember(activeKeyboardPad.index) { mutableIntStateOf(-1) }
             var showRootMenu by remember { mutableStateOf(false) }
             var showScaleMenu by remember { mutableStateOf(false) }
+            var isChordCheatMode by remember(activeKeyboardPad.index) { mutableStateOf(false) }
+            var activeChordPackIdx by remember { mutableIntStateOf(0) }
+            var activeGlissandoKey by remember { mutableIntStateOf(-1) }
+            val kbdCellBounds = remember { mutableStateMapOf<Int, Rect>() }
+            var kbdGridRootTopLeft by remember { mutableStateOf(Offset.Zero) }
             val keyMap = remember(activeKeyboardPad.rootNote, activeKeyboardPad.scale, octaveShift) {
                 PatternBankUtils.buildPadMidiKeyboardMap(
                     rootSemitone = PatternBankUtils.rootNameToSemitone(activeKeyboardPad.rootNote),
@@ -180,12 +188,22 @@ fun PadGrid4x4(
                     baseOctaveShift = octaveShift
                 )
             }
+            val activePack = CHORD_CHEAT_PACKS[activeChordPackIdx.coerceIn(0, CHORD_CHEAT_PACKS.lastIndex)]
+            val rootSemitone = PatternBankUtils.rootNameToSemitone(activeKeyboardPad.rootNote)
+
+            fun triggerChordVoices(padIdx: Int, basePitchOffset: Int, intervals: List<Int>, velocity: Float) {
+                // Strictly only fire chords when the user explicitly toggled Chord Cheat ON in Piano Pad
+                if (!isChordCheatMode) return
+                intervals.forEach { iv ->
+                    NativeEngine.triggerPad(padIdx, velocity, (basePitchOffset + iv).toFloat())
+                }
+            }
 
             Column(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // MIDI Keyboard Header Bar
+                // MIDI Keyboard / Chord Cheat Header Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -196,16 +214,35 @@ fun PadGrid4x4(
                         .padding(horizontal = 4.dp)
                         .testTag("pad_midi_kbd_bar"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = "${padSymbolLabel(activeKeyboardPad.index)} ${activeKeyboardPad.name.take(6)}",
+                        text = padSymbolLabel(activeKeyboardPad.index),
                         fontFamily = visuals.bodyFont,
                         fontWeight = FontWeight.Black,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         color = visuals.accentPrimary,
                         maxLines = 1
                     )
+
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (isChordCheatMode) visuals.accentSecondary else Color.Transparent)
+                            .clickable { isChordCheatMode = !isChordCheatMode }
+                            .padding(horizontal = 4.dp)
+                            .testTag("pad_kbd_chord_mode_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isChordCheatMode) "CHORD ON" else "CHORDS",
+                            fontFamily = visuals.bodyFont,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 8.sp,
+                            color = if (isChordCheatMode) visuals.onAccentSecondary else visuals.accentSecondary
+                        )
+                    }
 
                     Box {
                         Box(
@@ -217,7 +254,7 @@ fun PadGrid4x4(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "TOM:${activeKeyboardPad.rootNote}",
+                                text = activeKeyboardPad.rootNote,
                                 fontFamily = visuals.bodyFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 9.sp,
@@ -242,39 +279,60 @@ fun PadGrid4x4(
                         }
                     }
 
-                    Box(modifier = Modifier.weight(1f)) {
+                    if (isChordCheatMode) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clickable { showScaleMenu = true }
+                                .clickable { activeChordPackIdx = (activeChordPackIdx + 1) % CHORD_CHEAT_PACKS.size }
                                 .padding(horizontal = 4.dp)
-                                .testTag("pad_kbd_scale_btn"),
+                                .testTag("pad_kbd_chord_pack_btn"),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = activeKeyboardPad.scale.label,
+                                text = activePack.label,
                                 fontFamily = HelveticaFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 9.sp,
+                                fontSize = 8.sp,
                                 color = visuals.accentSecondary,
                                 maxLines = 1
                             )
                         }
-                        DropdownMenu(expanded = showScaleMenu, onDismissRequest = { showScaleMenu = false }) {
-                            MusicalScale.entries.forEach { sc ->
-                                DropdownMenuItem(
-                                    text = { Text(sc.label, fontFamily = HelveticaFontFamily, fontSize = 11.sp) },
-                                    onClick = {
-                                        showScaleMenu = false
-                                        onUpdatePadMidiConfig?.invoke(
-                                            activeKeyboardPad.index,
-                                            activeKeyboardPad.rootNote,
-                                            sc,
-                                            true
-                                        )
-                                    }
+                    } else {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clickable { showScaleMenu = true }
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("pad_kbd_scale_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = activeKeyboardPad.scale.label,
+                                    fontFamily = HelveticaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 8.sp,
+                                    color = visuals.accentSecondary,
+                                    maxLines = 1
                                 )
+                            }
+                            DropdownMenu(expanded = showScaleMenu, onDismissRequest = { showScaleMenu = false }) {
+                                MusicalScale.entries.forEach { sc ->
+                                    DropdownMenuItem(
+                                        text = { Text(sc.label, fontFamily = HelveticaFontFamily, fontSize = 11.sp) },
+                                        onClick = {
+                                            showScaleMenu = false
+                                            onUpdatePadMidiConfig?.invoke(
+                                                activeKeyboardPad.index,
+                                                activeKeyboardPad.rootNote,
+                                                sc,
+                                                true
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -322,77 +380,154 @@ fun PadGrid4x4(
                     }
                 }
 
-                // 4x4 Playable MIDI Keyboard Scale Grid (rows bottom-to-top ascending)
-                for (row in 0 until 4) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        for (col in 0 until 4) {
-                            val slotIdx = (3 - row) * 4 + col
-                            val keyInfo = keyMap[slotIdx]
-                            var keyPressed by remember(slotIdx) { mutableStateOf(false) }
-                            val padIdx = activeKeyboardPad.index
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(visuals.padTileCornerDp))
-                                    .background(
-                                        when {
-                                            keyPressed -> visuals.textPrimary
-                                            keyInfo.isRoot -> visuals.accentPrimary.copy(alpha = 0.28f)
-                                            else -> visuals.bgTileLoaded.copy(alpha = 0.72f)
-                                        }
-                                    )
-                                    .border(
-                                        width = if (keyPressed || keyInfo.isRoot) 2.dp else 1.dp,
-                                        color = if (keyPressed) visuals.textPrimary else if (keyInfo.isRoot) visuals.accentPrimary else visuals.borderColor,
-                                        shape = RoundedCornerShape(visuals.padTileCornerDp)
-                                    )
-                                    .pointerInput(padIdx, keyInfo.pitchOffset, isEnabled, isEditMode) {
-                                        if (!isEnabled || isEditMode) return@pointerInput
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            val vel = if (down.pressure > 0.02f) {
-                                                down.pressure.coerceIn(0.1f, 1.0f)
-                                            } else {
-                                                NativeEngine.getFixedVelocity()
-                                            }
-                                            NativeEngine.triggerPad(padIdx, vel, keyInfo.pitchOffset.toFloat())
-                                            keyPressed = true
-                                            while (true) {
-                                                val evt = awaitPointerEvent()
-                                                val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!ch.pressed) {
-                                                    NativeEngine.releasePad(padIdx)
-                                                    keyPressed = false
-                                                    break
+                // 4x4 Playable MIDI Keyboard Scale Grid (with glissando drag-to-play) OR Ready-Made Chord Cheat Grid
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .onGloballyPositioned { kbdGridRootTopLeft = it.boundsInRoot().topLeft }
+                        .pointerInput(activeKeyboardPad.index, isChordCheatMode, activePack.id, rootSemitone, octaveShift, keyMap, isEnabled, isEditMode) {
+                            if (!isEnabled || isEditMode) return@pointerInput
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val padIdx = activeKeyboardPad.index
+                                fun slotAt(localPos: Offset): Int {
+                                    val rootPt = kbdGridRootTopLeft + localPos
+                                    return kbdCellBounds.entries.firstOrNull { it.value.contains(rootPt) }?.key ?: -1
+                                }
+                                fun fireSlot(slotIdx: Int, vel: Float) {
+                                    if (slotIdx !in 0..15) return
+                                    if (isChordCheatMode) {
+                                        val chord = activePack.chords[slotIdx % activePack.chords.size]
+                                        val octAdd = (slotIdx / 8) * 12
+                                        triggerChordVoices(padIdx, rootSemitone + octaveShift * 12 + octAdd, chord.intervals, vel)
+                                    } else {
+                                        val keyInfo = keyMap[slotIdx]
+                                        NativeEngine.triggerPad(padIdx, vel, keyInfo.pitchOffset.toFloat())
+                                    }
+                                }
+                                val startVel = if (down.pressure > 0.02f) {
+                                    down.pressure.coerceIn(0.15f, 1.0f)
+                                } else {
+                                    NativeEngine.getFixedVelocity()
+                                }
+                                val firstSlot = slotAt(down.position)
+                                activeGlissandoKey = firstSlot
+                                fireSlot(firstSlot, startVel)
+                                while (true) {
+                                    val evt = awaitPointerEvent()
+                                    val ch = evt.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        NativeEngine.releasePad(padIdx)
+                                        activeGlissandoKey = -1
+                                        break
+                                    }
+                                    val nextSlot = slotAt(ch.position)
+                                    if (nextSlot in 0..15 && nextSlot != activeGlissandoKey) {
+                                        activeGlissandoKey = nextSlot
+                                        val vel = if (ch.pressure > 0.02f) ch.pressure.coerceIn(0.15f, 1.0f) else NativeEngine.getFixedVelocity()
+                                        fireSlot(nextSlot, vel)
+                                    }
+                                }
+                            }
+                        },
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (row in 0 until 4) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            for (col in 0 until 4) {
+                                val slotIdx = (3 - row) * 4 + col
+                                val keyPressed = activeGlissandoKey == slotIdx
+                                if (isChordCheatMode) {
+                                    val chord = activePack.chords[slotIdx % activePack.chords.size]
+                                    val isUpperOctave = slotIdx >= 8
+                                    val rootName = PatternBankUtils.ROOT_NOTE_NAMES[rootSemitone]
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                            .onGloballyPositioned { kbdCellBounds[slotIdx] = it.boundsInRoot() }
+                                            .clip(RoundedCornerShape(visuals.padTileCornerDp))
+                                            .background(
+                                                when {
+                                                    keyPressed -> visuals.textPrimary
+                                                    isUpperOctave -> visuals.accentSecondary.copy(alpha = 0.24f)
+                                                    else -> visuals.accentPrimary.copy(alpha = 0.26f)
                                                 }
-                                            }
+                                            )
+                                            .border(
+                                                width = if (keyPressed) 2.dp else 1.dp,
+                                                color = if (keyPressed) visuals.textPrimary else if (isUpperOctave) visuals.accentSecondary else visuals.accentPrimary,
+                                                shape = RoundedCornerShape(visuals.padTileCornerDp)
+                                            )
+                                            .testTag("pad_kbd_chord_$slotIdx"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "$rootName${chord.name}",
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 11.sp,
+                                                color = if (keyPressed) visuals.bgPrimary else visuals.textPrimary
+                                            )
+                                            Text(
+                                                text = if (isUpperOctave) "${chord.genre} +OCT" else chord.genre,
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 7.sp,
+                                                color = if (keyPressed) visuals.bgPrimary.copy(alpha = 0.72f) else visuals.textSecondary,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
-                                    .testTag("pad_kbd_key_${keyInfo.gridSlot}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = keyInfo.noteName,
-                                        fontFamily = visuals.bodyFont,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 12.sp,
-                                        color = if (keyPressed) visuals.bgPrimary else if (keyInfo.isRoot) visuals.textPrimary else visuals.onTileLoaded
-                                    )
-                                    Text(
-                                        text = "${if (keyInfo.pitchOffset >= 0) "+" else ""}${keyInfo.pitchOffset}st",
-                                        fontFamily = visuals.bodyFont,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 8.sp,
-                                        color = if (keyPressed) visuals.bgPrimary.copy(alpha = 0.72f) else if (keyInfo.isRoot) visuals.accentPrimary else visuals.onTileLoaded.copy(alpha = 0.75f)
-                                    )
+                                } else {
+                                    val keyInfo = keyMap[slotIdx]
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                            .onGloballyPositioned { kbdCellBounds[slotIdx] = it.boundsInRoot() }
+                                            .clip(RoundedCornerShape(visuals.padTileCornerDp))
+                                            .background(
+                                                when {
+                                                    keyPressed -> visuals.textPrimary
+                                                    keyInfo.isRoot -> visuals.accentPrimary.copy(alpha = 0.28f)
+                                                    else -> visuals.bgTileLoaded.copy(alpha = 0.72f)
+                                                }
+                                            )
+                                            .border(
+                                                width = if (keyPressed || keyInfo.isRoot) 2.dp else 1.dp,
+                                                color = if (keyPressed) visuals.textPrimary else if (keyInfo.isRoot) visuals.accentPrimary else visuals.borderColor,
+                                                shape = RoundedCornerShape(visuals.padTileCornerDp)
+                                            )
+                                            .testTag("pad_kbd_key_${keyInfo.gridSlot}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = keyInfo.noteName,
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 12.sp,
+                                                color = if (keyPressed) visuals.bgPrimary else if (keyInfo.isRoot) visuals.textPrimary else visuals.onTileLoaded
+                                            )
+                                            Text(
+                                                text = "${if (keyInfo.pitchOffset >= 0) "+" else ""}${keyInfo.pitchOffset}st",
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 8.sp,
+                                                color = if (keyPressed) visuals.bgPrimary.copy(alpha = 0.72f) else if (keyInfo.isRoot) visuals.accentPrimary else visuals.onTileLoaded.copy(alpha = 0.75f)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -446,6 +581,7 @@ fun PadGrid4x4(
                                 pad = pad,
                                 color = color,
                                 isSelected = index == selectedPadIndex,
+                                isPlaybackActive = (activePlaybackMask and (1L shl index)) != 0L,
                                 isDropHovered = isDropHover,
                                 isPatternTargetAvailable = isPatternDragActive,
                                 isBeingDragged = draggingPadIndex == index,
@@ -461,7 +597,13 @@ fun PadGrid4x4(
                                 },
                                 onSelectPad = onSelectPad,
                                 onEmptyPadTap = onEmptyPadTap,
-                                onLongPress = onLongPress,
+                                onLongPress = { pIdx ->
+                                    if (pads[pIdx]?.isLoaded != true && onEmptyPadLongPress != null) {
+                                        onEmptyPadLongPress(pIdx)
+                                    } else {
+                                        onLongPress(pIdx)
+                                    }
+                                },
                                 onPadGearTap = onPadGearTap,
                                 onPadPianoTap = onPadPianoTap,
                                 onHorizontalSwipe = { dir ->
@@ -608,6 +750,7 @@ private fun PadCell(
     pad: PadUiModel,
     color: Color,
     isSelected: Boolean,
+    isPlaybackActive: Boolean = false,
     isDropHovered: Boolean,
     isPatternTargetAvailable: Boolean = false,
     isBeingDragged: Boolean,
@@ -668,18 +811,20 @@ private fun PadCell(
         p
     } else 1.0f
 
+    val liveFlash = isPlaybackActive && !isEditMode && !isPressed && !isSelectedForDelete
     val scaleAnim by animateFloatAsState(
         targetValue = when {
             isPressed && !isEditMode -> 0.96f
+            liveFlash -> 1.035f
             isDropHovered -> 1.04f
             else -> 1.0f
         },
-        animationSpec = tween(durationMillis = 35),
+        animationSpec = tween(durationMillis = if (liveFlash) 28 else 45),
         label = "pad_scale"
     )
 
     val deleteRed = Color(0xFFD32F2F)
-    val bgColor = when {
+    val baseBgColor = when {
         isSelectedForDelete -> deleteRed.copy(alpha = 0.88f)
         isPressed && !isEditMode -> Color.White
         isDropHovered && isCopyMode -> visuals.accentPrimary.copy(alpha = 0.88f)
@@ -688,6 +833,9 @@ private fun PadCell(
         isPadLoaded -> visuals.bgTileLoaded
         else -> visuals.bgTileEmpty
     }
+    val bgColor = if (liveFlash) {
+        androidx.compose.ui.graphics.lerp(baseBgColor, Color.White, 0.34f)
+    } else baseBgColor
     val borderColor = when {
         isSelectedForDelete -> Color(0xFFFF6B6B)
         isDeleteMode && isPadLoaded -> deleteRed.copy(alpha = 0.55f)
@@ -695,6 +843,7 @@ private fun PadCell(
         isEditMode -> visuals.accentSecondary.copy(alpha = 0.85f)
         isCopyMode && isPadLoaded -> visuals.accentPrimary
         isPressed -> visuals.textPrimary
+        liveFlash -> Color.White
         isDropHovered -> visuals.textPrimary
         isPatternTargetAvailable -> visuals.accentPrimary
         isSelected -> if (visuals.isWp8) visuals.textPrimary else visuals.accentSecondary
@@ -717,9 +866,14 @@ private fun PadCell(
             }
             .clip(RoundedCornerShape(visuals.padTileCornerDp))
             .background(bgColor)
+            .xperiaSkeuomorphicBevel(
+                enabled = visuals.isSkeuomorphic && !isPressed,
+                cornerRadius = visuals.padTileCornerDp,
+                glossAlpha = if (isPadLoaded) 0.26f else 0.14f
+            )
             .border(
-                width = if (isEditMode || isPressed || isSelected || isDropHovered || isPatternTargetAvailable) 2.5.dp else 1.dp,
-                color = borderColor,
+                width = if (isEditMode || isPressed || liveFlash || isSelected || isDropHovered || isPatternTargetAvailable) 2.5.dp else 1.dp,
+                color = if (visuals.isSkeuomorphic && isPadLoaded && !isSelected && !isPressed && !liveFlash && !isEditMode) Color(0xFF8DA0B8) else borderColor,
                 shape = RoundedCornerShape(visuals.padTileCornerDp)
             )
             .pointerInput(padIndex, isPadLoaded, isEnabled, isEditMode, isCopyMode, isDeleteMode, baseSizeScale, onPadGearTap != null, onPadPianoTap != null) {
@@ -984,6 +1138,14 @@ private fun PadCell(
                         fontSize = 10.sp,
                         color = if (isPadLoaded) padTextTint else visuals.textSecondary
                     )
+                    if (liveFlash) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White)
+                        )
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1120,9 +1282,10 @@ fun KoalaPadDropDialog(
     prompt: KoalaPadDropPrompt,
     sourceName: String,
     targetName: String,
+    onMix: () -> Unit,
+    onAddToEnd: () -> Unit,
     onSwap: () -> Unit,
-    onMerge: () -> Unit,
-    onCopy: () -> Unit,
+    onCopy: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val visuals = LocalPadForgeVisuals.current
@@ -1131,30 +1294,98 @@ fun KoalaPadDropDialog(
         subtitle = "$sourceName -> $targetName",
         accentColor = visuals.accentPrimary,
         testTag = "koala_drop_popup",
-        minWidthDp = 192,
-        maxWidthDp = 236,
+        minWidthDp = 212,
+        maxWidthDp = 252,
         onDismiss = onDismiss
     ) {
         KoalaDropOptionRow(
+            icon = Icons.AutoMirrored.Filled.MergeType,
+            label = "MIX (MISTURAR)",
+            accent = visuals.statusPositive,
+            testTag = "koala_drop_merge",
+            onClick = onMix
+        )
+        KoalaDropOptionRow(
+            icon = Icons.Default.Add,
+            label = "ADD TO END (NO FINAL)",
+            accent = visuals.statusWarning,
+            testTag = "koala_drop_append",
+            onClick = onAddToEnd
+        )
+        KoalaDropOptionRow(
             icon = Icons.Default.SwapHoriz,
-            label = "TROCAR (SWAP)",
+            label = "SWAP (TROCAR)",
             accent = visuals.accentPrimary,
             testTag = "koala_drop_swap",
             onClick = onSwap
         )
+        if (onCopy != null) {
+            KoalaDropOptionRow(
+                icon = Icons.Default.ContentCopy,
+                label = "COPY (COPIAR)",
+                accent = visuals.accentSecondary,
+                testTag = "koala_drop_copy",
+                onClick = onCopy
+            )
+        }
+        KoalaDropOptionRow(
+            icon = Icons.Default.Close,
+            label = "CANCELAR",
+            accent = visuals.textSecondary,
+            testTag = "koala_drop_cancel",
+            onClick = onDismiss
+        )
+    }
+}
+
+@Composable
+fun KoalaPatternDropDialog(
+    sourceIndex: Int,
+    targetIndex: Int,
+    sourceLabel: String,
+    targetLabel: String,
+    onMix: () -> Unit,
+    onAddToEnd: () -> Unit,
+    onSwap: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val visuals = LocalPadForgeVisuals.current
+    AnchoredMiniPopup(
+        title = "P${sourceIndex + 1} -> P${targetIndex + 1}",
+        subtitle = "$sourceLabel -> $targetLabel",
+        accentColor = visuals.accentSecondary,
+        testTag = "koala_pattern_drop_popup",
+        minWidthDp = 216,
+        maxWidthDp = 258,
+        onDismiss = onDismiss
+    ) {
         KoalaDropOptionRow(
             icon = Icons.AutoMirrored.Filled.MergeType,
-            label = "JUNTAR (MERGE)",
+            label = "MIX (MISTURAR)",
             accent = visuals.statusPositive,
-            testTag = "koala_drop_merge",
-            onClick = onMerge
+            testTag = "koala_pat_drop_mix",
+            onClick = onMix
         )
         KoalaDropOptionRow(
-            icon = Icons.Default.ContentCopy,
-            label = "COPIAR (COPY)",
-            accent = visuals.accentSecondary,
-            testTag = "koala_drop_copy",
-            onClick = onCopy
+            icon = Icons.Default.Add,
+            label = "ADD TO END (NO FINAL)",
+            accent = visuals.statusWarning,
+            testTag = "koala_pat_drop_append",
+            onClick = onAddToEnd
+        )
+        KoalaDropOptionRow(
+            icon = Icons.Default.SwapHoriz,
+            label = "SWAP (TROCAR)",
+            accent = visuals.accentPrimary,
+            testTag = "koala_pat_drop_swap",
+            onClick = onSwap
+        )
+        KoalaDropOptionRow(
+            icon = Icons.Default.Close,
+            label = "CANCELAR",
+            accent = visuals.textSecondary,
+            testTag = "koala_pat_drop_cancel",
+            onClick = onDismiss
         )
     }
 }

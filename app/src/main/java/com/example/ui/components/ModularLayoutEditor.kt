@@ -14,8 +14,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,10 +28,17 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.GridOff
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -82,9 +91,12 @@ enum class ModularPanelId(val label: String, val workspace: WorkspaceLayoutTab) 
     // Sample Tab
     EDITOR("EDITOR", WorkspaceLayoutTab.SAMPLE),
     PADS("PADS", WorkspaceLayoutTab.SAMPLE),
+    BANK_BAR("BANKS", WorkspaceLayoutTab.SAMPLE),
     // Sequence Tab
     SEQ_TOOLBAR("BAR", WorkspaceLayoutTab.SEQUENCE),
     SEQ_GRID("GRID", WorkspaceLayoutTab.SEQUENCE),
+    SEQ_PADS("PADS", WorkspaceLayoutTab.SEQUENCE),
+    SEQ_BANK_BAR("BANKS", WorkspaceLayoutTab.SEQUENCE),
     // Mixer Tab
     MIX_HEADER("ROUTING", WorkspaceLayoutTab.MIX),
     MIX_STRIPS("STRIPS", WorkspaceLayoutTab.MIX),
@@ -159,7 +171,14 @@ data class ModularLayoutState(
     val topBarScale: Float = 1.0f,
     val sampleSideBySide: Boolean = false,
     val padActionsPosXFrac: Float = 0.50f,
-    val padActionsPosYFrac: Float = 0.08f
+    val padActionsPosYFrac: Float = 0.08f,
+    // Independent Sequence workspace state (editing SAMPLE never mutates SEQUENCE and vice versa)
+    val seqPadSlotOrder: List<Int> = DEFAULT_PAD_SLOT_ORDER,
+    val seqPadSizes: Map<Int, Float> = emptyMap(),
+    val seqSnapEnabled: Boolean = true,
+    val seqActivePresetId: String = ModularLayoutPreset.CLASSIC.id,
+    // Floating visualizer widgets managed inside Layout Edit Mode
+    val visualizerWidgets: VisualizerWidgetConfig = VisualizerWidgetConfig()
 ) {
     val padsOnTop: Boolean
         get() = (panels.firstOrNull { it.id == ModularPanelId.PADS }?.order ?: 1) <
@@ -171,6 +190,15 @@ data class ModularLayoutState(
     fun panelsForWorkspace(tab: WorkspaceLayoutTab): List<ModularPanelSpec> =
         panels.filter { it.id.workspace == tab }.sortedBy { it.order }
 
+    fun snapEnabledFor(tab: WorkspaceLayoutTab): Boolean =
+        if (tab == WorkspaceLayoutTab.SEQUENCE) seqSnapEnabled else snapEnabled
+
+    fun padSlotOrderFor(tab: WorkspaceLayoutTab): List<Int> =
+        if (tab == WorkspaceLayoutTab.SEQUENCE) seqPadSlotOrder else padSlotOrder
+
+    fun padSizesFor(tab: WorkspaceLayoutTab): Map<Int, Float> =
+        if (tab == WorkspaceLayoutTab.SEQUENCE) seqPadSizes else padSizes
+
     fun padSizeFor(padIndex: Int): Float =
         (padSizes[padIndex] ?: 1.0f).coerceIn(MIN_PAD_SIZE_SCALE, MAX_PAD_SIZE_SCALE)
 
@@ -179,6 +207,102 @@ data class ModularLayoutState(
         return padSlotOrder.getOrElse(globalSlot) { globalSlot }
     }
 }
+
+const val MIN_VISUALIZER_SCALE = 0.65f
+const val MAX_VISUALIZER_SCALE = 1.65f
+const val MIN_VISUALIZER_OPACITY = 0.10f
+const val MAX_VISUALIZER_OPACITY = 1.00f
+val ALLOWED_OSCILLOSCOPE_SPEEDS: List<Int> = listOf(1, 2, 3, 5, 6)
+val ALLOWED_OSCILLOSCOPE_FPS: List<Int> = listOf(30, 60)
+
+@Immutable
+data class VisualizerWidgetConfig(
+    val vectorscopeEnabled: Boolean = false,
+    val vectorscopeOpacity: Float = 0.72f,
+    val vectorscopePosXFrac: Float = 0.04f,
+    val vectorscopePosYFrac: Float = 0.18f,
+    val vectorscopeScale: Float = 1.0f,
+    val vectorscopePinned: Boolean = false,
+    val oscilloscopeEnabled: Boolean = false,
+    val oscilloscopeSpeedX: Int = 2,
+    val oscilloscopeFps: Int = 60,
+    val oscilloscopePosXFrac: Float = 0.54f,
+    val oscilloscopePosYFrac: Float = 0.18f,
+    val oscilloscopeScale: Float = 1.0f,
+    val oscilloscopePinned: Boolean = false
+)
+
+/**
+ * Floating Vectorscope & Oscilloscope widgets are ONLY shown on:
+ * - Sample (`0`)
+ * - Mixer (`2`)
+ * - Timeline (`3`)
+ * Automatically hidden on Sequencer (`1`), Browser (`4`), Mixdown (`5`), and Import (`6`).
+ */
+fun shouldShowVisualizerWidgets(activeBottomTab: Int): Boolean =
+    activeBottomTab == 0 || activeBottomTab == 2 || activeBottomTab == 3
+
+fun sanitizeVisualizerWidgetConfig(cfg: VisualizerWidgetConfig): VisualizerWidgetConfig {
+    val safeSpeed = if (cfg.oscilloscopeSpeedX in ALLOWED_OSCILLOSCOPE_SPEEDS) {
+        cfg.oscilloscopeSpeedX
+    } else {
+        ALLOWED_OSCILLOSCOPE_SPEEDS.minByOrNull { abs(it - cfg.oscilloscopeSpeedX) } ?: 2
+    }
+    val safeFps = if (cfg.oscilloscopeFps in ALLOWED_OSCILLOSCOPE_FPS) cfg.oscilloscopeFps else 60
+    return cfg.copy(
+        vectorscopeOpacity = cfg.vectorscopeOpacity.coerceIn(MIN_VISUALIZER_OPACITY, MAX_VISUALIZER_OPACITY),
+        vectorscopePosXFrac = cfg.vectorscopePosXFrac.coerceIn(0f, 1f),
+        vectorscopePosYFrac = cfg.vectorscopePosYFrac.coerceIn(0f, 1f),
+        vectorscopeScale = cfg.vectorscopeScale.coerceIn(MIN_VISUALIZER_SCALE, MAX_VISUALIZER_SCALE),
+        oscilloscopeSpeedX = safeSpeed,
+        oscilloscopeFps = safeFps,
+        oscilloscopePosXFrac = cfg.oscilloscopePosXFrac.coerceIn(0f, 1f),
+        oscilloscopePosYFrac = cfg.oscilloscopePosYFrac.coerceIn(0f, 1f),
+        oscilloscopeScale = cfg.oscilloscopeScale.coerceIn(MIN_VISUALIZER_SCALE, MAX_VISUALIZER_SCALE)
+    )
+}
+
+fun toggleVectorscopeWidget(state: ModularLayoutState): ModularLayoutState =
+    state.copy(visualizerWidgets = state.visualizerWidgets.copy(vectorscopeEnabled = !state.visualizerWidgets.vectorscopeEnabled))
+
+fun setVectorscopeOpacity(state: ModularLayoutState, opacity: Float): ModularLayoutState =
+    state.copy(visualizerWidgets = sanitizeVisualizerWidgetConfig(state.visualizerWidgets.copy(vectorscopeOpacity = opacity)))
+
+fun setVectorscopePlacement(state: ModularLayoutState, xFrac: Float, yFrac: Float, scale: Float): ModularLayoutState =
+    state.copy(
+        visualizerWidgets = sanitizeVisualizerWidgetConfig(
+            state.visualizerWidgets.copy(vectorscopePosXFrac = xFrac, vectorscopePosYFrac = yFrac, vectorscopeScale = scale)
+        )
+    )
+
+fun toggleVectorscopePinned(state: ModularLayoutState): ModularLayoutState =
+    state.copy(visualizerWidgets = state.visualizerWidgets.copy(vectorscopePinned = !state.visualizerWidgets.vectorscopePinned))
+
+fun toggleOscilloscopeWidget(state: ModularLayoutState): ModularLayoutState =
+    state.copy(visualizerWidgets = state.visualizerWidgets.copy(oscilloscopeEnabled = !state.visualizerWidgets.oscilloscopeEnabled))
+
+fun setOscilloscopeSpeed(state: ModularLayoutState, speedX: Int): ModularLayoutState =
+    state.copy(visualizerWidgets = sanitizeVisualizerWidgetConfig(state.visualizerWidgets.copy(oscilloscopeSpeedX = speedX)))
+
+fun setOscilloscopeFps(state: ModularLayoutState, fps: Int): ModularLayoutState =
+    state.copy(visualizerWidgets = sanitizeVisualizerWidgetConfig(state.visualizerWidgets.copy(oscilloscopeFps = fps)))
+
+fun setOscilloscopePlacement(state: ModularLayoutState, xFrac: Float, yFrac: Float, scale: Float): ModularLayoutState =
+    state.copy(
+        visualizerWidgets = sanitizeVisualizerWidgetConfig(
+            state.visualizerWidgets.copy(oscilloscopePosXFrac = xFrac, oscilloscopePosYFrac = yFrac, oscilloscopeScale = scale)
+        )
+    )
+
+fun toggleOscilloscopePinned(state: ModularLayoutState): ModularLayoutState =
+    state.copy(visualizerWidgets = state.visualizerWidgets.copy(oscilloscopePinned = !state.visualizerWidgets.oscilloscopePinned))
+
+fun toggleSnapForTab(state: ModularLayoutState, tab: WorkspaceLayoutTab): ModularLayoutState =
+    if (tab == WorkspaceLayoutTab.SEQUENCE) {
+        state.copy(seqSnapEnabled = !state.seqSnapEnabled)
+    } else {
+        state.copy(snapEnabled = !state.snapEnabled)
+    }
 
 const val MIN_PAD_SIZE_SCALE = 0.72f
 const val MAX_PAD_SIZE_SCALE = 1.45f
@@ -190,7 +314,7 @@ const val MIN_TOP_BAR_WIDTH_FRAC = 0.30f
 const val MAX_TOP_BAR_WIDTH_FRAC = 1.00f
 const val MIN_TOP_BAR_SCALE = 0.55f
 const val MAX_TOP_BAR_SCALE = 1.25f
-val DEFAULT_TAB_ORDER: List<Int> = listOf(0, 1, 2, 3, 4, 5)
+val DEFAULT_TAB_ORDER: List<Int> = listOf(0, 1, 2, 3, 4, 5, 6)
 val DEFAULT_TOP_BAR_ORDER: List<Int> = TopBarItemId.entries.map { it.id }
 val DEFAULT_PAD_SLOT_ORDER: List<Int> = (0 until 64).toList()
 val DEFAULT_SEQ_BLOCK_ORDER: List<Int> = (0 until 24).toList()
@@ -224,23 +348,62 @@ fun reorderPadMagneticSlot(
     return state.copy(padSlotOrder = nextOrder, activePresetId = "custom")
 }
 
-/**
- * Updates an individual pad's pinched grid scale with clamped bounds.
- */
-fun resizePadInLayout(
+fun reorderPadMagneticSlotForTab(
     state: ModularLayoutState,
+    tab: WorkspaceLayoutTab,
+    bankOffset: Int,
+    srcPadIndex: Int,
+    targetVisualSlotInBank: Int
+): ModularLayoutState {
+    val sourceOrder = state.padSlotOrderFor(tab)
+    val safeOffset = (bankOffset / 16).coerceIn(0, 3) * 16
+    val bankPads = (safeOffset until safeOffset + 16)
+        .map { sourceOrder.getOrElse(it) { it } }
+        .toMutableList()
+    val srcPos = bankPads.indexOf(srcPadIndex)
+    val dstPos = targetVisualSlotInBank.coerceIn(0, 15)
+    if (srcPos < 0 || srcPos == dstPos) return state
+    val moving = bankPads.removeAt(srcPos)
+    bankPads.add(dstPos, moving)
+    val nextOrder = sourceOrder.toMutableList()
+    for (i in 0 until 16) {
+        nextOrder[safeOffset + i] = bankPads[i]
+    }
+    return if (tab == WorkspaceLayoutTab.SEQUENCE) {
+        state.copy(seqPadSlotOrder = nextOrder, seqActivePresetId = "custom")
+    } else {
+        state.copy(padSlotOrder = nextOrder, activePresetId = "custom")
+    }
+}
+
+fun resizePadInLayoutForTab(
+    state: ModularLayoutState,
+    tab: WorkspaceLayoutTab,
     padIndex: Int,
     newScale: Float
 ): ModularLayoutState {
     val clamped = clampGridSize(newScale)
-    val nextSizes = state.padSizes.toMutableMap()
+    val nextSizes = state.padSizesFor(tab).toMutableMap()
     if (abs(clamped - 1.0f) < 0.02f) {
         nextSizes.remove(padIndex)
     } else {
         nextSizes[padIndex] = clamped
     }
-    return state.copy(padSizes = nextSizes, activePresetId = "custom")
+    return if (tab == WorkspaceLayoutTab.SEQUENCE) {
+        state.copy(seqPadSizes = nextSizes, seqActivePresetId = "custom")
+    } else {
+        state.copy(padSizes = nextSizes, activePresetId = "custom")
+    }
 }
+
+/**
+ * Updates an individual pad's pinched grid scale with clamped bounds (SAMPLE workspace).
+ */
+fun resizePadInLayout(
+    state: ModularLayoutState,
+    padIndex: Int,
+    newScale: Float
+): ModularLayoutState = resizePadInLayoutForTab(state, WorkspaceLayoutTab.SAMPLE, padIndex, newScale)
 
 /**
  * Magnetically reorders sequencer/pattern blocks without overlap.
@@ -433,11 +596,23 @@ fun setPadActionsPosition(
     state: ModularLayoutState,
     xFrac: Float,
     yFrac: Float
-): ModularLayoutState = state.copy(
-    padActionsPosXFrac = xFrac.coerceIn(0f, 1f),
-    padActionsPosYFrac = yFrac.coerceIn(0f, 1f),
-    activePresetId = "custom"
-)
+): ModularLayoutState {
+    fun snapClamp(v: Float): Float {
+        val c = v.coerceIn(0f, 1f)
+        if (!state.snapEnabled) return c
+        return when {
+            c < 0.06f -> 0f
+            c > 0.94f -> 1f
+            abs(c - 0.5f) < 0.05f -> 0.5f
+            else -> ((c * 20f).roundToInt() / 20f).coerceIn(0f, 1f)
+        }
+    }
+    return state.copy(
+        padActionsPosXFrac = snapClamp(xFrac),
+        padActionsPosYFrac = snapClamp(yFrac),
+        activePresetId = "custom"
+    )
+}
 
 fun resetTopBarFreePlacement(state: ModularLayoutState): ModularLayoutState =
     state.copy(
@@ -454,8 +629,11 @@ fun resetTopBarFreePlacement(state: ModularLayoutState): ModularLayoutState =
 fun defaultModularPanels(): List<ModularPanelSpec> = listOf(
     ModularPanelSpec(id = ModularPanelId.EDITOR, order = 0, heightWeight = 1.0f),
     ModularPanelSpec(id = ModularPanelId.PADS, order = 1, heightWeight = 1.0f),
+    ModularPanelSpec(id = ModularPanelId.BANK_BAR, order = 2, heightWeight = 1.0f),
     ModularPanelSpec(id = ModularPanelId.SEQ_TOOLBAR, order = 0, heightWeight = 1.0f),
     ModularPanelSpec(id = ModularPanelId.SEQ_GRID, order = 1, heightWeight = 1.0f),
+    ModularPanelSpec(id = ModularPanelId.SEQ_PADS, order = 2, heightWeight = 1.0f),
+    ModularPanelSpec(id = ModularPanelId.SEQ_BANK_BAR, order = 3, heightWeight = 1.0f),
     ModularPanelSpec(id = ModularPanelId.MIX_HEADER, order = 0, heightWeight = 1.0f),
     ModularPanelSpec(id = ModularPanelId.MIX_STRIPS, order = 1, heightWeight = 1.0f),
     ModularPanelSpec(id = ModularPanelId.MIX_MASTER, order = 2, heightWeight = 1.0f),
@@ -478,8 +656,18 @@ fun snapDpToGrid(valueDp: Float, gridDp: Float = 8f, enabled: Boolean = true): F
 /**
  * Swaps the vertical order of EDITOR and PADS panels cleanly (legacy shortcut).
  */
-fun toggleModularPanelOrder(state: ModularLayoutState): ModularLayoutState =
-    swapWorkspaceTopPanels(state, WorkspaceLayoutTab.SAMPLE)
+fun toggleModularPanelOrder(state: ModularLayoutState): ModularLayoutState {
+    val editorSpec = state.panels.firstOrNull { it.id == ModularPanelId.EDITOR } ?: return state
+    val padsSpec = state.panels.firstOrNull { it.id == ModularPanelId.PADS } ?: return state
+    val next = state.panels.map { spec ->
+        when (spec.id) {
+            ModularPanelId.EDITOR -> spec.copy(order = padsSpec.order)
+            ModularPanelId.PADS -> spec.copy(order = editorSpec.order)
+            else -> spec
+        }
+    }
+    return state.copy(panels = next, activePresetId = "custom")
+}
 
 /**
  * Cycles or swaps the order of modules inside ANY workspace tab (Sample, Sequence, Mix, Timeline, Browser).
@@ -511,20 +699,25 @@ fun setModularPanelFreeOffset(
 ): ModularLayoutState {
     val clampedX = offsetXDp.coerceIn(-MAX_FREE_OFFSET_X_DP, MAX_FREE_OFFSET_X_DP)
     val clampedY = offsetYDp.coerceIn(-MAX_FREE_OFFSET_Y_DP, MAX_FREE_OFFSET_Y_DP)
+    val wsSnap = state.snapEnabledFor(id.workspace)
     val next = state.panels.map { spec ->
         if (spec.id != id) spec
         else spec.copy(
-            offsetX = if (state.snapEnabled) 0f else clampedX,
-            offsetY = if (state.snapEnabled) 0f else clampedY
+            offsetX = if (wsSnap) 0f else clampedX,
+            offsetY = if (wsSnap) 0f else clampedY
         )
     }
-    return state.copy(panels = next, activePresetId = "custom")
+    return if (id.workspace == WorkspaceLayoutTab.SEQUENCE) {
+        state.copy(panels = next, seqActivePresetId = "custom")
+    } else {
+        state.copy(panels = next, activePresetId = "custom")
+    }
 }
 
 /**
  * Directly sets a module's width & height scale (used by finger pinch & corner drag),
  * snapping cleanly to 5% magnetic increments when enabled and preserving free offsets
- * when FREE mode (`!state.snapEnabled`) is active.
+ * when FREE mode (`!state.snapEnabledFor(workspace)`) is active.
  */
 fun setModularPanelSize(
     state: ModularLayoutState,
@@ -532,22 +725,27 @@ fun setModularPanelSize(
     widthScale: Float,
     heightWeight: Float
 ): ModularLayoutState {
+    val wsSnap = state.snapEnabledFor(id.workspace)
     val next = state.panels.map { spec ->
         if (spec.id != id) spec
         else {
             val rawW = widthScale.coerceIn(MIN_PANEL_WIDTH_SCALE, MAX_PANEL_WIDTH_SCALE)
             val rawH = heightWeight.coerceIn(MIN_PANEL_HEIGHT_WEIGHT, MAX_PANEL_HEIGHT_WEIGHT)
-            val snapW = if (state.snapEnabled) ((rawW * 20f).roundToInt() / 20f) else rawW
-            val snapH = if (state.snapEnabled) ((rawH * 20f).roundToInt() / 20f) else rawH
+            val snapW = if (wsSnap) ((rawW * 20f).roundToInt() / 20f) else rawW
+            val snapH = if (wsSnap) ((rawH * 20f).roundToInt() / 20f) else rawH
             spec.copy(
                 widthScale = snapW.coerceIn(MIN_PANEL_WIDTH_SCALE, MAX_PANEL_WIDTH_SCALE),
                 heightWeight = snapH.coerceIn(MIN_PANEL_HEIGHT_WEIGHT, MAX_PANEL_HEIGHT_WEIGHT),
-                offsetX = if (state.snapEnabled) 0f else spec.offsetX,
-                offsetY = if (state.snapEnabled) 0f else spec.offsetY
+                offsetX = if (wsSnap) 0f else spec.offsetX,
+                offsetY = if (wsSnap) 0f else spec.offsetY
             )
         }
     }
-    return state.copy(panels = next, activePresetId = "custom")
+    return if (id.workspace == WorkspaceLayoutTab.SEQUENCE) {
+        state.copy(panels = next, seqActivePresetId = "custom")
+    } else {
+        state.copy(panels = next, activePresetId = "custom")
+    }
 }
 
 /**
@@ -628,12 +826,16 @@ fun resetWorkspaceLayout(state: ModularLayoutState, tab: WorkspaceLayoutTab): Mo
             padSlotOrder = DEFAULT_PAD_SLOT_ORDER,
             padSizes = emptyMap(),
             sampleSideBySide = false,
+            snapEnabled = true,
             activePresetId = "custom"
         )
         WorkspaceLayoutTab.SEQUENCE -> state.copy(
             panels = next,
             sequencerBlockOrder = DEFAULT_SEQ_BLOCK_ORDER,
-            activePresetId = "custom"
+            seqPadSlotOrder = DEFAULT_PAD_SLOT_ORDER,
+            seqPadSizes = emptyMap(),
+            seqSnapEnabled = true,
+            seqActivePresetId = "custom"
         )
         else -> state.copy(panels = next, activePresetId = "custom")
     }
@@ -659,7 +861,28 @@ class ModularLayoutStore(context: Context) {
         val sampleSideBySide = prefs.getBoolean("sample_side_by_side", false)
         val padActionsPosXFrac = prefs.getFloat("pad_actions_pos_x_frac", 0.50f).coerceIn(0f, 1f)
         val padActionsPosYFrac = prefs.getFloat("pad_actions_pos_y_frac", 0.08f).coerceIn(0f, 1f)
-        val padSizes = loadPadSizes()
+        val padSizes = loadPadSizes("pad_sizes_json")
+        val seqPadSlotOrder = loadIntPermutation("seq_pad_slot_order_json", DEFAULT_PAD_SLOT_ORDER)
+        val seqPadSizes = loadPadSizes("seq_pad_sizes_json")
+        val seqSnap = prefs.getBoolean("seq_snap_enabled", true)
+        val seqPresetId = prefs.getString("seq_preset_id", ModularLayoutPreset.CLASSIC.id) ?: ModularLayoutPreset.CLASSIC.id
+        val vizConfig = sanitizeVisualizerWidgetConfig(
+            VisualizerWidgetConfig(
+                vectorscopeEnabled = prefs.getBoolean("viz_vec_enabled", false),
+                vectorscopeOpacity = prefs.getFloat("viz_vec_opacity", 0.72f),
+                vectorscopePosXFrac = prefs.getFloat("viz_vec_x", 0.04f),
+                vectorscopePosYFrac = prefs.getFloat("viz_vec_y", 0.18f),
+                vectorscopeScale = prefs.getFloat("viz_vec_scale", 1.0f),
+                vectorscopePinned = prefs.getBoolean("viz_vec_pinned", false),
+                oscilloscopeEnabled = prefs.getBoolean("viz_osc_enabled", false),
+                oscilloscopeSpeedX = prefs.getInt("viz_osc_speed", 2),
+                oscilloscopeFps = prefs.getInt("viz_osc_fps", 60),
+                oscilloscopePosXFrac = prefs.getFloat("viz_osc_x", 0.54f),
+                oscilloscopePosYFrac = prefs.getFloat("viz_osc_y", 0.18f),
+                oscilloscopeScale = prefs.getFloat("viz_osc_scale", 1.0f),
+                oscilloscopePinned = prefs.getBoolean("viz_osc_pinned", false)
+            )
+        )
         if (raw.isNullOrBlank()) {
             val base = if (legacyPadsOnTop) applyModularLayoutPreset(ModularLayoutPreset.LIVE_PADS, snap)
             else ModularLayoutState(snapEnabled = snap)
@@ -677,7 +900,12 @@ class ModularLayoutStore(context: Context) {
                 topBarScale = topBarScale,
                 sampleSideBySide = sampleSideBySide,
                 padActionsPosXFrac = padActionsPosXFrac,
-                padActionsPosYFrac = padActionsPosYFrac
+                padActionsPosYFrac = padActionsPosYFrac,
+                seqPadSlotOrder = seqPadSlotOrder,
+                seqPadSizes = seqPadSizes,
+                seqSnapEnabled = seqSnap,
+                seqActivePresetId = seqPresetId,
+                visualizerWidgets = vizConfig
             )
         }
         return runCatching {
@@ -712,7 +940,12 @@ class ModularLayoutStore(context: Context) {
                 topBarScale = topBarScale,
                 sampleSideBySide = sampleSideBySide,
                 padActionsPosXFrac = padActionsPosXFrac,
-                padActionsPosYFrac = padActionsPosYFrac
+                padActionsPosYFrac = padActionsPosYFrac,
+                seqPadSlotOrder = seqPadSlotOrder,
+                seqPadSizes = seqPadSizes,
+                seqSnapEnabled = seqSnap,
+                seqActivePresetId = seqPresetId,
+                visualizerWidgets = vizConfig
             )
         }.getOrDefault(
             ModularLayoutState(
@@ -730,7 +963,12 @@ class ModularLayoutStore(context: Context) {
                 topBarScale = topBarScale,
                 sampleSideBySide = sampleSideBySide,
                 padActionsPosXFrac = padActionsPosXFrac,
-                padActionsPosYFrac = padActionsPosYFrac
+                padActionsPosYFrac = padActionsPosYFrac,
+                seqPadSlotOrder = seqPadSlotOrder,
+                seqPadSizes = seqPadSizes,
+                seqSnapEnabled = seqSnap,
+                seqActivePresetId = seqPresetId,
+                visualizerWidgets = vizConfig
             )
         )
     }
@@ -745,8 +983,8 @@ class ModularLayoutStore(context: Context) {
         }.getOrDefault(fallback)
     }
 
-    private fun loadPadSizes(): Map<Int, Float> {
-        val raw = prefs.getString("pad_sizes_json", null) ?: return emptyMap()
+    private fun loadPadSizes(key: String = "pad_sizes_json"): Map<Int, Float> {
+        val raw = prefs.getString(key, null) ?: return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
             val map = LinkedHashMap<Int, Float>()
@@ -784,6 +1022,11 @@ class ModularLayoutStore(context: Context) {
         val padSizesObj = JSONObject().apply {
             state.padSizes.forEach { (k, v) -> put(k.toString(), v.toDouble()) }
         }
+        val seqPadOrderArr = JSONArray().apply { state.seqPadSlotOrder.forEach { put(it) } }
+        val seqPadSizesObj = JSONObject().apply {
+            state.seqPadSizes.forEach { (k, v) -> put(k.toString(), v.toDouble()) }
+        }
+        val viz = sanitizeVisualizerWidgetConfig(state.visualizerWidgets)
         prefs.edit()
             .putString("layout_json", arr.toString())
             .putString("tab_order_json", tabArr.toString())
@@ -802,6 +1045,23 @@ class ModularLayoutStore(context: Context) {
             .putString("pad_sizes_json", padSizesObj.toString())
             .putBoolean("snap_enabled", state.snapEnabled)
             .putString("preset_id", state.activePresetId)
+            .putString("seq_pad_slot_order_json", seqPadOrderArr.toString())
+            .putString("seq_pad_sizes_json", seqPadSizesObj.toString())
+            .putBoolean("seq_snap_enabled", state.seqSnapEnabled)
+            .putString("seq_preset_id", state.seqActivePresetId)
+            .putBoolean("viz_vec_enabled", viz.vectorscopeEnabled)
+            .putFloat("viz_vec_opacity", viz.vectorscopeOpacity)
+            .putFloat("viz_vec_x", viz.vectorscopePosXFrac)
+            .putFloat("viz_vec_y", viz.vectorscopePosYFrac)
+            .putFloat("viz_vec_scale", viz.vectorscopeScale)
+            .putBoolean("viz_vec_pinned", viz.vectorscopePinned)
+            .putBoolean("viz_osc_enabled", viz.oscilloscopeEnabled)
+            .putInt("viz_osc_speed", viz.oscilloscopeSpeedX)
+            .putInt("viz_osc_fps", viz.oscilloscopeFps)
+            .putFloat("viz_osc_x", viz.oscilloscopePosXFrac)
+            .putFloat("viz_osc_y", viz.oscilloscopePosYFrac)
+            .putFloat("viz_osc_scale", viz.oscilloscopeScale)
+            .putBoolean("viz_osc_pinned", viz.oscilloscopePinned)
             .apply()
     }
 }
@@ -824,61 +1084,124 @@ fun ModularLayoutToolbar(
     onSwapWorkspacePanels: ((WorkspaceLayoutTab) -> Unit)? = null,
     onNudgePanel: ((ModularPanelId, Float, Float) -> Unit)? = null,
     onResizeWidth: ((ModularPanelId, Float) -> Unit)? = null,
+    onToggleVectorscope: (() -> Unit)? = null,
+    onToggleOscilloscope: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
     val corner = v.cornerRadiusDp.coerceAtLeast(3.dp)
+    val tabSnap = state.snapEnabledFor(activeTab)
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(corner))
             .background(v.bgPanel)
             .border(1.5.dp, v.accentPrimary, RoundedCornerShape(corner))
             .padding(horizontal = 8.dp, vertical = 4.dp)
-            .testTag("modular_layout_toolbar"),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .testTag("modular_layout_toolbar")
     ) {
-        Row(
+        val compactBar = maxWidth < 360.dp || v.iconOnlyUi
+        val showIcons = v.iconOnlyUi || maxWidth < 320.dp
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "EDIT • ${activeTab.label}",
-                    fontFamily = v.titleFont,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 10.sp,
-                    color = v.accentPrimary
-                )
-                Text(
-                    text = "ARRASTE • PINÇA • CANTO",
-                    fontFamily = v.bodyFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 8.sp,
-                    color = v.textSecondary
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.padding(end = 4.dp)) {
+                    Text(
+                        text = if (compactBar) "EDIT" else "EDIT • ${activeTab.label}",
+                        fontFamily = v.titleFont,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp,
+                        color = v.accentPrimary,
+                        maxLines = 1
+                    )
+                    if (!showIcons) {
+                        Text(
+                            text = if (compactBar) activeTab.label else "ARRASTE • PINÇA • WIDGETS",
+                            fontFamily = v.bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.sp,
+                            color = v.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
                 CompactLayoutChip(
-                    label = if (state.snapEnabled) "SNAP" else "FREE",
-                    active = state.snapEnabled,
+                    label = if (tabSnap) "SNAP" else "FREE",
+                    icon = if (tabSnap) Icons.Filled.GridOn else Icons.Filled.GridOff,
+                    iconOnly = showIcons,
+                    contentDesc = if (tabSnap) "Snap magnético ativo" else "Movimento livre",
+                    active = tabSnap,
                     testTag = "layout_snap_toggle",
                     onClick = onToggleSnap
                 )
                 CompactLayoutChip(
                     label = "RESET",
+                    icon = Icons.Filled.RestartAlt,
+                    iconOnly = showIcons,
+                    contentDesc = "Resetar layout",
                     active = false,
                     testTag = "layout_reset_btn",
                     onClick = onReset
                 )
                 CompactLayoutChip(
                     label = "DONE",
+                    icon = Icons.Filled.Check,
+                    iconOnly = showIcons,
+                    contentDesc = "Concluir edição de layout",
                     active = true,
                     testTag = "layout_done_btn",
                     onClick = onDone
                 )
+            }
+            if (onToggleVectorscope != null || onToggleOscilloscope != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!showIcons) {
+                        Text(
+                            text = "WIDGETS:",
+                            fontFamily = v.bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.sp,
+                            color = v.textSecondary
+                        )
+                    }
+                    if (onToggleVectorscope != null) {
+                        CompactLayoutChip(
+                            label = if (state.visualizerWidgets.vectorscopeEnabled) "VEC ON" else "+ VEC",
+                            icon = Icons.Filled.Radar,
+                            iconOnly = showIcons,
+                            contentDesc = if (state.visualizerWidgets.vectorscopeEnabled) "Desativar Vectorscope" else "Ativar Vectorscope",
+                            active = state.visualizerWidgets.vectorscopeEnabled,
+                            testTag = "layout_toggle_vectorscope_btn",
+                            onClick = onToggleVectorscope
+                        )
+                    }
+                    if (onToggleOscilloscope != null) {
+                        CompactLayoutChip(
+                            label = if (state.visualizerWidgets.oscilloscopeEnabled) "OSC ON" else "+ OSC",
+                            icon = Icons.AutoMirrored.Filled.ShowChart,
+                            iconOnly = showIcons,
+                            contentDesc = if (state.visualizerWidgets.oscilloscopeEnabled) "Desativar Osciloscópio" else "Ativar Osciloscópio",
+                            active = state.visualizerWidgets.oscilloscopeEnabled,
+                            testTag = "layout_toggle_oscilloscope_btn",
+                            onClick = onToggleOscilloscope
+                        )
+                    }
+                }
             }
         }
     }
@@ -906,6 +1229,8 @@ fun MagneticEditableModule(
     onSwapOrder: () -> Unit,
     onMove2D: ((dxPx: Float, dyPx: Float, thresholdPx: Float) -> Unit)? = null,
     onSetFreeOffset: ((offsetXDp: Float, offsetYDp: Float) -> Unit)? = null,
+    fillHeight: Boolean = true,
+    compactSideHandle: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -967,6 +1292,56 @@ fun MagneticEditableModule(
         } else null
     }
 
+    val dragHandleModifier = Modifier
+        .pointerInput(panelId, canSwapVertical, onMove2D != null, freeModeActive, savedOffsetXPx, savedOffsetYPx) {
+            detectDragGestures(
+                onDragStart = {
+                    isDraggingOrder = true
+                    dragOffsetX = 0f
+                    dragOffsetY = 0f
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                },
+                onDragEnd = {
+                    val fx = dragOffsetX
+                    val fy = dragOffsetY
+                    isDraggingOrder = false
+                    dragOffsetX = 0f
+                    dragOffsetY = 0f
+                    if (freeModeActive) {
+                        val nextXDp = with(density) { (savedOffsetXPx + fx).coerceIn(-maxFreePxX, maxFreePxX).toDp().value }
+                        val nextYDp = with(density) { (savedOffsetYPx + fy).coerceIn(-maxFreePxY, maxFreePxY).toDp().value }
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSetFreeOffset?.invoke(nextXDp, nextYDp)
+                    } else if (onMove2D != null && maxOf(abs(fx), abs(fy)) >= swapThresholdPx) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMove2D(fx, fy, swapThresholdPx)
+                    } else if (canSwapVertical && abs(fy) >= swapThresholdPx) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSwapOrder()
+                    }
+                },
+                onDragCancel = {
+                    isDraggingOrder = false
+                    dragOffsetX = 0f
+                    dragOffsetY = 0f
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    if (freeModeActive) {
+                        dragOffsetX = (dragOffsetX + dragAmount.x).coerceIn(-maxFreePxX - savedOffsetXPx, maxFreePxX - savedOffsetXPx)
+                        dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-maxFreePxY - savedOffsetYPx, maxFreePxY - savedOffsetYPx)
+                    } else if (onMove2D != null) {
+                        dragOffsetX = (dragOffsetX + dragAmount.x).coerceIn(-220f, 220f)
+                        dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-220f, 220f)
+                    } else if (canSwapVertical) {
+                        dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-160f, 160f)
+                    }
+                }
+            )
+        }
+        .semantics { contentDescription = "Drag to reorder ${panelId.label}" }
+        .testTag("module_drag_handle_${panelId.name.lowercase()}")
+
     Box(
         modifier = modifier
             .zIndex(if (isDraggingOrder || isResizing) 40f else if (hasSavedOffset) 5f else 1f)
@@ -1023,167 +1398,177 @@ fun MagneticEditableModule(
             }
             .testTag("editable_module_${panelId.name.lowercase()}")
     ) {
-        // Underlying module content (kept slightly inset below the slim edit badge)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = 2.dp),
-            content = content
-        )
-
-        // Slim floating top magnetic drag handle pill
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 2.dp)
-                .sizeIn(minWidth = 96.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(if (isDraggingOrder) v.accentPrimary else v.bgPanel.copy(alpha = 0.90f))
-                .border(
-                    1.dp,
-                    if (isDraggingOrder) v.accentPrimary else v.accentSecondary,
-                    RoundedCornerShape(999.dp)
+        if (compactSideHandle) {
+            // Slim horizontal bar layout (e.g. □ × ○ Δ Bank Bar): keep drag grip on the left so
+            // all bank buttons stay 100% visible, clickable, and unobstructed, without inflating height.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(corner))
+                        .background(if (isDraggingOrder) v.accentPrimary else v.bgPanel.copy(alpha = 0.94f))
+                        .border(
+                            1.dp,
+                            if (isDraggingOrder) v.accentPrimary else v.accentSecondary,
+                            RoundedCornerShape(corner)
+                        )
+                        .then(dragHandleModifier),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Filled.DragHandle,
+                            contentDescription = null,
+                            tint = if (isDraggingOrder) v.onAccentPrimary else v.accentPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = snapDirLabel ?: "BANK",
+                            fontFamily = v.bodyFont,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 6.sp,
+                            color = if (isDraggingOrder) v.onAccentPrimary else v.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    content = content
                 )
-                .pointerInput(panelId, canSwapVertical, onMove2D != null, freeModeActive, savedOffsetXPx, savedOffsetYPx) {
-                    detectDragGestures(
-                        onDragStart = {
-                            isDraggingOrder = true
-                            dragOffsetX = 0f
-                            dragOffsetY = 0f
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+        } else {
+            // Full panel layout: place the drag handle bar cleanly ABOVE content so it never
+            // covers controls like 4 BARS, waveforms, or pads.
+            Column(
+                modifier = if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp)
+                        .background(if (isDraggingOrder) v.accentPrimary else v.bgPanel.copy(alpha = 0.94f))
+                        .border(
+                            width = 0.5.dp,
+                            color = if (isDraggingOrder) v.accentPrimary else v.accentSecondary.copy(alpha = 0.6f)
+                        )
+                        .then(dragHandleModifier)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DragHandle,
+                        contentDescription = null,
+                        tint = if (isDraggingOrder) v.onAccentPrimary else v.accentPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = when {
+                            snapDirLabel != null -> "${panelId.label} $snapDirLabel"
+                            isResizing -> "${(pendingW * 100).roundToInt()}% × ${(pendingH * 100).roundToInt()}%"
+                            else -> "${panelId.label} ${(spec.widthScale * 100).roundToInt()}%×${(spec.heightWeight * 100).roundToInt()}%"
                         },
-                        onDragEnd = {
-                            val fx = dragOffsetX
-                            val fy = dragOffsetY
-                            isDraggingOrder = false
-                            dragOffsetX = 0f
-                            dragOffsetY = 0f
-                            if (freeModeActive) {
-                                val nextXDp = with(density) { (savedOffsetXPx + fx).coerceIn(-maxFreePxX, maxFreePxX).toDp().value }
-                                val nextYDp = with(density) { (savedOffsetYPx + fy).coerceIn(-maxFreePxY, maxFreePxY).toDp().value }
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSetFreeOffset?.invoke(nextXDp, nextYDp)
-                            } else if (onMove2D != null && maxOf(abs(fx), abs(fy)) >= swapThresholdPx) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onMove2D(fx, fy, swapThresholdPx)
-                            } else if (canSwapVertical && abs(fy) >= swapThresholdPx) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSwapOrder()
-                            }
-                        },
-                        onDragCancel = {
-                            isDraggingOrder = false
-                            dragOffsetX = 0f
-                            dragOffsetY = 0f
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            if (freeModeActive) {
-                                dragOffsetX = (dragOffsetX + dragAmount.x).coerceIn(-maxFreePxX - savedOffsetXPx, maxFreePxX - savedOffsetXPx)
-                                dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-maxFreePxY - savedOffsetYPx, maxFreePxY - savedOffsetYPx)
-                            } else if (onMove2D != null) {
-                                dragOffsetX = (dragOffsetX + dragAmount.x).coerceIn(-220f, 220f)
-                                dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-220f, 220f)
-                            } else if (canSwapVertical) {
-                                dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-160f, 160f)
-                            }
-                        }
+                        fontFamily = v.bodyFont,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 9.sp,
+                        color = if (isDraggingOrder) v.onAccentPrimary else v.textPrimary,
+                        maxLines = 1
                     )
                 }
-                .padding(horizontal = 12.dp)
-                .semantics { contentDescription = "Drag to reorder ${panelId.label}" }
-                .testTag("module_drag_handle_${panelId.name.lowercase()}"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.DragHandle,
-                contentDescription = null,
-                tint = if (isDraggingOrder) v.onAccentPrimary else v.accentPrimary,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = when {
-                    snapDirLabel != null -> "${panelId.label} $snapDirLabel"
-                    isResizing -> "${(pendingW * 100).roundToInt()}% × ${(pendingH * 100).roundToInt()}%"
-                    else -> "${panelId.label} ${(spec.widthScale * 100).roundToInt()}%×${(spec.heightWeight * 100).roundToInt()}%"
-                },
-                fontFamily = v.bodyFont,
-                fontWeight = FontWeight.Black,
-                fontSize = 8.sp,
-                color = if (isDraggingOrder) v.onAccentPrimary else v.textPrimary,
-                maxLines = 1
-            )
+                Box(
+                    modifier = if (fillHeight) {
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(2.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(2.dp)
+                    },
+                    content = content
+                )
+            }
         }
 
         // Bottom-right L-bracket corner drag grip (1-finger resize, double-tap to reset 100%x100%)
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(48.dp)
-                .pointerInput(panelId, spec.widthScale, spec.heightWeight) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSetSize(1.0f, 1.0f)
-                        }
-                    )
-                }
-                .pointerInput(panelId, spec.widthScale, spec.heightWeight, snapEnabled) {
-                    var startW = spec.widthScale
-                    var startH = spec.heightWeight
-                    var accX = 0f
-                    var accY = 0f
-                    detectDragGestures(
-                        onDragStart = {
-                            isResizing = true
-                            startW = spec.widthScale
-                            startH = spec.heightWeight
-                            accX = 0f
-                            accY = 0f
-                            pendingW = startW
-                            pendingH = startH
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        },
-                        onDragEnd = {
-                            isResizing = false
-                            previewScaleX = 1f
-                            previewScaleY = 1f
-                            onSetSize(pendingW, pendingH)
-                        },
-                        onDragCancel = {
-                            isResizing = false
-                            previewScaleX = 1f
-                            previewScaleY = 1f
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            accX += dragAmount.x
-                            accY += dragAmount.y
-                            // Smooth sensitivity tuned for phone fingers
-                            val nextW = (startW + accX / 420f).coerceIn(MIN_PANEL_WIDTH_SCALE, MAX_PANEL_WIDTH_SCALE)
-                            val nextH = (startH + accY / 360f).coerceIn(MIN_PANEL_HEIGHT_WEIGHT, MAX_PANEL_HEIGHT_WEIGHT)
-                            pendingW = nextW
-                            pendingH = nextH
-                            previewScaleX = (nextW / startW.coerceAtLeast(0.4f)).coerceIn(0.65f, 1.45f)
-                            previewScaleY = (nextH / startH.coerceAtLeast(0.4f)).coerceIn(0.65f, 1.45f)
-                        }
-                    )
-                }
-                .semantics { contentDescription = "Drag corner to resize ${panelId.label}, double tap to reset" }
-                .testTag("module_corner_resize_${panelId.name.lowercase()}"),
-            contentAlignment = Alignment.BottomEnd
-        ) {
-            Canvas(
+        if (!compactSideHandle) {
+            Box(
                 modifier = Modifier
-                    .size(22.dp)
-                    .padding(end = 3.dp, bottom = 3.dp)
+                    .align(Alignment.BottomEnd)
+                    .size(48.dp)
+                    .pointerInput(panelId, spec.widthScale, spec.heightWeight) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSetSize(1.0f, 1.0f)
+                            }
+                        )
+                    }
+                    .pointerInput(panelId, spec.widthScale, spec.heightWeight, snapEnabled) {
+                        var startW = spec.widthScale
+                        var startH = spec.heightWeight
+                        var accX = 0f
+                        var accY = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                isResizing = true
+                                startW = spec.widthScale
+                                startH = spec.heightWeight
+                                accX = 0f
+                                accY = 0f
+                                pendingW = startW
+                                pendingH = startH
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDragEnd = {
+                                isResizing = false
+                                previewScaleX = 1f
+                                previewScaleY = 1f
+                                onSetSize(pendingW, pendingH)
+                            },
+                            onDragCancel = {
+                                isResizing = false
+                                previewScaleX = 1f
+                                previewScaleY = 1f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                accX += dragAmount.x
+                                accY += dragAmount.y
+                                // Smooth sensitivity tuned for phone fingers
+                                val nextW = (startW + accX / 420f).coerceIn(MIN_PANEL_WIDTH_SCALE, MAX_PANEL_WIDTH_SCALE)
+                                val nextH = (startH + accY / 360f).coerceIn(MIN_PANEL_HEIGHT_WEIGHT, MAX_PANEL_HEIGHT_WEIGHT)
+                                pendingW = nextW
+                                pendingH = nextH
+                                previewScaleX = (nextW / startW.coerceAtLeast(0.4f)).coerceIn(0.65f, 1.45f)
+                                previewScaleY = (nextH / startH.coerceAtLeast(0.4f)).coerceIn(0.65f, 1.45f)
+                            }
+                        )
+                    }
+                    .semantics { contentDescription = "Drag corner to resize ${panelId.label}, double tap to reset" }
+                    .testTag("module_corner_resize_${panelId.name.lowercase()}"),
+                contentAlignment = Alignment.BottomEnd
             ) {
-                val stroke = 3.dp.toPx()
-                val col = if (isResizing) v.accentPrimary else v.accentSecondary
-                drawLine(col, Offset(size.width, 0f), Offset(size.width, size.height), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawLine(col, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawLine(col.copy(alpha = 0.7f), Offset(size.width * 0.45f, size.height), Offset(size.width, size.height * 0.45f), strokeWidth = stroke * 0.7f, cap = StrokeCap.Round)
+                Canvas(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .padding(end = 3.dp, bottom = 3.dp)
+                ) {
+                    val stroke = 3.dp.toPx()
+                    val col = if (isResizing) v.accentPrimary else v.accentSecondary
+                    drawLine(col, Offset(size.width, 0f), Offset(size.width, size.height), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(col, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(col.copy(alpha = 0.7f), Offset(size.width * 0.45f, size.height), Offset(size.width, size.height * 0.45f), strokeWidth = stroke * 0.7f, cap = StrokeCap.Round)
+                }
             }
         }
     }
@@ -1194,7 +1579,10 @@ private fun CompactLayoutChip(
     label: String,
     active: Boolean,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    icon: ImageVector? = null,
+    iconOnly: Boolean = false,
+    contentDesc: String = label
 ) {
     val v = LocalPadForgeVisuals.current
     val corner = v.cornerRadiusDp.coerceAtLeast(3.dp)
@@ -1205,17 +1593,27 @@ private fun CompactLayoutChip(
             .background(if (active) v.accentPrimary else v.bgSurface)
             .border(1.dp, if (active) v.accentPrimary else v.borderColor, RoundedCornerShape(corner))
             .clickable { onClick() }
-            .padding(horizontal = 8.dp)
+            .padding(horizontal = if (iconOnly && icon != null) 4.dp else 8.dp)
+            .semantics { contentDescription = contentDesc }
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            fontFamily = v.bodyFont,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (active) v.onAccentPrimary else v.textPrimary,
-            maxLines = 1
-        )
+        if (iconOnly && icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDesc,
+                tint = if (active) v.onAccentPrimary else v.textPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+        } else {
+            Text(
+                text = label,
+                fontFamily = v.bodyFont,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (active) v.onAccentPrimary else v.textPrimary,
+                maxLines = 1
+            )
+        }
     }
 }

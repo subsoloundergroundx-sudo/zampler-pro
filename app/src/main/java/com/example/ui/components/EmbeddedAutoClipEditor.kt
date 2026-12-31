@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -42,6 +44,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -207,6 +211,7 @@ fun EmbeddedAutoClipEditor(
     }
     var draggingIdx by remember { mutableIntStateOf(-1) }
     var lastTapBeat by remember { mutableFloatStateOf(-1f) }
+    var showLfoPanel by remember { mutableStateOf(false) }
 
     val linePath = remember { Path() }
     val fillPath = remember { Path() }
@@ -324,6 +329,28 @@ fun EmbeddedAutoClipEditor(
                 )
             }
 
+            // LFO Generator toggle pill
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
+                    .background(if (showLfoPanel) accent else v.bgPanelElevated)
+                    .border(1.dp, if (showLfoPanel) accent else v.borderColor, RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
+                    .clickable { showLfoPanel = !showLfoPanel }
+                    .padding(horizontal = 6.dp)
+                    .testTag("auto_clip_lfo_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "LFO",
+                    fontFamily = v.titleFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 8.sp,
+                    color = if (showLfoPanel) androidx.compose.ui.graphics.Color.Black else accent,
+                    maxLines = 1
+                )
+            }
+
             if (onDeleteClip != null) {
                 IconButton(
                     onClick = onDeleteClip,
@@ -416,18 +443,29 @@ fun EmbeddedAutoClipEditor(
                 }
                 .testTag("embedded_auto_clip_canvas")
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            val cachedFillColors = remember(accent) {
+                listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.04f))
+            }
+            var editorWidthPx by remember { mutableFloatStateOf(0f) }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { editorWidthPx = it.width.toFloat() }
+            ) {
                 val w = size.width
                 val h = size.height
 
                 // Horizontal grid lines (25%, 50%, 75%)
+                val thinStroke = 1.dp.toPx()
+                val barStroke = 1.5.dp.toPx()
                 for (r in 1..3) {
                     val gy = h * (r / 4f)
                     drawLine(
                         color = if (r == 2) v.gridLineStrong else v.gridLineSubtle,
                         start = Offset(0f, gy),
                         end = Offset(w, gy),
-                        strokeWidth = 1.dp.toPx()
+                        strokeWidth = thinStroke
                     )
                 }
 
@@ -440,7 +478,7 @@ fun EmbeddedAutoClipEditor(
                         color = if (isBar) v.gridLineStrong else v.gridLineSubtle,
                         start = Offset(bx, 0f),
                         end = Offset(bx, h),
-                        strokeWidth = if (isBar) 1.5.dp.toPx() else 1.dp.toPx()
+                        strokeWidth = if (isBar) barStroke else thinStroke
                     )
                 }
 
@@ -474,7 +512,7 @@ fun EmbeddedAutoClipEditor(
                     drawPath(
                         path = fillPath,
                         brush = Brush.verticalGradient(
-                            colors = listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.04f)),
+                            colors = cachedFillColors,
                             startY = 0f,
                             endY = h
                         )
@@ -487,25 +525,29 @@ fun EmbeddedAutoClipEditor(
 
                     // Control points (compact in DRAW mode, bold handles in PTS mode)
                     val ptR = (if (drawMode) 2.8.dp else 4.5.dp).toPx()
+                    val outerR = ptR + thinStroke
                     for (i in sorted.indices) {
                         val px = (sorted[i].beatOffset / lenBeats).coerceIn(0f, 1f) * w
                         val py = (1f - sorted[i].valueNorm.coerceIn(0f, 1f)) * h
-                        drawCircle(color = v.bgPrimary, radius = ptR + 1.dp.toPx(), center = Offset(px, py))
+                        drawCircle(color = v.bgPrimary, radius = outerR, center = Offset(px, py))
                         drawCircle(color = accent, radius = ptR, center = Offset(px, py))
                     }
                 }
+            }
 
-                // Live playhead cursor synced to BPM
-                if (playheadBeat >= 0f) {
-                    val normPh = ((playheadBeat % lenBeats) + lenBeats) % lenBeats / lenBeats
-                    val phX = normPh * w
-                    drawLine(
-                        color = v.textPrimary.copy(alpha = 0.85f),
-                        start = Offset(phX, 0f),
-                        end = Offset(phX, h),
-                        strokeWidth = 1.5.dp.toPx()
-                    )
-                }
+            // Isolated GPU-only playhead cursor (0 curve/grid Canvas redraws per tick!)
+            if (playheadBeat >= 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxHeight()
+                        .width(1.5.dp)
+                        .graphicsLayer {
+                            val normPh = ((playheadBeat % lenBeats) + lenBeats) % lenBeats / lenBeats
+                            translationX = normPh * editorWidthPx
+                        }
+                        .background(v.textPrimary.copy(alpha = 0.85f))
+                )
             }
 
             // Beat markers along bottom edge
@@ -529,6 +571,14 @@ fun EmbeddedAutoClipEditor(
                     b += step
                 }
             }
+        }
+
+        if (showLfoPanel) {
+            AutomationLfoControlPanel(
+                clipLengthBeats = lenBeats,
+                bpm = bpm,
+                onApplyPoints = { generated -> commitPoints(generated) }
+            )
         }
     }
 }

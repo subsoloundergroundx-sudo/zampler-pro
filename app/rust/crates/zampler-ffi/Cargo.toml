@@ -11,3 +11,4 @@ crate-type = ["staticlib", "cdylib"]
 zampler-control = { path = "../zampler-control" }
 zampler-sampler = { path = "../zampler-sampler" }
 zampler-dsp = { path = "../zampler-dsp" }
+zampler-recorder = { path = "../zampler-recorder" }

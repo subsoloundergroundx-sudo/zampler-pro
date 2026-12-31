@@ -83,14 +83,14 @@ fun applySpectrumBallistics(
 ) {
     val count = current.size
     if (target.size < targetOffset + count) return
-    val clampedDt = dtSec.coerceIn(0.004f, 0.1f)
-    val attack = 1f - kotlin.math.exp(-clampedDt * 38f)   // ~26ms snappy rise
-    val release = 1f - kotlin.math.exp(-clampedDt * 6.5f) // ~150ms smooth decay
+    val clampedDt = dtSec.coerceIn(0.002f, 0.1f)
+    val attack = 1f - kotlin.math.exp(-clampedDt * 82f)   // ~12ms ultra-snappy real-time rise
+    val release = 1f - kotlin.math.exp(-clampedDt * 8.6f) // ~115ms silky decay
     for (i in 0 until count) {
         val t = target[targetOffset + i].coerceIn(0f, 1f)
         val c = current[i]
         val next = c + (t - c) * if (t > c) attack else release
-        current[i] = if (next < 0.002f) 0f else next
+        current[i] = if (next < 0.0015f) 0f else next
     }
 }
 

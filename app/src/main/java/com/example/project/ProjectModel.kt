@@ -62,7 +62,8 @@ data class PadProjectConfig(
     val scale: String = "PENTATONIC_MINOR",
     val eq: PadEqConfig = PadEqConfig(),
     val isSynfonex: Boolean = false,
-    val synfonexPresetId: Int = 0
+    val synfonexPresetId: Int = 0,
+    val waveformPeaks: List<Float> = emptyList()
 )
 
 data class MixerSlotConfig(
@@ -78,7 +79,9 @@ data class MixerChannelConfig(
     val pan: Float = 0.0f,
     val mute: Boolean = false,
     val solo: Boolean = false,
-    val slots: List<MixerSlotConfig> = emptyList()
+    val slots: List<MixerSlotConfig> = emptyList(),
+    val panY: Float = 0.0f,
+    val panZ: Float = 0.0f
 )
 
 data class FxPreset(
@@ -94,7 +97,8 @@ data class SequenceNote(
     val velocity: Float = 0.95f,
     val shift: Float = 0.0f,    // -0.50f (50% early) .. +0.75f (+70% FL-style late)
     val durationTicks: Int = 2, // 1..256 ticks (default 2 = one 16th step)
-    val pitchOffset: Int = 0    // -24..+24 semitones for melodic Piano Roll playback
+    val pitchOffset: Int = 0,   // -24..+24 semitones for melodic Piano Roll playback
+    val isSlide: Boolean = false // FL Studio-style glide/slide note flag
 )
 
 data class PatternSlotConfig(
@@ -124,6 +128,8 @@ data class TimelineTrackConfig(
     val pitchSemitones: Float = 0.0f,
     val pan: Float = 0.0f,
     val solo: Boolean = false,
+    val unrouted: Boolean = false,
+    val bypassMasterFx: Boolean = false,
     val waveformPeaks: List<Float> = emptyList(),
     // FL Studio Native Sampler Editor fields
     val stretchMode: String = "Resample",

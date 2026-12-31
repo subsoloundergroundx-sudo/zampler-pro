@@ -56,20 +56,29 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -132,7 +141,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import android.content.Intent
 import androidx.compose.material.icons.filled.Settings
 import com.example.audio.AudioDecoder
 import com.example.audio.CapturedAutomationEvent
@@ -145,6 +153,8 @@ import com.example.audio.MasterRecorderConfig
 import com.example.audio.MasterTimelineCommitter
 import com.example.audio.MidiFileParser
 import com.example.audio.PatternConsolidatePrompt
+import com.example.audio.PatternDropPrompt
+import com.example.audio.RecordSongFinishPrompt
 import com.example.audio.RenderDestination
 import com.example.audio.SmartBpmAnalyzer
 import com.example.audio.TimelineArrangementSync
@@ -178,6 +188,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import com.example.ui.components.AutoClipDestinationDialog
 import com.example.ui.components.KoalaPadDropDialog
 import com.example.ui.components.KoalaPadDropPrompt
+import com.example.ui.components.KoalaPatternDropDialog
 import com.example.ui.components.LocalAutomationCreator
 import com.example.ui.components.LocalAutomationRecorder
 import com.example.ui.components.LocalLiveAutomationValues
@@ -210,6 +221,7 @@ import com.example.ui.components.XyzDynamicPadPopup
 import com.example.ui.components.StudioMixdownTab
 import com.example.ui.components.TimelineView
 import com.example.ui.components.MagneticEditableModule
+import com.example.ui.components.ModularLayoutState
 import com.example.ui.components.DEFAULT_TAB_ORDER
 import com.example.ui.components.DEFAULT_TOP_BAR_ORDER
 import com.example.ui.components.MAX_TOP_BAR_SCALE
@@ -223,6 +235,46 @@ import com.example.ui.components.adjustModularPanelWidthScale
 import com.example.ui.components.applyModularLayoutPreset
 import com.example.ui.components.applySampleModuleDrop
 import com.example.ui.components.reorderPadMagneticSlot
+import com.example.ui.components.reorderPadMagneticSlotForTab
+import com.example.ui.components.resizePadInLayoutForTab
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import com.example.audio.KoalaLaunchQuantize
+import com.example.audio.QuickMicPadRecorder
+import com.example.browser.BrowserFavoritesStore
+import com.example.browser.SampleBadgeInfo
+import com.example.browser.SampleInfoAnalyzer
+import com.example.media.ImportLinkKind
+import com.example.media.MediaVideoImportHelper
+import com.example.media.classifyImportUrl
+import com.example.ui.components.EmptyPadQuickRecordDialog
+import com.example.ui.components.ImportMediaTabContainer
+import com.example.ui.components.MediaImportDestination
+import com.example.ui.components.PadSamplerAuxState
+import com.example.ui.components.PadSamplerFloatingOverlays
+import com.example.ui.components.SharedIntentPromptDialog
+import com.example.ui.components.ZamplerStartupSplashOverlay
+import com.example.ui.graphics.LocalGraphicsSettings
+import com.example.ui.graphics.VisualQualityTier
+import com.example.ui.graphics.applyWindowRefreshRate
+import com.example.ui.graphics.inspectGraphicsCapabilities
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import com.example.ui.components.toggleSnapForTab
+import com.example.ui.components.toggleVectorscopeWidget
+import com.example.ui.components.setVectorscopeOpacity
+import com.example.ui.components.setVectorscopePlacement
+import com.example.ui.components.toggleOscilloscopeWidget
+import com.example.ui.components.setOscilloscopeSpeed
+import com.example.ui.components.setOscilloscopeFps
+import com.example.ui.components.setOscilloscopePlacement
+import com.example.ui.components.VectorscopeWidgetOverlay
+import com.example.ui.components.OscilloscopeWidgetOverlay
 import com.example.ui.components.reorderSequencerBlock
 import com.example.ui.components.reorderTabBar
 import com.example.ui.components.reorderTopBarItem
@@ -259,6 +311,8 @@ import com.example.ui.theme.PastelPink
 import com.example.ui.theme.PastelYellow
 import com.example.ui.theme.ThemePreferencesStore
 import com.example.ui.theme.WallpaperStorage
+import com.example.ui.theme.xperiaChromeBackdrop
+import com.example.ui.theme.xperiaSkeuomorphicBevel
 import com.example.core.AppDispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -286,10 +340,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        captureShareIntent(intent)
         setContent {
             PadSamplerTheme {
                 PadSamplerApp(activity = this)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureShareIntent(intent)
+    }
+
+    private fun captureShareIntent(incoming: Intent?) {
+        if (incoming?.action == Intent.ACTION_SEND) {
+            sharedIntentFlow.value = incoming
         }
     }
 
@@ -301,6 +368,10 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         NativeEngine.stop()
+    }
+
+    companion object {
+        val sharedIntentFlow = MutableStateFlow<Intent?>(null)
     }
 }
 
@@ -420,14 +491,51 @@ fun PadSamplerApp(
     var bgScaleMode by remember { mutableStateOf(themeStore.loadBgScaleMode()) }
     var bgDimAlpha by remember { mutableFloatStateOf(themeStore.loadBgDimAlpha()) }
     var uiScaleDpi by remember { mutableFloatStateOf(themeStore.loadUiScaleDpi()) }
+    var iconOnlyUiEnabled by remember { mutableStateOf(themeStore.loadIconOnlyUiEnabled()) }
+    var bitPerfectUsbEnabled by remember { mutableStateOf(themeStore.loadBitPerfectUsbEnabled()) }
+    val latestBitPerfectUsbEnabled by androidx.compose.runtime.rememberUpdatedState(bitPerfectUsbEnabled)
+    var smartDisableEnabled by remember { mutableStateOf(themeStore.loadSmartDisableEnabled()) }
+    var hyperFocusEnabled by remember { mutableStateOf(themeStore.loadHyperFocusEnabled()) }
+    var materialYouEnabled by remember { mutableStateOf(themeStore.loadMaterialYouEnabled()) }
+    var recCountIn3sEnabled by remember { mutableStateOf(themeStore.loadRecCountIn3sEnabled()) }
+    var extractedMaterialSeed by remember { mutableStateOf<com.example.ui.theme.MaterialYouSeed?>(null) }
+    LaunchedEffect(materialYouEnabled, bgImagePath, themeStyle) {
+        if (!materialYouEnabled) {
+            extractedMaterialSeed = null
+        } else {
+            extractedMaterialSeed = withContext(Dispatchers.Default) {
+                com.example.ui.theme.extractMaterialYouSeedFromFile(bgImagePath)
+                    ?: com.example.ui.theme.extractSystemMaterialYouSeed(
+                        context = context,
+                        preferLight = (themeStyle == AppThemeStyle.STUDIO_LIGHT)
+                    )
+            }
+        }
+    }
+    LaunchedEffect(smartDisableEnabled) {
+        NativeEngine.setSmartDisableEnabled(smartDisableEnabled)
+    }
+    LaunchedEffect(hyperFocusEnabled) {
+        com.example.core.PerformanceScheduler.setHyperFocusEnabled(hyperFocusEnabled)
+        NativeEngine.setSmartHyperFocusEnabled(hyperFocusEnabled)
+    }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showRenderDialog by remember { mutableStateOf(false) }
     var pendingExportFile by remember { mutableStateOf<File?>(null) }
 
     val baseDensity = androidx.compose.ui.platform.LocalDensity.current
-    val scaledDensity = remember(baseDensity, uiScaleDpi) {
+    val screenWidthPx = context.resources.displayMetrics.widthPixels
+    val effectiveUiScaleDpi = remember(baseDensity, uiScaleDpi, screenWidthPx) {
+        com.example.ui.theme.computeAdaptiveUiScaleDpi(
+            requestedScale = uiScaleDpi,
+            screenWidthPx = screenWidthPx,
+            baseDensity = baseDensity.density,
+            minLogicalWidthDp = 320f
+        )
+    }
+    val scaledDensity = remember(baseDensity, effectiveUiScaleDpi) {
         androidx.compose.ui.unit.Density(
-            density = (baseDensity.density * uiScaleDpi).coerceAtLeast(1.0f),
+            density = (baseDensity.density * effectiveUiScaleDpi).coerceAtLeast(1.0f),
             fontScale = baseDensity.fontScale
         )
     }
@@ -436,7 +544,9 @@ fun PadSamplerApp(
     PadSamplerTheme(
         themeStyle = themeStyle,
         wp8Accent = wp8Accent,
-        liveTilesEnabled = liveTilesEnabled
+        liveTilesEnabled = liveTilesEnabled,
+        materialYouSeed = if (materialYouEnabled) extractedMaterialSeed else null,
+        iconOnlyUi = iconOnlyUiEnabled
     ) {
     val visuals = LocalPadForgeVisuals.current
 
@@ -466,6 +576,7 @@ fun PadSamplerApp(
     var targetPadForImport by remember { mutableIntStateOf(0) }
 
     // Project Persistence & Kit State
+    var showStartupSplash by remember { mutableStateOf(true) }
     var isProjectLoading by remember { mutableStateOf(false) }
     var projectLoadingProgress by remember { mutableFloatStateOf(0.0f) }
     var projectLoadingText by remember { mutableStateOf("") }
@@ -537,6 +648,49 @@ fun PadSamplerApp(
     var autoPreviewOnTap by remember { mutableStateOf(true) }
     var previewProgressNorm by remember { mutableFloatStateOf(0f) }
 
+    // Consolidated auxiliary state (favorites, badges, render folder, quick-record, import, graphics)
+    val aux = remember(context) { PadSamplerAuxState(context) }
+    val pendingShareIntent by MainActivity.sharedIntentFlow.collectAsStateWithLifecycle()
+
+    // Query real device graphics pipeline capabilities, Shizuku status & preferred display refresh rate
+    val hostActivity = remember(context) { context as? ComponentActivity }
+    LaunchedEffect(hostActivity) {
+        com.example.shizuku.ShizukuBridge.init(context)
+        aux.graphicsCapabilities = inspectGraphicsCapabilities(context, hostActivity?.window)
+    }
+    LaunchedEffect(aux.graphicsSettings.targetRefreshRateHz, hostActivity) {
+        applyWindowRefreshRate(hostActivity, aux.graphicsSettings.targetRefreshRateHz)
+        aux.graphicsCapabilities = inspectGraphicsCapabilities(context, hostActivity?.window)
+    }
+
+    // Native In-App Video + Master Audio Recorder (PixelCopy app-only + lock-free SPSC PCM tap + MP4 mux)
+    val inAppRecorder = remember(context) { com.example.media.InAppScreenRecorder(context.applicationContext) }
+    val inAppRecState by inAppRecorder.state.collectAsStateWithLifecycle()
+    var inAppRecConfig by remember {
+        val (savedTreeUri, savedDirLabel) = com.example.media.InAppScreenRecorder.loadSavedOutputFolder(context)
+        val savedEngine = com.example.media.InAppScreenRecorder.loadSavedCaptureEngine(context)
+        mutableStateOf(
+            com.example.media.InAppRecConfig(
+                captureEngine = savedEngine,
+                outputTreeUri = savedTreeUri,
+                outputDirLabel = savedDirLabel
+            )
+        )
+    }
+    val recProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            inAppRecorder.startWithProjection(result.resultCode, data, hostActivity?.window, inAppRecConfig)
+        } else {
+            Toast.makeText(context, "Captura GPU cancelada.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    DisposableEffect(inAppRecorder) {
+        onDispose { inAppRecorder.stop() }
+    }
+
     // Layout Edit Mode & Portrait SAMPLE order persistence [5]
     val layoutPrefs = remember(context) {
         context.getSharedPreferences("padforge_layout", Context.MODE_PRIVATE)
@@ -567,11 +721,29 @@ fun PadSamplerApp(
     var lastPatternVersion by remember { mutableIntStateOf(NativeEngine.getPatternVersion()) }
     val seqUndoStack = remember { mutableStateListOf<Pair<Int, List<PatternSlotConfig>>>() }
     val seqRedoStack = remember { mutableStateListOf<Pair<Int, List<PatternSlotConfig>>>() }
+    val commandHistory = remember { com.example.core.CommandHistory(50) }
+    var commandHistoryVersion by remember { mutableIntStateOf(0) }
 
     // Master Live Performance Recorder + Live Timeline Event Preview State
-    var masterRecorderConfig by remember { mutableStateOf(MasterRecorderConfig()) }
+    var masterRecorderConfig by remember { mutableStateOf(MasterRecorderConfig(countIn3s = recCountIn3sEnabled)) }
+    LaunchedEffect(recCountIn3sEnabled) {
+        if (masterRecorderConfig.countIn3s != recCountIn3sEnabled) {
+            masterRecorderConfig = masterRecorderConfig.copy(countIn3s = recCountIn3sEnabled)
+        }
+    }
+    LaunchedEffect(aux.recQuantizeMode) {
+        NativeEngine.setRecQuantizeMode(aux.recQuantizeMode)
+        val shouldAutoQuant = aux.recQuantizeMode != NativeEngine.REC_QUANT_FREE
+        if (masterRecorderConfig.autoQuantizeEvents != shouldAutoQuant) {
+            masterRecorderConfig = masterRecorderConfig.copy(autoQuantizeEvents = shouldAutoQuant)
+        }
+    }
     var masterExportFormat by remember { mutableStateOf(MasterExportFormat.WAV_16) }
     var isMasterRecording by remember { mutableStateOf(false) }
+    var recCountdownSec by remember { mutableIntStateOf(0) }
+    var recCountdownJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var padPlaybackMask by remember { mutableLongStateOf(0L) }
+    var timelineSnapBeats by remember { mutableStateOf<Float?>(null) }
     val masterCaptureSession = remember { MasterPerformanceCaptureSession() }
     var liveRecStartBeat by remember { mutableFloatStateOf(0f) }
     var liveRecordedNotes by remember { mutableStateOf<List<CapturedPadEvent>>(emptyList()) }
@@ -599,6 +771,9 @@ fun PadSamplerApp(
     var showBrowserPadDock by remember { mutableStateOf(false) }
     var showBrowserTimelineDock by remember { mutableStateOf(false) }
     var patternConsolidatePrompt by remember { mutableStateOf<PatternConsolidatePrompt?>(null) }
+    var patternDropPrompt by remember { mutableStateOf<PatternDropPrompt?>(null) }
+    var recordSongFinishPrompt by remember { mutableStateOf<RecordSongFinishPrompt?>(null) }
+    var timelineConsolidateClipPrompt by remember { mutableStateOf<TimelinePatternClip?>(null) }
 
     // 64 Pads across 4 PlayStation banks (starts completely empty [4])
     val pads = remember {
@@ -652,7 +827,8 @@ fun PadSamplerApp(
                 rootNote = p.rootNote,
                 scale = p.scale.name,
                 isSynfonex = p.isSynfonex,
-                synfonexPresetId = p.synfonexPresetId
+                synfonexPresetId = p.synfonexPresetId,
+                waveformPeaks = p.waveform.toList()
             )
         }
 
@@ -736,6 +912,12 @@ fun PadSamplerApp(
     }
 
     fun undoSequenceEdit() {
+        if (commandHistory.canUndo && seqUndoStack.isEmpty()) {
+            commandHistory.undo()
+            commandHistoryVersion = commandHistory.version
+            triggerAutoSave()
+            return
+        }
         if (seqUndoStack.isEmpty()) return
         seqRedoStack.add(activePatternIndex to patternBank)
         val (prevActive, prevBank) = seqUndoStack.removeAt(seqUndoStack.lastIndex)
@@ -748,6 +930,12 @@ fun PadSamplerApp(
     }
 
     fun redoSequenceEdit() {
+        if (commandHistory.canRedo && seqRedoStack.isEmpty()) {
+            commandHistory.redo()
+            commandHistoryVersion = commandHistory.version
+            triggerAutoSave()
+            return
+        }
         if (seqRedoStack.isEmpty()) return
         seqUndoStack.add(activePatternIndex to patternBank)
         val (nextActive, nextBank) = seqRedoStack.removeAt(seqRedoStack.lastIndex)
@@ -757,6 +945,32 @@ fun PadSamplerApp(
         PatternBankUtils.pushPatternToEngine(activeSlot)
         lastPatternVersion = NativeEngine.getPatternVersion()
         triggerAutoSave()
+    }
+
+    fun sendActivePatternToTimeline() {
+        val activeSlot = patternBank.getOrElse(activePatternIndex) { PatternSlotConfig(activePatternIndex) }
+        val lenBeats = (activeSlot.lengthSteps / 4f).coerceAtLeast(1f)
+        val placeBeat = timelinePlayheadBeat.coerceAtLeast(0f)
+        val newClip = TimelinePatternClip(
+            clipId = "pc_${java.util.UUID.randomUUID().toString().take(8)}",
+            laneIndex = 0,
+            patternIndex = activePatternIndex,
+            startBeat = placeBeat,
+            lengthBeats = lenBeats,
+            mute = false,
+            customName = "PAT ${activePatternIndex + 1}"
+        )
+        timelinePatternClips = timelinePatternClips + newClip
+        commandHistory.push(
+            com.example.core.LambdaUndoCommand(
+                label = "Send Pattern to Timeline",
+                undoAction = { timelinePatternClips = timelinePatternClips.filterNot { it.clipId == newClip.clipId } },
+                redoAction = { timelinePatternClips = timelinePatternClips + newClip }
+            )
+        )
+        commandHistoryVersion = commandHistory.version
+        triggerAutoSave()
+        Toast.makeText(context, "PAT ${activePatternIndex + 1} enviado para Timeline!", Toast.LENGTH_SHORT).show()
     }
 
     fun restorePatternBankFromData(data: com.example.project.ProjectData) {
@@ -792,17 +1006,22 @@ fun PadSamplerApp(
         seqRedoStack.clear()
     }
 
-    fun applyLoadedProjectData(data: com.example.project.ProjectData) {
+    fun applyLoadedProjectData(
+        data: com.example.project.ProjectData,
+        prefetchedWaveforms: Map<Int, FloatArray>? = null
+    ) {
         masterVolume = data.metadata.masterVolume
         projectBpm = data.metadata.bpm
         val padMap = data.pads.associateBy { it.padIndex }
         for (i in 0 until NativeEngine.NUM_PADS) {
             val p = padMap[i]
             if (p != null) {
-                val wf = if (p.isLoaded && NativeEngine.isAvailable) {
-                    NativeEngine.getWaveformPeaks(i, 48)?.takeIf { it.isNotEmpty() } ?: FloatArray(0)
-                } else {
-                    FloatArray(0)
+                val wf = when {
+                    prefetchedWaveforms != null && prefetchedWaveforms.containsKey(i) -> prefetchedWaveforms[i] ?: FloatArray(0)
+                    p.waveformPeaks.isNotEmpty() -> p.waveformPeaks.toFloatArray()
+                    p.isLoaded && NativeEngine.isAvailable ->
+                        NativeEngine.getWaveformPeaks(i, 48)?.takeIf { it.isNotEmpty() } ?: FloatArray(0)
+                    else -> FloatArray(0)
                 }
                 pads[i] = PadUiModel(
                     index = i,
@@ -837,22 +1056,8 @@ fun PadSamplerApp(
         timelinePatternClips = data.timelinePatternClips
         timelineAutomationClips = data.timelineAutomationClips
         restorePatternBankFromData(data)
-        val patBankSnap = patternBank
-        val patClipsSnap = timelinePatternClips
-        val lanesSnap = timelineLanes
-        val tracksSnap = timelineTracks
-        val autoClipsSnap = timelineAutomationClips
-        val activeIdxSnap = activePatternIndex
-        coroutineScope.launch(AppDispatchers.EngineSync) {
-            NativeEngine.setActivePatternIndex(activeIdxSnap)
-            TimelineArrangementSync.syncToNative(
-                patternBank = patBankSnap,
-                patternClips = patClipsSnap,
-                lanes = lanesSnap,
-                audioTracks = tracksSnap,
-                automationClips = autoClipsSnap
-            )
-        }
+        // LaunchedEffect(patternBank, activePatternIndex, timelinePatternClips, timelineAutomationClips, timelineLanes, timelineTracks)
+        // handles TimelineArrangementSync.syncToNative automatically — avoiding duplicate sync work on open.
     }
 
     val handleSaveNamedProject: (String) -> Unit = { rawName ->
@@ -872,20 +1077,45 @@ fun PadSamplerApp(
 
     val handleLoadNamedProject: (ProjectManager.ProjectEntryInfo) -> Unit = { entry ->
         coroutineScope.launch {
-            isProjectLoading = true
-            projectLoadingProgress = 0.2f
-            projectLoadingText = "Loading ${entry.name}..."
+            val isHeavy = withContext(Dispatchers.IO) { ProjectManager.isHeavyProject(entry.dir) }
+            val spinnerJob = if (isHeavy) {
+                isProjectLoading = true
+                projectLoadingProgress = 0.15f
+                projectLoadingText = "Loading ${entry.name}..."
+                null
+            } else {
+                launch {
+                    delay(450L)
+                    projectLoadingProgress = 0.25f
+                    projectLoadingText = "Loading ${entry.name}..."
+                    isProjectLoading = true
+                }
+            }
             val res = ProjectManager.loadProject(
                 context = context,
                 projectDir = entry.dir,
                 targetSampleRate = if (sampleRate > 0) sampleRate else 48000,
                 onProgress = { p, s ->
-                    projectLoadingProgress = p
-                    projectLoadingText = s
+                    if (isProjectLoading) {
+                        projectLoadingProgress = p
+                        projectLoadingText = s
+                    }
                 }
             )
             res.onSuccess { data ->
-                applyLoadedProjectData(data)
+                val peaksMap = withContext(Dispatchers.IO) {
+                    if (!NativeEngine.isAvailable) emptyMap()
+                    else buildMap(data.pads.size) {
+                        for (p in data.pads) {
+                            if (p.isLoaded) {
+                                val pk = NativeEngine.getWaveformPeaks(p.padIndex, 48)
+                                if (pk != null && pk.isNotEmpty()) put(p.padIndex, pk)
+                            }
+                        }
+                    }
+                }
+                spinnerJob?.cancel()
+                applyLoadedProjectData(data, peaksMap)
                 activeProjectId = entry.id
                 saveCurrentProjectSync()
                 withContext(Dispatchers.Main) {
@@ -893,6 +1123,7 @@ fun PadSamplerApp(
                     Toast.makeText(context, "Loaded: ${entry.name}", Toast.LENGTH_SHORT).show()
                 }
             }.onFailure { err ->
+                spinnerJob?.cancel()
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, "Load failed: ${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -1002,9 +1233,9 @@ fun PadSamplerApp(
         }
     }
 
-    // Custom Wallpaper (PNG / JPG / GIF) Picker
+    // Custom Wallpaper Picker using zero-permission Android Photo Picker
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             coroutineScope.launch(Dispatchers.IO) {
@@ -1016,6 +1247,202 @@ fun PadSamplerApp(
                         Toast.makeText(context, "Imagem de fundo aplicada!", Toast.LENGTH_SHORT).show()
                     } else {
                         Toast.makeText(context, "Falha ao carregar imagem", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    // Custom Render Output Folder Picker (persisted SAF tree URI)
+    val renderFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = Uri.decode(treeUri.lastPathSegment ?: "Pasta selecionada")
+                .substringAfterLast(':')
+                .substringAfterLast('/')
+                .ifBlank { "Pasta selecionada" }
+            aux.customRenderTreeUri = treeUri.toString()
+            aux.customRenderDirLabel = label
+            aux.renderFolderPrefs.edit()
+                .putString("render_tree_uri", treeUri.toString())
+                .putString("render_tree_label", label)
+                .apply()
+            Toast.makeText(context, "Pasta de render definida: $label", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Custom In-App Screen Recording Output Folder Picker (persisted SAF tree URI)
+    val recFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = Uri.decode(treeUri.lastPathSegment ?: "Pasta selecionada")
+                .substringAfterLast(':')
+                .substringAfterLast('/')
+                .ifBlank { "Pasta selecionada" }
+            com.example.media.InAppScreenRecorder.saveOutputFolder(context, treeUri.toString(), label)
+            inAppRecConfig = inAppRecConfig.copy(
+                outputTreeUri = treeUri.toString(),
+                outputDirLabel = label
+            )
+            Toast.makeText(context, "Pasta de gravação definida: $label", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Local runtime helper to load a decoded WAV File directly into a Pad or Timeline
+    val loadImportedFileToDestination: (File, MediaImportDestination, Int) -> Unit = { file, dest, padIdx ->
+        if (file !in aux.recentImportedFiles) aux.recentImportedFiles.add(0, file)
+        if (dest == MediaImportDestination.TRAY_ONLY) {
+            Toast.makeText(context, "Pronto! Segure e arraste para SAMPLE, SEQUENCE ou TIMELINE.", Toast.LENGTH_SHORT).show()
+        } else if (dest == MediaImportDestination.PAD_EDITOR || dest == MediaImportDestination.SEQUENCE) {
+            val targetTab = if (dest == MediaImportDestination.SEQUENCE) 1 else 0
+            coroutineScope.launch {
+                val targetRate = if (sampleRate > 0) sampleRate else 48000
+                AudioDecoder.decodeAudioFile(file, targetRate).onSuccess { dec ->
+                    if (NativeEngine.loadSample(padIdx, dec.directBuffer, dec.frames, dec.sampleRate)) {
+                        NativeEngine.setSynfonexEnabled(padIdx, false)
+                        pads[padIdx] = (pads[padIdx] ?: PadUiModel(padIdx)).copy(
+                            isLoaded = true,
+                            name = dec.name,
+                            durationSec = dec.durationSec,
+                            waveform = dec.waveform,
+                            isSynfonex = false
+                        )
+                        selectedPadIndex = padIdx
+                        activePadBank = padIdx / 16
+                        activeBottomTab = targetTab
+                        triggerAutoSave()
+                        val tabName = if (targetTab == 1) "SEQUENCE" else "SAMPLE"
+                        Toast.makeText(context, "Carregado no ${padSymbolLabel(padIdx)} ($tabName)", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(context, "Erro ao carregar: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            val usedIndices = timelineTracks.filter { it.isLoaded }.map { it.trackIndex }.toSet()
+            val slotIdx = (0 until NativeEngine.MAX_TIMELINE_TRACKS).firstOrNull { it !in usedIndices }
+            if (slotIdx != null) {
+                coroutineScope.launch {
+                    val targetRate = if (sampleRate > 0) sampleRate else 48000
+                    AudioDecoder.decodeAudioFile(file, targetRate).onSuccess { dec ->
+                        if (NativeEngine.loadTimelineClip(slotIdx, dec.directBuffer, dec.frames, dec.sampleRate)) {
+                            val bpmRes = SmartBpmAnalyzer.analyze(dec.directBuffer, dec.frames, dec.sampleRate, false, context)
+                            NativeEngine.setTimelineTrackParam(slotIdx, NativeEngine.TIMELINE_PARAM_START_BEAT, 0f)
+                            NativeEngine.setTimelineTrackParam(slotIdx, NativeEngine.TIMELINE_PARAM_SOURCE_BPM, bpmRes.bpm)
+                            NativeEngine.setTimelineTrackParam(slotIdx, NativeEngine.TIMELINE_PARAM_GAIN, 0.90f)
+                            NativeEngine.setTimelineTrackParam(slotIdx, NativeEngine.TIMELINE_PARAM_STRETCH, 1f)
+                            val trackCfg = TimelineTrackConfig(
+                                trackIndex = slotIdx,
+                                name = dec.name,
+                                fileName = file.name,
+                                detectedBpm = bpmRes.bpm,
+                                bpmConfidence = bpmRes.confidence,
+                                sourceBpm = bpmRes.bpm,
+                                startBeat = 0f,
+                                gain = 0.90f,
+                                mute = false,
+                                stretchEnabled = true,
+                                isLoaded = true,
+                                durationSec = dec.durationSec,
+                                laneIndex = slotIdx.coerceIn(0, (timelineLanes.size - 1).coerceAtLeast(7)),
+                                waveformPeaks = dec.waveform.toList(),
+                                sampleId = dec.sampleId
+                            )
+                            timelineTracks = (timelineTracks.filterNot { it.trackIndex == slotIdx } + trackCfg).sortedBy { it.trackIndex }
+                            triggerAutoSave()
+                            activeBottomTab = 3
+                            Toast.makeText(context, "Carregado na Timeline (Faixa ${slotIdx + 1})", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val msg = "Falha ao carregar clip na Timeline."
+                            aux.importStatusMessage = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }.onFailure { err ->
+                        val msg = "Erro ao enviar p/ Timeline: ${err.message ?: "formato não suportado"}"
+                        aux.importStatusMessage = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else {
+                Toast.makeText(context, "Limite da Timeline atingido", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Local Video -> WAV Extraction Launcher (for IMPORT tab)
+    val videoImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val dest = aux.pendingImportVideoDest
+            val targetPad = selectedPadIndex
+            coroutineScope.launch {
+                aux.importBusy = true
+                aux.importProgress = 0.05f
+                aux.importStatusMessage = "Extraindo áudio do vídeo..."
+                val res = withContext(Dispatchers.IO) {
+                    MediaVideoImportHelper.extractAudioToWav(context, uri) { p ->
+                        aux.importProgress = p
+                    }
+                }
+                aux.importBusy = false
+                res.onSuccess { wavFile ->
+                    aux.importProgress = 1f
+                    aux.importStatusMessage = "Extraído: ${wavFile.name}"
+                    loadImportedFileToDestination(wavFile, dest, targetPad)
+                }.onFailure { err ->
+                    aux.importProgress = 0f
+                    aux.importStatusMessage = err.message ?: "Erro ao extrair áudio"
+                }
+            }
+        }
+    }
+
+    // Runtime RECORD_AUDIO permission launcher for Empty Pad MIC Quick-Record
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pIdx = aux.quickRecTargetPad ?: selectedPadIndex
+        if (granted) {
+            val res = aux.quickMicRecorder.startRecording(if (sampleRate > 0) sampleRate else 48000)
+            if (res.isSuccess) {
+                aux.isQuickMicRecActive = true
+                Toast.makeText(context, "Gravando MIC no Pad ${pIdx + 1}...", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, res.exceptionOrNull()?.message ?: "Erro no microfone", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Permissão de microfone negada", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Async BPM & Key badge analysis for visible browser entries
+    LaunchedEffect(browserEntries) {
+        val audioEntries = browserEntries.filter { it.fileType == BrowserFileType.AUDIO }.take(24)
+        withContext(Dispatchers.IO) {
+            audioEntries.forEach { entry ->
+                val k = SampleInfoAnalyzer.entryKey(entry)
+                if (aux.browserSampleBadges.containsKey(k)) return@forEach
+                val badge = SampleInfoAnalyzer.getCached(k)
+                    ?: SampleInfoAnalyzer.parseFilenameBadge(entry.name)
+                    ?: SampleInfoAnalyzer.analyzeEntry(context, entry)
+                if (badge != null) {
+                    withContext(Dispatchers.Main) {
+                        aux.browserSampleBadges[k] = badge
                     }
                 }
             }
@@ -1224,10 +1651,19 @@ fun PadSamplerApp(
     val routeMonitor = remember(context) {
         AudioRouteMonitor(context) { newInfo, shouldReopenStream ->
             liveRouteInfo = newInfo
-            NativeEngine.setAudioDefaults(newInfo.sampleRate, newInfo.framesPerBurst)
+            val targetDacRate = if (newInfo.isUsbDac) {
+                com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(
+                    newInfo.supportedSampleRates,
+                    newInfo.sampleRate
+                )
+            } else 0
+            val activeBitPerfect = latestBitPerfectUsbEnabled && newInfo.isUsbDac
+            NativeEngine.setBitPerfectMode(activeBitPerfect, targetDacRate)
+            val streamRate = if (activeBitPerfect && targetDacRate > 0) targetDacRate else newInfo.sampleRate
+            NativeEngine.setAudioDefaults(streamRate, newInfo.framesPerBurst)
             if (shouldReopenStream && isEngineRunning && NativeEngine.isAvailable) {
                 coroutineScope.launch(Dispatchers.IO) {
-                    val reopened = NativeEngine.restartStream(newInfo.sampleRate, newInfo.framesPerBurst)
+                    val reopened = NativeEngine.restartStream(streamRate, newInfo.framesPerBurst)
                     if (reopened) {
                         sampleRate = NativeEngine.getSampleRate()
                         bufferSize = NativeEngine.getBufferSize()
@@ -1241,94 +1677,151 @@ fun PadSamplerApp(
     DisposableEffect(routeMonitor, overrideRouteInfo) {
         if (overrideRouteInfo == null) {
             liveRouteInfo = routeMonitor.start()
-            NativeEngine.setAudioDefaults(liveRouteInfo.sampleRate, liveRouteInfo.framesPerBurst)
+            val targetDacRate = if (liveRouteInfo.isUsbDac) {
+                com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(
+                    liveRouteInfo.supportedSampleRates,
+                    liveRouteInfo.sampleRate
+                )
+            } else 0
+            val activeBitPerfect = bitPerfectUsbEnabled && liveRouteInfo.isUsbDac
+            NativeEngine.setBitPerfectMode(activeBitPerfect, targetDacRate)
+            val streamRate = if (activeBitPerfect && targetDacRate > 0) targetDacRate else liveRouteInfo.sampleRate
+            NativeEngine.setAudioDefaults(streamRate, liveRouteInfo.framesPerBurst)
         }
         onDispose {
             routeMonitor.stop()
         }
     }
 
-    // Koala-style fast startup: start engine & load saved project in parallel, defer loading flash
+    // Koala-style fast startup: check disk, start engine & load saved project in parallel with phase timing logs
     LaunchedEffect(autoStartEngine) {
-        val hasSaved = autoStartEngine && ProjectManager.hasSavedProject(context)
-        val initialRate = if (sampleRate > 0) sampleRate else 48000
+        val tLaunch = android.os.SystemClock.elapsedRealtime()
+        val minSplashMs = 550L
+        try {
+            val hasSaved = if (autoStartEngine) withContext(Dispatchers.IO) { ProjectManager.hasSavedProject(context) } else false
+            val initialRate = if (sampleRate > 0) sampleRate else 48000
+            android.util.Log.d("StartupPerf", "check_saved_ms=${android.os.SystemClock.elapsedRealtime() - tLaunch} hasSaved=$hasSaved")
 
-        if (autoStartEngine && hasSaved) {
-            // Defer spinner so fast launches show zero flash
-            val spinnerJob = launch {
-                delay(180L)
-                isProjectLoading = true
-            }
-            val (started, loadRes) = kotlinx.coroutines.coroutineScope {
-                val startDef = async(Dispatchers.IO) {
-                    if (NativeEngine.isAvailable) {
+            if (autoStartEngine && hasSaved) {
+                val defaultDir = withContext(Dispatchers.IO) { ProjectManager.getDefaultProjectDir(context) }
+                val isHeavy = withContext(Dispatchers.IO) { ProjectManager.isHeavyProject(defaultDir) }
+                // Koala-style instant reopen: show loading progress HUD immediately ONLY for heavy projects;
+                // light projects stay on the clean centered ZamPLER splash unless loading exceeds 1.2s.
+                val spinnerJob = if (isHeavy) {
+                    isProjectLoading = true
+                    projectLoadingProgress = 0.08f
+                    projectLoadingText = "Restoring heavy project..."
+                    null
+                } else {
+                    launch {
+                        delay(1200L)
+                        projectLoadingProgress = 0.35f
+                        projectLoadingText = "Restoring project..."
+                        isProjectLoading = true
+                    }
+                }
+                val (started, loadRes) = kotlinx.coroutines.coroutineScope {
+                    val startDef = async(Dispatchers.IO) {
+                        if (NativeEngine.isAvailable) {
+                            val tEng = android.os.SystemClock.elapsedRealtime()
+                            val (hwRate, hwBurst) = routeMonitor.queryHardwareConfig()
+                            NativeEngine.setAudioDefaults(hwRate, hwBurst)
+                            val ok = NativeEngine.start()
+                            android.util.Log.d("StartupPerf", "engine_start_ms=${android.os.SystemClock.elapsedRealtime() - tEng} ok=$ok")
+                            ok
+                        } else false
+                    }
+                    val loadDef = async(Dispatchers.IO) {
+                        ProjectManager.loadProject(
+                            context = context,
+                            projectDir = defaultDir,
+                            targetSampleRate = initialRate,
+                            onProgress = { prog, text ->
+                                if (isProjectLoading) {
+                                    projectLoadingProgress = prog
+                                    projectLoadingText = text
+                                }
+                            },
+                            onMetadataReady = { partialData ->
+                                coroutineScope.launch(Dispatchers.Main.immediate) {
+                                    android.util.Log.d("StartupPerf", "metadata_ui_applied_ms=${android.os.SystemClock.elapsedRealtime() - tLaunch}")
+                                    applyLoadedProjectData(partialData, null)
+                                }
+                            }
+                        )
+                    }
+                    Pair(startDef.await(), loadDef.await())
+                }
+                val peaksMap = withContext(Dispatchers.IO) {
+                    val data = loadRes.getOrNull() ?: return@withContext emptyMap()
+                    if (!NativeEngine.isAvailable) return@withContext emptyMap()
+                    buildMap(data.pads.size) {
+                        for (p in data.pads) {
+                            if (p.isLoaded && p.waveformPeaks.isEmpty()) {
+                                val pk = NativeEngine.getWaveformPeaks(p.padIndex, 48)
+                                if (pk != null && pk.isNotEmpty()) put(p.padIndex, pk)
+                            }
+                        }
+                    }
+                }
+                spinnerJob?.cancel()
+                isEngineRunning = started
+                if (started) {
+                    sampleRate = NativeEngine.getSampleRate()
+                    bufferSize = NativeEngine.getBufferSize()
+                }
+                loadRes.onSuccess { data ->
+                    applyLoadedProjectData(data, peaksMap)
+                }
+                isProjectLoading = false
+                android.util.Log.d("StartupPerf", "startup_complete_ms=${android.os.SystemClock.elapsedRealtime() - tLaunch}")
+            } else {
+                // Empty launch: reset UI immediately on frame 0, start engine & clear native state off Main thread
+                for (i in 0 until NativeEngine.NUM_PADS) {
+                    pads[i] = PadUiModel(i, isLoaded = false, name = "EMPTY")
+                }
+                timelineTracks = emptyList()
+                timelineLanes = defaultTimelineLanes()
+                timelinePatternClips = emptyList()
+                timelineAutomationClips = emptyList()
+                mixerChannels = defaultMixerChannels() + defaultMasterChannel()
+                patternBank = PatternBankUtils.emptyPatternBank()
+                activePatternIndex = 0
+                val lanesSnap = timelineLanes
+
+                val started = withContext(Dispatchers.IO) {
+                    if (autoStartEngine && NativeEngine.isAvailable) {
                         val (hwRate, hwBurst) = routeMonitor.queryHardwareConfig()
                         NativeEngine.setAudioDefaults(hwRate, hwBurst)
                         NativeEngine.start()
                     } else false
                 }
-                val loadDef = async(Dispatchers.IO) {
-                    ProjectManager.loadProject(
-                        context = context,
-                        projectDir = ProjectManager.getDefaultProjectDir(context),
-                        targetSampleRate = initialRate,
-                        onProgress = { prog, text ->
-                            projectLoadingProgress = prog
-                            projectLoadingText = text
-                        }
-                    )
+                isEngineRunning = started
+                if (started) {
+                    sampleRate = NativeEngine.getSampleRate()
+                    bufferSize = NativeEngine.getBufferSize()
                 }
-                Pair(startDef.await(), loadDef.await())
+                val newPatVer = withContext(AppDispatchers.EngineSync) {
+                    NativeEngine.clearPattern()
+                    for (i in 0 until NativeEngine.NUM_PADS) {
+                        NativeEngine.clearPad(i)
+                    }
+                    for (t in 0 until NativeEngine.MAX_TIMELINE_TRACKS) {
+                        NativeEngine.clearTimelineClip(t)
+                    }
+                    NativeEngine.setActivePatternIndex(0)
+                    TimelineArrangementSync.syncAutomationToNative(emptyList(), lanesSnap)
+                    NativeEngine.getPatternVersion()
+                }
+                lastPatternVersion = newPatVer
             }
-            spinnerJob.cancel()
-            isEngineRunning = started
-            if (started) {
-                sampleRate = NativeEngine.getSampleRate()
-                bufferSize = NativeEngine.getBufferSize()
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - tLaunch
+            if (elapsedMs < minSplashMs) {
+                delay(minSplashMs - elapsedMs)
             }
-            loadRes.onSuccess { data ->
-                applyLoadedProjectData(data)
-            }
+        } finally {
             isProjectLoading = false
-        } else {
-            // Empty launch: reset UI immediately on frame 0, start engine & clear native state off Main thread
-            for (i in 0 until NativeEngine.NUM_PADS) {
-                pads[i] = PadUiModel(i, isLoaded = false, name = "EMPTY")
-            }
-            timelineTracks = emptyList()
-            timelineLanes = defaultTimelineLanes()
-            timelinePatternClips = emptyList()
-            timelineAutomationClips = emptyList()
-            mixerChannels = defaultMixerChannels() + defaultMasterChannel()
-            patternBank = PatternBankUtils.emptyPatternBank()
-            activePatternIndex = 0
-            val lanesSnap = timelineLanes
-
-            val started = withContext(Dispatchers.IO) {
-                if (autoStartEngine && NativeEngine.isAvailable) {
-                    val (hwRate, hwBurst) = routeMonitor.queryHardwareConfig()
-                    NativeEngine.setAudioDefaults(hwRate, hwBurst)
-                    NativeEngine.start()
-                } else false
-            }
-            isEngineRunning = started
-            if (started) {
-                sampleRate = NativeEngine.getSampleRate()
-                bufferSize = NativeEngine.getBufferSize()
-            }
-            val newPatVer = withContext(AppDispatchers.EngineSync) {
-                NativeEngine.clearPattern()
-                for (i in 0 until NativeEngine.NUM_PADS) {
-                    NativeEngine.clearPad(i)
-                }
-                for (t in 0 until NativeEngine.MAX_TIMELINE_TRACKS) {
-                    NativeEngine.clearTimelineClip(t)
-                }
-                NativeEngine.setActivePatternIndex(0)
-                TimelineArrangementSync.syncAutomationToNative(emptyList(), lanesSnap)
-                NativeEngine.getPatternVersion()
-            }
-            lastPatternVersion = newPatVer
+            showStartupSplash = false
         }
     }
 
@@ -1374,6 +1867,8 @@ fun PadSamplerApp(
         NativeEngine.setTimelineTrackParam(t.trackIndex, NativeEngine.TIMELINE_PARAM_LOOP, if (t.loopClip) 1f else 0f)
         NativeEngine.setTimelineTrackParam(t.trackIndex, NativeEngine.TIMELINE_PARAM_PITCH, t.pitchSemitones)
         NativeEngine.setTimelineTrackParam(t.trackIndex, NativeEngine.TIMELINE_PARAM_PAN, t.pan)
+        NativeEngine.setTimelineTrackParam(t.trackIndex, NativeEngine.TIMELINE_PARAM_BYPASS_MASTER_FX, if (t.bypassMasterFx) 1f else 0f)
+        NativeEngine.setTimelineTrackParam(t.trackIndex, NativeEngine.TIMELINE_PARAM_MIXER_CH, (t.mixerTrack - 1).toFloat())
     }
 
     val handleMakePatternClipUnique: (TimelinePatternClip) -> Unit = { clip ->
@@ -1599,6 +2094,145 @@ fun PadSamplerApp(
         }
     }
 
+    val consolidateTimelineClipAction: (TimelinePatternClip, ConsolidationMode) -> Unit = { clip, mode ->
+        val opts = MasterTimelineCommitter.resolveConsolidationOptions(mode)
+        TimelineArrangementSync.syncToNative(
+            patternBank = patternBank,
+            patternClips = timelinePatternClips,
+            lanes = timelineLanes,
+            audioTracks = timelineTracks,
+            automationClips = timelineAutomationClips
+        )
+        val sr = sampleRate.coerceAtLeast(48000)
+        val targetSlot = timelineTracks.firstOrNull { !it.isLoaded }?.trackIndex
+            ?: (NativeEngine.MAX_TIMELINE_TRACKS - 1)
+        val isDirectMaster = (mode == ConsolidationMode.WITH_MASTER_FX)
+        coroutineScope.launch {
+            val outDir = ProjectManager.getDefaultProjectDir(context).apply { mkdirs() }
+            val fileName = "consolidated_p${clip.patternIndex + 1}_${clip.clipId.take(6)}.wav"
+            val outFile = File(outDir, fileName)
+            val renderedOk = withContext(Dispatchers.IO) {
+                NativeEngine.renderPatternToFile(
+                    slotIdx = clip.patternIndex,
+                    filePath = outFile.absolutePath,
+                    format = NativeEngine.RENDER_FMT_WAV16,
+                    includeInsertsAndSends = opts.includeInserts || opts.includeSends,
+                    includeMasterFx = opts.includeMasterFx,
+                    targetSampleRate = sr,
+                    tailSeconds = 0.0f
+                )
+            }
+            if (!renderedOk || !outFile.exists()) {
+                Toast.makeText(context, "Pattern P${clip.patternIndex + 1} vazia ou falha ao consolidar", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val decodedRes = withContext(Dispatchers.IO) {
+                AudioDecoder.decodeAudioFile(outFile, sr)
+            }
+            decodedRes.onSuccess { dec ->
+                NativeEngine.loadTimelineClip(targetSlot, dec.directBuffer, dec.frames, dec.sampleRate)
+                val durSec = (dec.frames.toFloat() / dec.sampleRate.toFloat()).coerceAtLeast(0.1f)
+                val updatedTrack = (timelineTracks.firstOrNull { it.trackIndex == targetSlot }
+                    ?: TimelineTrackConfig(trackIndex = targetSlot)).copy(
+                    name = if (clip.customName.isNotBlank()) clip.customName else "P${clip.patternIndex + 1} (${mode.name})",
+                    fileName = fileName,
+                    detectedBpm = projectBpm,
+                    sourceBpm = projectBpm,
+                    startBeat = clip.startBeat,
+                    lengthBeats = clip.lengthBeats,
+                    gain = 1.0f,
+                    pan = 0.0f,
+                    mute = false,
+                    solo = false,
+                    stretchEnabled = false,
+                    isLoaded = true,
+                    durationSec = durSec,
+                    laneIndex = clip.laneIndex,
+                    trimStartNorm = 0f,
+                    trimEndNorm = 1f,
+                    unrouted = true,
+                    bypassMasterFx = isDirectMaster,
+                    sampleId = "tl_$targetSlot",
+                    waveformPeaks = dec.waveform.toList()
+                )
+                timelineTracks = timelineTracks.map { if (it.trackIndex == targetSlot) updatedTrack else it }
+                timelinePatternClips = timelinePatternClips.map { if (it.clipId == clip.clipId) it.copy(mute = true) else it }
+                syncTrackToNative(updatedTrack)
+                TimelineArrangementSync.syncToNative(
+                    patternBank = patternBank,
+                    patternClips = timelinePatternClips,
+                    lanes = timelineLanes,
+                    audioTracks = timelineTracks,
+                    automationClips = timelineAutomationClips
+                )
+                triggerAutoSave()
+                val label = if (isDirectMaster) "DIRETO (Master baked • sem canal)" else "SEM CANAL (Canal FX baked)"
+                Toast.makeText(context, "Consolidado na Timeline: $label", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "Erro ao carregar áudio consolidado: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val consolidatePatternToPadAction: (Int, ConsolidationMode, Int, Boolean) -> Unit = { slotIdx, mode, rawPadIdx, cutTail ->
+        val opts = MasterTimelineCommitter.resolveConsolidationOptions(mode)
+        TimelineArrangementSync.syncToNative(
+            patternBank = patternBank,
+            patternClips = timelinePatternClips,
+            lanes = timelineLanes,
+            audioTracks = timelineTracks,
+            automationClips = timelineAutomationClips
+        )
+        val sr = sampleRate.coerceAtLeast(48000)
+        val targetPadIdx = rawPadIdx.coerceIn(0, NativeEngine.NUM_PADS - 1)
+        coroutineScope.launch {
+            val existingBefore = pads[targetPadIdx] ?: PadUiModel(targetPadIdx)
+            val forceLoop = cutTail || existingBefore.mode == PadMode.LOOP
+            val bounceResult = withContext(Dispatchers.IO) {
+                NativeEngine.consolidatePatternToPadWithMipmap(
+                    slotIdx = slotIdx,
+                    targetPadIdx = targetPadIdx,
+                    includeInsertsAndSends = opts.includeInserts || opts.includeSends,
+                    includeMasterFx = opts.includeMasterFx,
+                    targetSampleRate = sr,
+                    tailMs = if (cutTail) 0f else 250f,
+                    maxTailFlushMs = if (cutTail) 0f else 2000f,
+                    preserveLoopMode = forceLoop
+                )
+            }
+            if (bounceResult != null && bounceResult.frames > 0) {
+                com.example.audio.WaveformMipmapEngine.storeMipmapFromFlatBuckets(
+                    sampleId = "pad_$targetPadIdx",
+                    totalFrames = bounceResult.frames,
+                    peaks64 = bounceResult.peaks64,
+                    peaks256 = bounceResult.peaks256,
+                    peaks1024 = bounceResult.peaks1024
+                )
+                val durSec = (bounceResult.frames.toFloat() / sr.toFloat()).coerceAtLeast(0.1f)
+                val existing = pads[targetPadIdx] ?: PadUiModel(targetPadIdx)
+                pads[targetPadIdx] = existing.copy(
+                    isLoaded = true,
+                    name = "P${slotIdx + 1} (${if (cutTail) "LOOP" else mode.name})",
+                    durationSec = durSec,
+                    waveform = bounceResult.peaks256,
+                    mode = if (forceLoop) PadMode.LOOP else existing.mode,
+                    waveformVersion = existing.waveformVersion + 1
+                )
+                selectedPadIndex = targetPadIdx
+                triggerAutoSave()
+                val loopTag = if (cutTail) " • LOOP EXATO" else " • COM TAIL"
+                val msg = "P${slotIdx + 1} (${mode.name})$loopTag -> ${padSymbolLabel(targetPadIdx)}"
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, "Pattern P${slotIdx + 1} vazia para consolidar", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     val renderPatternAction: (Int, ConsolidationMode, RenderDestination) -> Unit = { slotIdx, mode, dest ->
         val opts = MasterTimelineCommitter.resolveConsolidationOptions(mode)
         TimelineArrangementSync.syncToNative(
@@ -1636,59 +2270,17 @@ fun PadSamplerApp(
                 }
             }
             is RenderDestination.Pad -> {
-                val targetPadIdx = dest.padIndex.coerceIn(0, NativeEngine.NUM_PADS - 1)
-                coroutineScope.launch {
-                    val existingBefore = pads[targetPadIdx] ?: PadUiModel(targetPadIdx)
-                    val preserveLoop = existingBefore.mode == PadMode.LOOP
-                    val bounceResult = withContext(Dispatchers.IO) {
-                        NativeEngine.consolidatePatternToPadWithMipmap(
-                            slotIdx = slotIdx,
-                            targetPadIdx = targetPadIdx,
-                            includeInsertsAndSends = opts.includeInserts || opts.includeSends,
-                            includeMasterFx = opts.includeMasterFx,
-                            targetSampleRate = sr,
-                            tailMs = 250f,
-                            maxTailFlushMs = 2000f,
-                            preserveLoopMode = preserveLoop
-                        )
-                    }
-                    if (bounceResult != null && bounceResult.frames > 0) {
-                        // Synchronously store [64, 256, 1024] mipmap pyramid BEFORE unlocking UI redraw
-                        com.example.audio.WaveformMipmapEngine.storeMipmapFromFlatBuckets(
-                            sampleId = "pad_$targetPadIdx",
-                            totalFrames = bounceResult.frames,
-                            peaks64 = bounceResult.peaks64,
-                            peaks256 = bounceResult.peaks256,
-                            peaks1024 = bounceResult.peaks1024
-                        )
-                        val durSec = (bounceResult.frames.toFloat() / sr.toFloat()).coerceAtLeast(0.1f)
-                        val existing = pads[targetPadIdx] ?: PadUiModel(targetPadIdx)
-                        pads[targetPadIdx] = existing.copy(
-                            isLoaded = true,
-                            name = "P${slotIdx + 1} (${mode.name})",
-                            durationSec = durSec,
-                            waveform = bounceResult.peaks256,
-                            mode = if (preserveLoop) PadMode.LOOP else existing.mode,
-                            waveformVersion = existing.waveformVersion + 1
-                        )
-                        selectedPadIndex = targetPadIdx
-                        triggerAutoSave()
-                        val msg = "P${slotIdx + 1} (${mode.name}) -> ${padSymbolLabel(targetPadIdx)}"
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            Toast.makeText(context, "Pattern P${slotIdx + 1} vazia para consolidar", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
+                consolidatePatternToPadAction(slotIdx, mode, dest.padIndex, true)
             }
         }
     }
 
     val commitCapturedPerformance: (com.example.audio.MasterEventLog) -> Unit = { capturedLog ->
-        if (capturedLog.noteEvents.isNotEmpty() || capturedLog.automationEvents.isNotEmpty()) {
+        val shouldCommitNotes = playbackSongMode
+        val hasNotesToCommit = shouldCommitNotes && capturedLog.noteEvents.isNotEmpty()
+        val hasAutoToCommit = capturedLog.automationEvents.isNotEmpty()
+        if (hasNotesToCommit || hasAutoToCommit) {
+            val activeRecQuant = NativeEngine.getRecQuantizeMode()
             val commitRes = MasterTimelineCommitter.commitEventsToTimeline(
                 patternBank = patternBank,
                 preferredPatternIndex = activePatternIndex,
@@ -1696,8 +2288,11 @@ fun PadSamplerApp(
                 timelineAutomationClips = timelineAutomationClips,
                 timelineLanes = timelineLanes,
                 log = capturedLog,
-                autoQuantize = masterRecorderConfig.autoQuantizeEvents,
-                originBeat = liveRecStartBeat
+                autoQuantize = activeRecQuant != NativeEngine.REC_QUANT_FREE,
+                originBeat = liveRecStartBeat,
+                quantizeMode = activeRecQuant,
+                commitNotes = shouldCommitNotes,
+                snapBeatsOverride = null
             )
             patternBank = commitRes.updatedPatternBank
             commitRes.committedPatternIndex?.let { committedIdx ->
@@ -1715,42 +2310,78 @@ fun PadSamplerApp(
                 automationClips = commitRes.updatedAutomationClips
             )
             triggerAutoSave()
-            Toast.makeText(
-                context,
-                "Gravado na Timeline: ${capturedLog.noteEvents.size} MIDI • ${capturedLog.automationEvents.size} Auto",
-                Toast.LENGTH_SHORT
-            ).show()
+            val msg = if (shouldCommitNotes) {
+                "Gravado na Timeline: ${capturedLog.noteEvents.size} MIDI • ${capturedLog.automationEvents.size} Auto"
+            } else {
+                "Pattern loop gravado • ${capturedLog.automationEvents.size} Auto salvas"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val startLiveRecordNow: () -> Unit = {
+        NativeEngine.setRecording(true)
+        seqIsRecording = true
+        liveRecStartBeat = if (NativeEngine.isPlaying()) NativeEngine.getTimelinePlayheadBeat().coerceAtLeast(0f) else timelinePlayheadBeat.coerceAtLeast(0f)
+        liveRecordedNotes = emptyList()
+        liveRecordedAutomations = emptyList()
+        lastLiveRecVersion = -1
+        if (!masterCaptureSession.isRecording) {
+            masterCaptureSession.start(
+                cfg = masterRecorderConfig,
+                projectBpm = projectBpm,
+                startBeat = liveRecStartBeat,
+                playheadBeatSupplier = {
+                    if (NativeEngine.isPlaying()) NativeEngine.getTimelinePlayheadBeat() else -1f
+                }
+            )
+        }
+    }
+
+    val launchWithOptionalCountIn: (Boolean, () -> Unit) -> Unit = { useCountIn, onReady ->
+        if (!useCountIn) {
+            onReady()
+        } else {
+            recCountdownJob?.cancel()
+            recCountdownJob = coroutineScope.launch {
+                try {
+                    for (sec in 3 downTo 1) {
+                        recCountdownSec = sec
+                        delay(1000L)
+                    }
+                    recCountdownSec = 0
+                    onReady()
+                } finally {
+                    recCountdownSec = 0
+                }
+            }
         }
     }
 
     val handleToggleLiveRecord: () -> Unit = {
-        val next = !seqIsRecording
-        NativeEngine.setRecording(next)
-        seqIsRecording = next
-        if (next) {
-            liveRecStartBeat = timelinePlayheadBeat.coerceAtLeast(0f)
-            liveRecordedNotes = emptyList()
-            liveRecordedAutomations = emptyList()
-            lastLiveRecVersion = -1
-            if (!masterCaptureSession.isRecording) {
-                masterCaptureSession.start(
-                    cfg = masterRecorderConfig,
-                    projectBpm = projectBpm,
-                    startBeat = liveRecStartBeat,
-                    playheadBeatSupplier = { timelinePlayheadBeat }
-                )
+        if (recCountdownSec > 0) {
+            recCountdownJob?.cancel()
+            recCountdownSec = 0
+            Toast.makeText(context, "Contagem cancelada", Toast.LENGTH_SHORT).show()
+        } else if (!seqIsRecording) {
+            launchWithOptionalCountIn(recCountIn3sEnabled || masterRecorderConfig.countIn3s) {
+                startLiveRecordNow()
             }
-        } else if (masterCaptureSession.isRecording && !isMasterRecording) {
-            val log = masterCaptureSession.stop()
-            liveRecordedNotes = emptyList()
-            liveRecordedAutomations = emptyList()
-            commitCapturedPerformance(log)
+        } else {
+            NativeEngine.setRecording(false)
+            seqIsRecording = false
+            if (masterCaptureSession.isRecording && !isMasterRecording) {
+                val log = masterCaptureSession.stop()
+                liveRecordedNotes = emptyList()
+                liveRecordedAutomations = emptyList()
+                commitCapturedPerformance(log)
+            }
         }
     }
 
-    val handleStartMasterRec: (MasterRecorderConfig) -> Unit = { cfg ->
+    val startMasterRecNow: (MasterRecorderConfig) -> Unit = { cfg ->
         masterRecorderConfig = cfg
-        liveRecStartBeat = timelinePlayheadBeat.coerceAtLeast(0f)
+        liveRecStartBeat = if (NativeEngine.isPlaying()) NativeEngine.getTimelinePlayheadBeat().coerceAtLeast(0f) else timelinePlayheadBeat.coerceAtLeast(0f)
         liveRecordedNotes = emptyList()
         liveRecordedAutomations = emptyList()
         lastLiveRecVersion = -1
@@ -1758,7 +2389,9 @@ fun PadSamplerApp(
             cfg = cfg,
             projectBpm = projectBpm,
             startBeat = liveRecStartBeat,
-            playheadBeatSupplier = { timelinePlayheadBeat }
+            playheadBeatSupplier = {
+                if (NativeEngine.isPlaying()) NativeEngine.getTimelinePlayheadBeat() else -1f
+            }
         )
         isMasterRecording = true
         seqIsRecording = true
@@ -1767,12 +2400,29 @@ fun PadSamplerApp(
         Toast.makeText(context, "M-REC ativo: gravando Master, MIDI & Automações ao vivo", Toast.LENGTH_SHORT).show()
     }
 
+    val handleStartMasterRec: (MasterRecorderConfig) -> Unit = { cfg ->
+        if (recCountdownSec > 0) {
+            recCountdownJob?.cancel()
+            recCountdownSec = 0
+        }
+        masterRecorderConfig = cfg
+        if (cfg.countIn3s != recCountIn3sEnabled) {
+            recCountIn3sEnabled = cfg.countIn3s
+            themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+        }
+        launchWithOptionalCountIn(cfg.countIn3s || recCountIn3sEnabled) {
+            startMasterRecNow(cfg)
+        }
+    }
+
     val handleStopMasterRecAndExport: (MasterExportFormat) -> Unit = { fmt ->
         masterExportFormat = fmt
         isMasterRecording = false
         seqIsRecording = false
         NativeEngine.setRecording(false)
         val capturedLog = masterCaptureSession.stop()
+        val activeRecQuant = NativeEngine.getRecQuantizeMode()
+        val commitToTimeline = playbackSongMode
         val commitRes = MasterTimelineCommitter.commitEventsToTimeline(
             patternBank = patternBank,
             preferredPatternIndex = activePatternIndex,
@@ -1780,7 +2430,11 @@ fun PadSamplerApp(
             timelineAutomationClips = timelineAutomationClips,
             timelineLanes = timelineLanes,
             log = capturedLog,
-            autoQuantize = masterRecorderConfig.autoQuantizeEvents
+            autoQuantize = activeRecQuant != NativeEngine.REC_QUANT_FREE && masterRecorderConfig.autoQuantizeEvents,
+            originBeat = liveRecStartBeat,
+            quantizeMode = activeRecQuant,
+            commitNotes = commitToTimeline,
+            snapBeatsOverride = null
         )
         patternBank = commitRes.updatedPatternBank
         commitRes.committedPatternIndex?.let { committedIdx ->
@@ -1811,6 +2465,7 @@ fun PadSamplerApp(
                     normalize = true
                 )
                 if (!ok && (commitRes.updatedPatternClips.isNotEmpty() || commitRes.committedPatternIndex != null)) {
+                    val cutForLoop = masterRecorderConfig.consolidateTarget == com.example.audio.MasterConsolidateTarget.PADS
                     ok = NativeEngine.renderOfflineToFileEx(
                         filePath = outFile.absolutePath,
                         mode = if (commitRes.updatedPatternClips.isNotEmpty()) NativeEngine.RENDER_MODE_TIMELINE else NativeEngine.RENDER_MODE_PATTERN,
@@ -1818,8 +2473,8 @@ fun PadSamplerApp(
                         targetSampleRate = sr,
                         interpolationMode = NativeEngine.INTERP_SINC512,
                         oversampleFactor = 1,
-                        tailMode = NativeEngine.TAIL_LEAVE,
-                        tailSeconds = 1.0f,
+                        tailMode = if (cutForLoop) NativeEngine.TAIL_CUT else NativeEngine.TAIL_LEAVE,
+                        tailSeconds = if (cutForLoop) 0.0f else 1.0f,
                         ditherEnabled = true,
                         normalize = true,
                         includeMasterFx = true,
@@ -1828,10 +2483,27 @@ fun PadSamplerApp(
                 }
                 ok
             }
+            val target = masterRecorderConfig.consolidateTarget
+            if (exported && outFile.exists() && target != com.example.audio.MasterConsolidateTarget.NONE) {
+                val dest = if (target == com.example.audio.MasterConsolidateTarget.TIMELINE) {
+                    MediaImportDestination.TIMELINE
+                } else {
+                    MediaImportDestination.PAD_EDITOR
+                }
+                val targetPad = (0 until NativeEngine.NUM_PADS).firstOrNull { pads[it]?.isLoaded != true } ?: selectedPadIndex
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    loadImportedFileToDestination(outFile, dest, targetPad)
+                }
+            } else if (exported && outFile.exists() && masterRecorderConfig.recordMasterBus) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    recordSongFinishPrompt = RecordSongFinishPrompt(outFile.absolutePath, outFile.name)
+                }
+            }
             val msg = if (exported && outFile.exists()) {
-                "Master exportado: Exports/${outFile.name}"
+                val suffix = if (target != com.example.audio.MasterConsolidateTarget.NONE) " → ${target.label}" else ""
+                "Record Song salvo: Exports/${outFile.name}$suffix"
             } else {
-                "Eventos & automações gravados na Timeline!"
+                if (commitToTimeline) "Eventos & automações gravados na Timeline!" else "Pattern isolado salvo (use SEND TO TL para Timeline)."
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -1937,14 +2609,19 @@ fun PadSamplerApp(
                 when (target) {
                     is DropTarget.PatternSlot -> {
                         val srcSlot = patternBank.getOrElse(srcIdx) { null }
+                        val dstSlotObj = patternBank.getOrElse(target.index) { PatternSlotConfig(target.index) }
                         if (srcSlot != null) {
-                            val cloned = srcSlot.copy(
-                                index = target.index,
-                                notes = srcSlot.notes.map { it.copy() }
-                            )
-                            commitPatternSlot(target.index, cloned, true)
-                            selectPatternSlot(target.index)
-                            Toast.makeText(context, "P${srcIdx + 1} -> P${target.index + 1}", Toast.LENGTH_SHORT).show()
+                            if (dstSlotObj.notes.isEmpty()) {
+                                val cloned = srcSlot.copy(
+                                    index = target.index,
+                                    notes = srcSlot.notes.map { it.copy() }
+                                )
+                                commitPatternSlot(target.index, cloned, true)
+                                selectPatternSlot(target.index)
+                                Toast.makeText(context, "P${srcIdx + 1} -> P${target.index + 1}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                patternDropPrompt = PatternDropPrompt(srcIdx, target.index)
+                            }
                         }
                     }
                     is DropTarget.Pad -> {
@@ -2045,9 +2722,11 @@ fun PadSamplerApp(
                     else if (entry.uri != null) AudioDecoder.decodeAudioUri(context, entry.uri, targetRate)
                     else Result.failure(Exception("Missing file URI"))
                     res.onSuccess { dec ->
+                        withContext(Dispatchers.IO) {
+                            NativeEngine.loadAndPlayPreview(dec.directBuffer, dec.frames, dec.sampleRate, previewLoop)
+                        }
                         activePreviewName = entry.name
                         previewProgressNorm = 0f
-                        NativeEngine.loadAndPlayPreview(dec.directBuffer, dec.frames, dec.sampleRate, previewLoop)
                         isPreviewPlaying = true
                     }.onFailure { err ->
                         Toast.makeText(context, "Preview failed: ${err.message}", Toast.LENGTH_SHORT).show()
@@ -2061,9 +2740,11 @@ fun PadSamplerApp(
                         val dec = withContext(Dispatchers.Default) {
                             MidiFileParser.synthesizeMidiPreview(parsed, targetRate)
                         }
+                        withContext(Dispatchers.IO) {
+                            NativeEngine.loadAndPlayPreview(dec.directBuffer, dec.frames, dec.sampleRate, previewLoop)
+                        }
                         activePreviewName = "${entry.name} (${"%.0f".format(parsed.detectedBpm)} BPM)"
                         previewProgressNorm = 0f
-                        NativeEngine.loadAndPlayPreview(dec.directBuffer, dec.frames, dec.sampleRate, previewLoop)
                         isPreviewPlaying = true
                     } else {
                         Toast.makeText(context, "MIDI has no playable notes", Toast.LENGTH_SHORT).show()
@@ -2144,7 +2825,7 @@ fun PadSamplerApp(
                     val targetInsert = pendingTimelineInsert
                     pendingTimelineInsert = null
                     val startBeat = targetInsert?.first ?: 0f
-                    val laneIdx = (targetInsert?.second ?: slotIdx).coerceIn(0, 7)
+                    val laneIdx = (targetInsert?.second ?: slotIdx).coerceIn(0, (timelineLanes.size - 1).coerceAtLeast(7))
                     val bpmRes = SmartBpmAnalyzer.analyze(
                         stereoFloatBuffer = dec.directBuffer,
                         frames = dec.frames,
@@ -2262,6 +2943,10 @@ fun PadSamplerApp(
                 }
                 hoverTab == 0 -> {
                     loadBrowserEntryToPad(entry, selectedPadIndex, true)
+                }
+                hoverTab == 1 -> {
+                    loadBrowserEntryToPad(entry, selectedPadIndex, false)
+                    activeBottomTab = 1
                 }
                 hoverTab == 3 -> {
                     handleBrowserLoadToTimeline(entry)
@@ -2408,16 +3093,21 @@ fun PadSamplerApp(
         while (isActive) {
             if (isEngineRunning) {
                 val heavyGestureNow = com.example.core.PerformanceScheduler.isHeavyGestureActive()
+                val hyperFocusNow = com.example.core.PerformanceScheduler.isHyperFocusEnabled()
                 val autoClipsSnap = timelineAutomationClips
                 val prevPatVer = lastPatternVersion
                 val activePatIdxSnap = activePatternIndex
                 val activeTabSnap = activeBottomTab
                 val pianoRollOpenSnap = showPianoRoll
                 val settingsOpenSnap = showSettingsDialog
-                val needPeakMeter = activeTabSnap == 2 || (seqIsPlaying && activeTabSnap != 4)
-                val needSeqPlayhead = activeTabSnap == 1 || pianoRollOpenSnap || (activeTabSnap == 0 && autoClipsSnap.isNotEmpty())
-                val needTimelineBeat = activeTabSnap == 3 || activeTabSnap == 1 || playbackSongMode
+                val needPeakMeter = activeTabSnap == 2
+                val needSeqPlayhead = activeTabSnap == 1 || pianoRollOpenSnap
+                val needPadMask = (activeTabSnap == 0 || activeTabSnap == 1) && !pianoRollOpenSnap
+                val needTimelineBeat = activeTabSnap == 3 || playbackSongMode || (seqIsRecording && activeTabSnap == 1)
+                val needPatternPoll = !heavyGestureNow && (!hyperFocusNow || activeTabSnap == 1 || pianoRollOpenSnap || seqIsRecording)
+                val needAutoEval = !heavyGestureNow && autoClipsSnap.isNotEmpty()
                 val doSlowPoll = !heavyGestureNow && (slowTick % 8 == 0)
+                val doPreviewPoll = (slowTick % 4 == 0) && (!hyperFocusNow || activeTabSnap == 4 || isPreviewPlaying)
                 slowTick++
 
                 val snap = withContext(AppDispatchers.Telemetry) {
@@ -2430,10 +3120,12 @@ fun PadSamplerApp(
                     val engPlay = NativeEngine.isPlaying()
                     val engRec = NativeEngine.isRecording()
                     val engMetro = NativeEngine.isMetronomeEnabled()
+                    val padMaskNow = if (needPadMask) NativeEngine.getActivePadPlaybackMask() else 0L
                     val stepF = if (engPlay && needSeqPlayhead) NativeEngine.getPlayheadStepFloat() else -1f
-                    val beatNow = if ((engPlay && needTimelineBeat) || (!engPlay && timelinePlayheadBeat != 0f)) NativeEngine.getTimelinePlayheadBeat() else timelinePlayheadBeat
+                    val beatNow = if (engPlay && needTimelineBeat) NativeEngine.getTimelinePlayheadBeat() else timelinePlayheadBeat
                     val activePatLenBeatsSnap = (patternBank.getOrElse(activePatIdxSnap) { PatternSlotConfig(activePatIdxSnap) }.lengthSteps / 4f).coerceAtLeast(1f)
-                    val autoMap = if (!heavyGestureNow && engPlay && autoClipsSnap.isNotEmpty()) {
+                    val shouldEvalAutoNow = needAutoEval && com.example.core.PerformanceScheduler.shouldPollAutomation(engPlay, true)
+                    val autoMap = if (shouldEvalAutoNow) {
                         val evalBeat = if (playbackSongMode) beatNow else (stepF.coerceAtLeast(0f) * 0.25f)
                         evaluateAutomationClipsMap(
                             clips = autoClipsSnap,
@@ -2444,11 +3136,11 @@ fun PadSamplerApp(
                         )
                     } else null
 
-                    val patVer = if (!heavyGestureNow) NativeEngine.getPatternVersion() else prevPatVer
-                    val capturedNotes = if (!heavyGestureNow && patVer != prevPatVer) PatternBankUtils.captureEngineNotes() else null
+                    val patVer = if (needPatternPoll) NativeEngine.getPatternVersion() else prevPatVer
+                    val capturedNotes = if (needPatternPoll && patVer != prevPatVer) PatternBankUtils.captureEngineNotes() else null
 
-                    val prevPlayNow = NativeEngine.isPreviewPlaying()
-                    val prevNorm = if (prevPlayNow) NativeEngine.getPreviewPositionNorm() else -1f
+                    val prevPlayNow = if (doPreviewPoll) NativeEngine.isPreviewPlaying() else isPreviewPlaying
+                    val prevNorm = if (doPreviewPoll && prevPlayNow) NativeEngine.getPreviewPositionNorm() else -1f
 
                     val cpu = if (doSlowPoll && settingsOpenSnap) (NativeEngine.getCpuLoad() * 100f).coerceIn(0f, 100f) else -1f
                     val xr = if (doSlowPoll && settingsOpenSnap) NativeEngine.getXRunCount() else -1
@@ -2477,7 +3169,8 @@ fun PadSamplerApp(
                         rate = sr,
                         buffer = buf,
                         voiceCount = voices,
-                        bpmVal = bpm
+                        bpmVal = bpm,
+                        padPlaybackMask = padMaskNow
                     )
                 }
 
@@ -2501,19 +3194,21 @@ fun PadSamplerApp(
                 if (seqIsPlaying != snap.playing) seqIsPlaying = snap.playing
                 if (seqIsRecording != snap.recording) seqIsRecording = snap.recording
                 if (seqMetronome != snap.metro) seqMetronome = snap.metro
+                if (padPlaybackMask != snap.padPlaybackMask) padPlaybackMask = snap.padPlaybackMask
 
                 if (snap.playing) {
-                    if (snap.stepFloat >= 0f && abs(seqPlayheadFloat - snap.stepFloat) > 0.002f) {
+                    val stepDeadband = if (pianoRollOpenSnap) 0.008f else 0.02f
+                    if (snap.stepFloat >= 0f && abs(seqPlayheadFloat - snap.stepFloat) > stepDeadband) {
                         seqPlayheadFloat = snap.stepFloat
                     }
-                    if (needTimelineBeat && abs(timelinePlayheadBeat - snap.beat) > 0.002f) {
+                    if (needTimelineBeat && abs(timelinePlayheadBeat - snap.beat) > 0.01f) {
                         timelinePlayheadBeat = snap.beat
                     }
                     if (snap.autos != null) {
                         val cur = liveAutomationValues
                         val changed = cur.size != snap.autos.size || snap.autos.any { (k, v) ->
                             val prevV = cur[k]
-                            prevV == null || abs(prevV - v) > 0.005f
+                            prevV == null || abs(prevV - v) > 0.015f
                         }
                         if (changed) {
                             liveAutomationValues = snap.autos
@@ -2522,20 +3217,21 @@ fun PadSamplerApp(
                         liveAutomationValues = emptyMap()
                     }
                 } else {
-                    if (abs(timelinePlayheadBeat - snap.beat) > 0.002f) timelinePlayheadBeat = snap.beat
+                    if (abs(timelinePlayheadBeat - snap.beat) > 0.01f) timelinePlayheadBeat = snap.beat
                     if (liveAutomationValues.isNotEmpty()) liveAutomationValues = emptyMap()
                 }
 
                 if (snap.notes != null && snap.patVersion != lastPatternVersion) {
                     lastPatternVersion = snap.patVersion
-                    val curSlot = patternBank.getOrElse(activePatIdxSnap) { PatternSlotConfig(activePatIdxSnap) }
-                    patternBank = patternBank.mapIndexed { i, it ->
-                        if (i == activePatIdxSnap) curSlot.copy(index = activePatIdxSnap, notes = snap.notes) else it.copy(index = i)
+                    if (activePatIdxSnap in patternBank.indices) {
+                        val updated = patternBank.toMutableList()
+                        updated[activePatIdxSnap] = updated[activePatIdxSnap].copy(index = activePatIdxSnap, notes = snap.notes)
+                        patternBank = updated
                     }
                 }
 
                 if (isPreviewPlaying != snap.prevPlaying) isPreviewPlaying = snap.prevPlaying
-                if (snap.prevPos >= 0f && abs(previewProgressNorm - snap.prevPos) > 0.005f) {
+                if (snap.prevPos >= 0f && abs(previewProgressNorm - snap.prevPos) > 0.02f) {
                     previewProgressNorm = snap.prevPos
                 }
 
@@ -2573,12 +3269,14 @@ fun PadSamplerApp(
         LocalXyzPadLauncher provides { spec: AutomationTargetSpec ->
             activeXyzSpec = spec
         },
-        LocalLiveAutomationValues provides liveAutomationValues
+        LocalLiveAutomationValues provides liveAutomationValues,
+        LocalGraphicsSettings provides aux.graphicsSettings
     ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(visuals.bgPrimary)
+            .xperiaChromeBackdrop(visuals.isSkeuomorphic)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -2595,7 +3293,7 @@ fun PadSamplerApp(
             AppBackgroundLayer(
                 imagePath = bgImagePath,
                 scaleMode = bgScaleMode,
-                paused = com.example.core.PerformanceScheduler.shouldPauseAnimatedBackground(
+                paused = hyperFocusEnabled || com.example.core.PerformanceScheduler.shouldPauseAnimatedBackground(
                     workspace = activeWorkspace,
                     lowPower = themeStyle.isLowPower
                 )
@@ -2751,7 +3449,20 @@ fun PadSamplerApp(
                         },
                         onShowTopTransportPopup = { showTopTransportPopup = it },
                         onShowMrecConfigPopup = { showMrecConfigPopup = it },
-                        onUpdateMasterRecorderConfig = { masterRecorderConfig = it },
+                        recQuantizeMode = aux.recQuantizeMode,
+                        onSelectRecQuantizeMode = { q ->
+                            aux.recQuantizeMode = q
+                            aux.themePrefsStore.saveRecQuantizeMode(q)
+                            NativeEngine.setRecQuantizeMode(q)
+                            masterRecorderConfig = masterRecorderConfig.copy(autoQuantizeEvents = q != NativeEngine.REC_QUANT_FREE)
+                        },
+                        onUpdateMasterRecorderConfig = { cfg ->
+    masterRecorderConfig = cfg
+    if (cfg.countIn3s != recCountIn3sEnabled) {
+        recCountIn3sEnabled = cfg.countIn3s
+        themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+    }
+},
                         onSelectMasterExportFormat = { masterExportFormat = it },
                         onStartMasterRecWithConfig = { cfg, fmt ->
                             masterRecorderConfig = cfg
@@ -2801,8 +3512,8 @@ fun PadSamplerApp(
                         onToggleRecord = { handleToggleLiveRecord() },
                         onOpenSettings = { showSettingsDialog = true },
                         onOpenRender = { showRenderDialog = true },
-                        canUndo = seqUndoStack.isNotEmpty(),
-                        canRedo = seqRedoStack.isNotEmpty(),
+                        canUndo = seqUndoStack.isNotEmpty() || (commandHistoryVersion >= 0 && commandHistory.canUndo),
+                        canRedo = seqRedoStack.isNotEmpty() || (commandHistoryVersion >= 0 && commandHistory.canRedo),
                         onUndo = { undoSequenceEdit() },
                         onRedo = { redoSequenceEdit() }
                     )
@@ -2878,7 +3589,17 @@ fun PadSamplerApp(
                                 modularLayoutStore.save(next)
                             },
                             onToggleSnap = {
-                                val next = modularLayoutState.copy(snapEnabled = !modularLayoutState.snapEnabled)
+                                val next = toggleSnapForTab(modularLayoutState, activeLayoutTab)
+                                modularLayoutState = next
+                                modularLayoutStore.save(next)
+                            },
+                            onToggleVectorscope = {
+                                val next = toggleVectorscopeWidget(modularLayoutState)
+                                modularLayoutState = next
+                                modularLayoutStore.save(next)
+                            },
+                            onToggleOscilloscope = {
+                                val next = toggleOscilloscopeWidget(modularLayoutState)
                                 modularLayoutState = next
                                 modularLayoutStore.save(next)
                             },
@@ -2943,9 +3664,23 @@ fun PadSamplerApp(
                                         activeBottomTab = 4
                                     },
                                     onDeletePad = { idx ->
+                                        val prevUi = pads[idx]
                                         NativeEngine.clearPad(idx)
                                         NativeEngine.resetPadEq(idx)
                                         pads[idx] = PadUiModel(idx, isLoaded = false, name = "EMPTY")
+                                        if (prevUi != null && prevUi.isLoaded) {
+                                            commandHistory.push(
+                                                com.example.core.LambdaUndoCommand(
+                                                    label = "Clear Pad ${padSymbolLabel(idx)}",
+                                                    undoAction = { pads[idx] = prevUi },
+                                                    redoAction = {
+                                                        NativeEngine.clearPad(idx)
+                                                        pads[idx] = PadUiModel(idx, isLoaded = false, name = "EMPTY")
+                                                    }
+                                                )
+                                            )
+                                            commandHistoryVersion = commandHistory.version
+                                        }
                                         triggerAutoSave()
                                         Toast.makeText(context, "${padSymbolLabel(idx)} cleared", Toast.LENGTH_SHORT).show()
                                     },
@@ -2974,36 +3709,67 @@ fun PadSamplerApp(
                                         )
                                         triggerAutoSave()
                                         Toast.makeText(context, "${padSymbolLabel(idx)} audio removed", Toast.LENGTH_SHORT).show()
+                                    },
+                                    isCopyArmActive = effectiveCopyMode,
+                                    isMultiDeleteActive = deletePadMode,
+                                    multiDeleteCount = deleteSelectedPads.size,
+                                    onToggleCopyArm = {
+                                        copyPadMode = !copyPadMode
+                                        if (copyPadMode) {
+                                            deletePadMode = false
+                                            deleteSelectedPads = emptySet()
+                                        }
+                                    },
+                                    onToggleMultiDelete = {
+                                        deletePadMode = !deletePadMode
+                                        if (deletePadMode) {
+                                            copyPadMode = false
+                                            copyHoldActive = false
+                                        } else {
+                                            deleteSelectedPads = emptySet()
+                                        }
+                                    },
+                                    onConfirmMultiDelete = {
+                                        deleteSelectedPads.forEach { dIdx ->
+                                            NativeEngine.clearPad(dIdx)
+                                            NativeEngine.resetPadEq(dIdx)
+                                            pads[dIdx] = PadUiModel(dIdx, isLoaded = false, name = "EMPTY")
+                                        }
+                                        deleteSelectedPads = emptySet()
+                                        deletePadMode = false
+                                        triggerAutoSave()
                                     }
                                 )
                                 }
                             }
-                            val gridSlot: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
-                                Column(
+                            val bankBarSlot: @Composable () -> Unit = {
+                                EditableBankBarModule(
+                                    panelId = ModularPanelId.BANK_BAR,
+                                    layoutState = modularLayoutState,
+                                    isEditMode = layoutEditMode,
+                                    snapEnabled = modularLayoutState.snapEnabled,
+                                    activeBank = activePadBank,
+                                    loadedCounts = loadedCountsPerBank,
+                                    highlightedBank = dragHighlightedBank,
+                                    onBankBoundsChanged = { b, rect -> bankTabBounds[b] = rect },
+                                    onSelectBank = { b ->
+                                        activePadBank = b
+                                        if (selectedPadIndex / 16 != b) selectedPadIndex = b * 16
+                                    },
+                                    onUpdateLayout = { next ->
+                                        modularLayoutState = next
+                                        modularLayoutStore.save(next)
+                                    }
+                                )
+                            }
+                            val padGridOnlySlot: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+                                BoxWithConstraints(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    PlayStationBankBar(
-                                        activeBank = activePadBank,
-                                        loadedCounts = loadedCountsPerBank,
-                                        highlightedBank = dragHighlightedBank,
-                                        onBankBoundsChanged = { b, rect -> bankTabBounds[b] = rect },
-                                        onSelectBank = { b ->
-                                            activePadBank = b
-                                            if (selectedPadIndex / 16 != b) {
-                                                selectedPadIndex = b * 16
-                                            }
-                                        }
-                                    )
-                                    BoxWithConstraints(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        val gridSize = minOf(maxWidth, maxHeight)
+                                    val gridSize = minOf(maxWidth, maxHeight)
                                         PadGrid4x4(
                                             modifier = Modifier.size(gridSize),
                                             pads = pads,
@@ -3037,6 +3803,10 @@ fun PadSamplerApp(
                                             deleteSelectedPads = deleteSelectedPads,
                                             onToggleDeletePad = handleToggleDeletePad,
                                             onCopyPadDragDrop = handleCopyPadDragDrop,
+                                            onEmptyPadLongPress = { emptyIdx ->
+                                                selectedPadIndex = emptyIdx
+                                                aux.quickRecTargetPad = emptyIdx
+                                            },
                                             onPadGearTap = handlePadGearTap,
                                             onPadPianoTap = handlePadPianoTap,
                                             onUpdatePadMidiConfig = handleUpdatePadMidiConfig,
@@ -3052,186 +3822,27 @@ fun PadSamplerApp(
                                                 val next = resizePadInLayout(modularLayoutState, pIdx, newScale)
                                                 modularLayoutState = next
                                                 modularLayoutStore.save(next)
-                                            }
+                                            },
+                                            activePlaybackMask = padPlaybackMask
                                         )
-                                    }
                                 }
                             }
 
-                            val padsSpec = modularLayoutState.specFor(ModularPanelId.PADS)
-                            val editorSpec = modularLayoutState.specFor(ModularPanelId.EDITOR)
-                            val padsWeight = padsSpec.heightWeight.coerceIn(0.50f, 1.80f)
-                            val editorWeight = editorSpec.heightWeight.coerceIn(0.50f, 1.80f)
-                            val swapSampleOrder: () -> Unit = {
-                                val next = swapWorkspaceTopPanels(modularLayoutState, WorkspaceLayoutTab.SAMPLE)
-                                modularLayoutState = next
-                                layoutPadsOnTop = next.padsOnTop
-                                layoutPrefs.edit().putBoolean("pads_on_top", next.padsOnTop).apply()
-                                modularLayoutStore.save(next)
-                            }
-                            val moveSampleModule2D: (ModularPanelId, Float, Float, Float) -> Unit = { pId, dx, dy, thr ->
-                                val next = applySampleModuleDrop(modularLayoutState, pId, dx, dy, thr)
-                                modularLayoutState = next
-                                layoutPadsOnTop = next.padsOnTop
-                                layoutPrefs.edit().putBoolean("pads_on_top", next.padsOnTop).apply()
-                                modularLayoutStore.save(next)
-                            }
-                            if (modularLayoutState.sampleSideBySide) {
-                                // Harmonized 2-column side-by-side magnetic layout (persists cleanly after DONE!)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    val editorRowMod = Modifier
-                                        .weight(editorSpec.widthScale.coerceIn(0.55f, 1.0f))
-                                        .fillMaxHeight((editorWeight / 1.0f).coerceIn(0.55f, 1.0f))
-                                        .align(Alignment.CenterVertically)
-                                    val padsRowMod = Modifier
-                                        .weight(padsSpec.widthScale.coerceIn(0.55f, 1.0f))
-                                        .fillMaxHeight((padsWeight / 1.0f).coerceIn(0.55f, 1.0f))
-                                        .align(Alignment.CenterVertically)
-                                    val orderedIdsSample = modularLayoutState.panelsForWorkspace(WorkspaceLayoutTab.SAMPLE).map { it.id }
-                                    orderedIdsSample.forEach { pid ->
-                                        if (pid == ModularPanelId.PADS) {
-                                            MagneticEditableModule(
-                                                panelId = ModularPanelId.PADS,
-                                                spec = padsSpec,
-                                                isEditMode = layoutEditMode,
-                                                snapEnabled = modularLayoutState.snapEnabled,
-                                                canSwapVertical = true,
-                                                onSetSize = { w, h ->
-                                                    val next = setModularPanelSize(modularLayoutState, ModularPanelId.PADS, w, h)
-                                                    modularLayoutState = next
-                                                    modularLayoutStore.save(next)
-                                                },
-                                                onSwapOrder = swapSampleOrder,
-                                                onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.PADS, dx, dy, thr) },
-                                                onSetFreeOffset = { ox, oy ->
-                                                    val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.PADS, ox, oy)
-                                                    modularLayoutState = next
-                                                    modularLayoutStore.save(next)
-                                                },
-                                                modifier = padsRowMod
-                                            ) { Column(modifier = Modifier.fillMaxSize()) { gridSlot() } }
-                                        } else {
-                                            MagneticEditableModule(
-                                                panelId = ModularPanelId.EDITOR,
-                                                spec = editorSpec,
-                                                isEditMode = layoutEditMode,
-                                                snapEnabled = modularLayoutState.snapEnabled,
-                                                canSwapVertical = true,
-                                                onSetSize = { w, h ->
-                                                    val next = setModularPanelSize(modularLayoutState, ModularPanelId.EDITOR, w, h)
-                                                    modularLayoutState = next
-                                                    modularLayoutStore.save(next)
-                                                },
-                                                onSwapOrder = swapSampleOrder,
-                                                onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.EDITOR, dx, dy, thr) },
-                                                onSetFreeOffset = { ox, oy ->
-                                                    val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.EDITOR, ox, oy)
-                                                    modularLayoutState = next
-                                                    modularLayoutStore.save(next)
-                                                },
-                                                modifier = editorRowMod
-                                            ) { editorSlot() }
-                                        }
+                            SamplePanelsContainer(
+                                layoutState = modularLayoutState,
+                                isEditMode = layoutEditMode,
+                                onUpdateLayout = { next, syncPadsOnTop ->
+                                    modularLayoutState = next
+                                    if (syncPadsOnTop) {
+                                        layoutPadsOnTop = next.padsOnTop
+                                        layoutPrefs.edit().putBoolean("pads_on_top", next.padsOnTop).apply()
                                     }
-                                }
-                            } else {
-                                val editorModifier = Modifier
-                                    .fillMaxWidth(editorSpec.widthScale.coerceIn(0.55f, 1.0f))
-                                    .align(Alignment.CenterHorizontally)
-                                    .weight(editorWeight * 0.44f)
-                                val padsModifier = Modifier
-                                    .fillMaxWidth(padsSpec.widthScale.coerceIn(0.55f, 1.0f))
-                                    .align(Alignment.CenterHorizontally)
-                                    .weight(padsWeight * 0.56f)
-                                if (modularLayoutState.padsOnTop) {
-                                    MagneticEditableModule(
-                                        panelId = ModularPanelId.PADS,
-                                        spec = padsSpec,
-                                        isEditMode = layoutEditMode,
-                                        snapEnabled = modularLayoutState.snapEnabled,
-                                        canSwapVertical = true,
-                                        onSetSize = { w, h ->
-                                            val next = setModularPanelSize(modularLayoutState, ModularPanelId.PADS, w, h)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        onSwapOrder = swapSampleOrder,
-                                        onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.PADS, dx, dy, thr) },
-                                        onSetFreeOffset = { ox, oy ->
-                                            val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.PADS, ox, oy)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        modifier = padsModifier
-                                    ) { Column(modifier = Modifier.fillMaxSize()) { gridSlot() } }
-                                    MagneticEditableModule(
-                                        panelId = ModularPanelId.EDITOR,
-                                        spec = editorSpec,
-                                        isEditMode = layoutEditMode,
-                                        snapEnabled = modularLayoutState.snapEnabled,
-                                        canSwapVertical = true,
-                                        onSetSize = { w, h ->
-                                            val next = setModularPanelSize(modularLayoutState, ModularPanelId.EDITOR, w, h)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        onSwapOrder = swapSampleOrder,
-                                        onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.EDITOR, dx, dy, thr) },
-                                        onSetFreeOffset = { ox, oy ->
-                                            val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.EDITOR, ox, oy)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        modifier = editorModifier
-                                    ) { editorSlot() }
-                                } else {
-                                    MagneticEditableModule(
-                                        panelId = ModularPanelId.EDITOR,
-                                        spec = editorSpec,
-                                        isEditMode = layoutEditMode,
-                                        snapEnabled = modularLayoutState.snapEnabled,
-                                        canSwapVertical = true,
-                                        onSetSize = { w, h ->
-                                            val next = setModularPanelSize(modularLayoutState, ModularPanelId.EDITOR, w, h)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        onSwapOrder = swapSampleOrder,
-                                        onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.EDITOR, dx, dy, thr) },
-                                        onSetFreeOffset = { ox, oy ->
-                                            val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.EDITOR, ox, oy)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        modifier = editorModifier
-                                    ) { editorSlot() }
-                                    MagneticEditableModule(
-                                        panelId = ModularPanelId.PADS,
-                                        spec = padsSpec,
-                                        isEditMode = layoutEditMode,
-                                        snapEnabled = modularLayoutState.snapEnabled,
-                                        canSwapVertical = true,
-                                        onSetSize = { w, h ->
-                                            val next = setModularPanelSize(modularLayoutState, ModularPanelId.PADS, w, h)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        onSwapOrder = swapSampleOrder,
-                                        onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.PADS, dx, dy, thr) },
-                                        onSetFreeOffset = { ox, oy ->
-                                            val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.PADS, ox, oy)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        modifier = padsModifier
-                                    ) { Column(modifier = Modifier.fillMaxSize()) { gridSlot() } }
-                                }
-                            }
+                                    modularLayoutStore.save(next)
+                                },
+                                editorSlot = editorSlot,
+                                bankBarSlot = bankBarSlot,
+                                padGridOnlySlot = padGridOnlySlot
+                            )
                         }
                         1 -> {
                             // SEQUENCE: Koala Transport + "Casinha" Pattern Blocks + PlayStation Bank + 4x4 Pad Grid
@@ -3240,7 +3851,8 @@ fun PadSamplerApp(
                             }
                             val activeSlot = patternBank.getOrElse(activePatternIndex) { PatternSlotConfig(activePatternIndex) }
                             val seqSpec = modularLayoutState.specFor(ModularPanelId.SEQ_GRID)
-                            val seqPadsSpec = modularLayoutState.specFor(ModularPanelId.PADS)
+                            val seqPadsSpec = modularLayoutState.specFor(ModularPanelId.SEQ_PADS)
+                            val seqSnap = modularLayoutState.snapEnabledFor(WorkspaceLayoutTab.SEQUENCE)
                             val seqModuleModifier = if (layoutEditMode) {
                                 Modifier
                                     .fillMaxWidth(seqSpec.widthScale.coerceIn(0.55f, 1.0f))
@@ -3254,6 +3866,34 @@ fun PadSamplerApp(
                                 .align(Alignment.CenterHorizontally)
                                 .weight(if (layoutEditMode) seqPadsSpec.heightWeight.coerceIn(0.50f, 1.80f) * 0.52f else 1f)
                             val seqContent: @Composable () -> Unit = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(visuals.accentSecondary.copy(alpha = 0.16f))
+                                            .border(1.dp, visuals.accentSecondary, RoundedCornerShape(6.dp))
+                                            .clickable { sendActivePatternToTimeline() }
+                                            .padding(horizontal = 10.dp)
+                                            .testTag("seq_send_to_timeline_btn"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "SEND TO TIMELINE",
+                                            fontFamily = visuals.titleFont,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 9.sp,
+                                            color = visuals.accentSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                                 SequencerView(
                                     patternBank = patternBank,
                                     activePatternIndex = activePatternIndex,
@@ -3307,7 +3947,13 @@ fun PadSamplerApp(
                                     isMasterRecording = isMasterRecording,
                                     masterRecorderConfig = masterRecorderConfig,
                                     masterExportFormat = masterExportFormat,
-                                    onUpdateMasterRecorderConfig = { masterRecorderConfig = it },
+                                    onUpdateMasterRecorderConfig = { cfg ->
+    masterRecorderConfig = cfg
+    if (cfg.countIn3s != recCountIn3sEnabled) {
+        recCountIn3sEnabled = cfg.countIn3s
+        themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+    }
+},
                                     onSelectMasterExportFormat = { masterExportFormat = it },
                                     onStartMasterRec = handleStartMasterRec,
                                     onStopMasterRecAndExport = handleStopMasterRecAndExport,
@@ -3353,7 +3999,7 @@ fun PadSamplerApp(
                                     panelId = ModularPanelId.SEQ_GRID,
                                     spec = seqSpec,
                                     isEditMode = true,
-                                    snapEnabled = modularLayoutState.snapEnabled,
+                                    snapEnabled = seqSnap,
                                     canSwapVertical = false,
                                     onSetSize = { w, h ->
                                         val next = setModularPanelSize(modularLayoutState, ModularPanelId.SEQ_GRID, w, h)
@@ -3372,38 +4018,45 @@ fun PadSamplerApp(
                                 seqContent()
                             }
 
+                            EditableBankBarModule(
+                                panelId = ModularPanelId.SEQ_BANK_BAR,
+                                layoutState = modularLayoutState,
+                                isEditMode = layoutEditMode,
+                                snapEnabled = modularLayoutState.snapEnabledFor(WorkspaceLayoutTab.SEQUENCE),
+                                activeBank = activePadBank,
+                                loadedCounts = loadedCountsPerBank,
+                                highlightedBank = dragHighlightedBank,
+                                onBankBoundsChanged = { b, rect -> bankTabBounds[b] = rect },
+                                onSelectBank = { b ->
+                                    activePadBank = b
+                                    if (selectedPadIndex / 16 != b) selectedPadIndex = b * 16
+                                },
+                                onUpdateLayout = { next ->
+                                    modularLayoutState = next
+                                    modularLayoutStore.save(next)
+                                }
+                            )
+
                             MagneticEditableModule(
-                                panelId = ModularPanelId.PADS,
+                                panelId = ModularPanelId.SEQ_PADS,
                                 spec = seqPadsSpec,
                                 isEditMode = layoutEditMode,
-                                snapEnabled = modularLayoutState.snapEnabled,
+                                snapEnabled = seqSnap,
                                 canSwapVertical = false,
                                 onSetSize = { w, h ->
-                                    val next = setModularPanelSize(modularLayoutState, ModularPanelId.PADS, w, h)
+                                    val next = setModularPanelSize(modularLayoutState, ModularPanelId.SEQ_PADS, w, h)
                                     modularLayoutState = next
                                     modularLayoutStore.save(next)
                                 },
                                 onSwapOrder = {},
                                 onSetFreeOffset = { ox, oy ->
-                                    val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.PADS, ox, oy)
+                                    val next = setModularPanelFreeOffset(modularLayoutState, ModularPanelId.SEQ_PADS, ox, oy)
                                     modularLayoutState = next
                                     modularLayoutStore.save(next)
                                 },
                                 modifier = seqPadsModifier
                             ) {
                                 Column(modifier = Modifier.fillMaxSize()) {
-                                    PlayStationBankBar(
-                                        activeBank = activePadBank,
-                                        loadedCounts = loadedCountsPerBank,
-                                        highlightedBank = dragHighlightedBank,
-                                        onBankBoundsChanged = { b, rect -> bankTabBounds[b] = rect },
-                                        onSelectBank = { b ->
-                                            activePadBank = b
-                                            if (selectedPadIndex / 16 != b) {
-                                                selectedPadIndex = b * 16
-                                            }
-                                        }
-                                    )
 
                                     BoxWithConstraints(
                                         modifier = Modifier
@@ -3452,18 +4105,19 @@ fun PadSamplerApp(
                                             isPatternDragActive = draggingPatternIndex != null,
                                             onPadBoundsChanged = { idx, rect -> padCellBounds[idx] = rect },
                                             isEditMode = layoutEditMode,
-                                            padSlotOrder = modularLayoutState.padSlotOrder,
-                                            padSizes = modularLayoutState.padSizes,
+                                            padSlotOrder = modularLayoutState.padSlotOrderFor(WorkspaceLayoutTab.SEQUENCE),
+                                            padSizes = modularLayoutState.padSizesFor(WorkspaceLayoutTab.SEQUENCE),
                                             onPadEditReorder = { srcPad, dstSlot ->
-                                                val next = reorderPadMagneticSlot(modularLayoutState, activePadBank * 16, srcPad, dstSlot)
+                                                val next = reorderPadMagneticSlotForTab(modularLayoutState, WorkspaceLayoutTab.SEQUENCE, activePadBank * 16, srcPad, dstSlot)
                                                 modularLayoutState = next
                                                 modularLayoutStore.save(next)
                                             },
                                             onPadEditResize = { pIdx, newScale ->
-                                                val next = resizePadInLayout(modularLayoutState, pIdx, newScale)
+                                                val next = resizePadInLayoutForTab(modularLayoutState, WorkspaceLayoutTab.SEQUENCE, pIdx, newScale)
                                                 modularLayoutState = next
                                                 modularLayoutStore.save(next)
-                                            }
+                                            },
+                                            activePlaybackMask = padPlaybackMask
                                         )
                                     }
                                 }
@@ -3602,6 +4256,7 @@ fun PadSamplerApp(
                                     activeBottomTab = 4
                                 },
                                 onUpdateTrack = { updated ->
+                                    syncTrackToNative(updated)
                                     timelineTracks = timelineTracks.map {
                                         if (it.trackIndex == updated.trackIndex) updated else it
                                     }
@@ -3632,12 +4287,23 @@ fun PadSamplerApp(
                                     triggerAutoSave()
                                 },
                                 onRemovePatternClip = { clipId ->
+                                    val removed = timelinePatternClips.firstOrNull { it.clipId == clipId }
                                     timelinePatternClips = timelinePatternClips.filterNot { it.clipId == clipId }
+                                    if (removed != null) {
+                                        commandHistory.push(
+                                            com.example.core.LambdaUndoCommand(
+                                                label = "Delete Pattern Clip",
+                                                undoAction = { timelinePatternClips = timelinePatternClips + removed },
+                                                redoAction = { timelinePatternClips = timelinePatternClips.filterNot { it.clipId == clipId } }
+                                            )
+                                        )
+                                        commandHistoryVersion = commandHistory.version
+                                    }
                                     triggerAutoSave()
                                 },
                                 onMakePatternClipUnique = handleMakePatternClipUnique,
                                 onConsolidatePatternClip = { clip ->
-                                    renderPatternAction(clip.patternIndex, ConsolidationMode.WITH_FX, RenderDestination.Pad(selectedPadIndex))
+                                    timelineConsolidateClipPrompt = clip
                                 },
                                 onSlicePatternClip = handleSlicePatternClip,
                                 onAddAutomationClip = { autoClip ->
@@ -3685,6 +4351,20 @@ fun PadSamplerApp(
                                 liveRecStartBeat = liveRecStartBeat,
                                 liveRecordedNotes = liveRecordedNotes,
                                 liveRecordedAutomations = liveRecordedAutomations,
+                                mixerChannels = mixerChannels,
+                                onSnapModeChanged = { snap, pxPerBeat ->
+                                    val qMode = MasterTimelineCommitter.timelineSnapToRecQuantMode(snap, pxPerBeat)
+                                    timelineSnapBeats = if (snap == com.example.ui.components.TimelineSnap.NONE) 0f else MasterTimelineCommitter.recQuantModeToSnapBeats(qMode)
+                                },
+                                onAddLane = {
+                                    val nextIdx = timelineLanes.size
+                                    timelineLanes = timelineLanes + com.example.project.TimelineLaneConfig(
+                                        laneIndex = nextIdx,
+                                        name = "TRACK ${nextIdx + 1}",
+                                        colorIndex = nextIdx % 8
+                                    )
+                                    triggerAutoSave()
+                                },
                                 modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -3813,12 +4493,18 @@ fun PadSamplerApp(
                                 onMoveAudioDrag = handleBrowserAudioDragMove,
                                 onEndAudioDrag = handleBrowserAudioDragEnd,
                                 onCancelAudioDrag = clearBrowserAudioDrag,
+                                favoriteKeys = aux.browserFavoriteKeys,
+                                onToggleFavorite = { cat, key ->
+                                    aux.browserFavStore.toggleFavorite(cat, key)
+                                    aux.browserFavoriteKeys = aux.browserFavStore.allFavoriteKeys()
+                                },
+                                sampleBadges = aux.browserSampleBadges,
                                 modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
                         }
-                        else -> {
+                        5 -> {
                             StudioMixdownTab(
                                 defaultTitle = "PadForge_Master",
                                 activePatternIndex = activePatternIndex,
@@ -3892,7 +4578,11 @@ fun PadSamplerApp(
                                 bgImagePath = bgImagePath,
                                 bgScaleMode = bgScaleMode,
                                 bgDimAlpha = bgDimAlpha,
-                                onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*", "image/gif")) },
+                                onPickWallpaper = {
+                                    wallpaperPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
                                 onSelectBgScaleMode = { mode ->
                                     bgScaleMode = mode
                                     themeStore.saveBgScaleMode(mode)
@@ -3906,6 +4596,12 @@ fun PadSamplerApp(
                                     themeStore.saveBgImagePath(null)
                                     WallpaperStorage.clearFiles(context)
                                 },
+                                materialYouEnabled = materialYouEnabled,
+                                materialYouSeed = extractedMaterialSeed,
+                                onToggleMaterialYou = { enabled ->
+                                    materialYouEnabled = enabled
+                                    themeStore.saveMaterialYouEnabled(enabled)
+                                },
                                 activeProjectId = activeProjectId,
                                 projectRefreshKey = projectRefreshKey,
                                 onSaveNamedProject = handleSaveNamedProject,
@@ -3915,6 +4611,41 @@ fun PadSamplerApp(
                                 onConsolidatePatternToPad = { slotIdx, mode ->
                                     renderPatternAction(slotIdx, mode, RenderDestination.Pad(selectedPadIndex))
                                 },
+                                customRenderDirLabel = aux.customRenderDirLabel,
+                                onPickRenderFolder = { renderFolderPickerLauncher.launch(null) },
+                                onClearRenderFolder = {
+                                    aux.customRenderTreeUri = null
+                                    aux.customRenderDirLabel = null
+                                    aux.renderFolderPrefs.edit().remove("render_tree_uri").remove("render_tree_label").apply()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            )
+                        }
+                        else -> {
+                            ImportMediaTabContainer(
+                                aux = aux,
+                                context = context,
+                                coroutineScope = coroutineScope,
+                                selectedPadIndex = selectedPadIndex,
+                                videoImportLauncher = videoImportLauncher,
+                                onLoadFileToDestination = loadImportedFileToDestination,
+                                onStartAudioDrag = { file, rootPos ->
+                                    val dragEntry = BrowserEntry(
+                                        name = file.name,
+                                        fileType = BrowserFileType.AUDIO,
+                                        extensionLabel = file.extension.uppercase().ifBlank { "WAV" },
+                                        sizeBytes = file.length(),
+                                        mimeType = "audio/*",
+                                        uri = null,
+                                        localFile = file
+                                    )
+                                    handleBrowserAudioDragStart(dragEntry, rootPos)
+                                },
+                                onAudioDragMove = handleBrowserAudioDragMove,
+                                onAudioDragEnd = handleBrowserAudioDragEnd,
+                                onAudioDragCancel = clearBrowserAudioDrag,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -3975,7 +4706,7 @@ fun PadSamplerApp(
                 }
             } else {
                 // LANDSCAPE LAYOUT
-                if (activeBottomTab in 2..5) {
+                if (activeBottomTab in 2..6) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -4024,7 +4755,13 @@ fun PadSamplerApp(
                                     },
                                     onShowTopTransportPopup = { showTopTransportPopup = it },
                                     onShowMrecConfigPopup = { showMrecConfigPopup = it },
-                                    onUpdateMasterRecorderConfig = { masterRecorderConfig = it },
+                                    onUpdateMasterRecorderConfig = { cfg ->
+    masterRecorderConfig = cfg
+    if (cfg.countIn3s != recCountIn3sEnabled) {
+        recCountIn3sEnabled = cfg.countIn3s
+        themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+    }
+},
                                     onSelectMasterExportFormat = { masterExportFormat = it },
                                     onStartMasterRecWithConfig = { cfg, fmt ->
                                         masterRecorderConfig = cfg
@@ -4176,6 +4913,7 @@ fun PadSamplerApp(
                                     activeBottomTab = 4
                                 },
                                 onUpdateTrack = { updated ->
+                                    syncTrackToNative(updated)
                                     timelineTracks = timelineTracks.map {
                                         if (it.trackIndex == updated.trackIndex) updated else it
                                     }
@@ -4211,7 +4949,7 @@ fun PadSamplerApp(
                                 },
                                 onMakePatternClipUnique = handleMakePatternClipUnique,
                                 onConsolidatePatternClip = { clip ->
-                                    renderPatternAction(clip.patternIndex, ConsolidationMode.WITH_FX, RenderDestination.Pad(selectedPadIndex))
+                                    timelineConsolidateClipPrompt = clip
                                 },
                                 onSlicePatternClip = handleSlicePatternClip,
                                 onAddAutomationClip = { autoClip ->
@@ -4259,6 +4997,11 @@ fun PadSamplerApp(
                                 liveRecStartBeat = liveRecStartBeat,
                                 liveRecordedNotes = liveRecordedNotes,
                                 liveRecordedAutomations = liveRecordedAutomations,
+                                mixerChannels = mixerChannels,
+                                onSnapModeChanged = { snap, pxPerBeat ->
+                                    val qMode = MasterTimelineCommitter.timelineSnapToRecQuantMode(snap, pxPerBeat)
+                                    timelineSnapBeats = if (snap == com.example.ui.components.TimelineSnap.NONE) 0f else MasterTimelineCommitter.recQuantModeToSnapBeats(qMode)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -4358,11 +5101,17 @@ fun PadSamplerApp(
                                 onMoveAudioDrag = handleBrowserAudioDragMove,
                                 onEndAudioDrag = handleBrowserAudioDragEnd,
                                 onCancelAudioDrag = clearBrowserAudioDrag,
+                                favoriteKeys = aux.browserFavoriteKeys,
+                                onToggleFavorite = { cat, key ->
+                                    aux.browserFavStore.toggleFavorite(cat, key)
+                                    aux.browserFavoriteKeys = aux.browserFavStore.allFavoriteKeys()
+                                },
+                                sampleBadges = aux.browserSampleBadges,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
                             )
-                        } else {
+                        } else if (activeBottomTab == 5) {
                             StudioMixdownTab(
                                 defaultTitle = "PadForge_Master",
                                 activePatternIndex = activePatternIndex,
@@ -4436,7 +5185,11 @@ fun PadSamplerApp(
                                 bgImagePath = bgImagePath,
                                 bgScaleMode = bgScaleMode,
                                 bgDimAlpha = bgDimAlpha,
-                                onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*", "image/gif")) },
+                                onPickWallpaper = {
+                                    wallpaperPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
                                 onSelectBgScaleMode = { mode ->
                                     bgScaleMode = mode
                                     themeStore.saveBgScaleMode(mode)
@@ -4450,6 +5203,12 @@ fun PadSamplerApp(
                                     themeStore.saveBgImagePath(null)
                                     WallpaperStorage.clearFiles(context)
                                 },
+                                materialYouEnabled = materialYouEnabled,
+                                materialYouSeed = extractedMaterialSeed,
+                                onToggleMaterialYou = { enabled ->
+                                    materialYouEnabled = enabled
+                                    themeStore.saveMaterialYouEnabled(enabled)
+                                },
                                 activeProjectId = activeProjectId,
                                 projectRefreshKey = projectRefreshKey,
                                 onSaveNamedProject = handleSaveNamedProject,
@@ -4459,6 +5218,40 @@ fun PadSamplerApp(
                                 onConsolidatePatternToPad = { slotIdx, mode ->
                                     renderPatternAction(slotIdx, mode, RenderDestination.Pad(selectedPadIndex))
                                 },
+                                customRenderDirLabel = aux.customRenderDirLabel,
+                                onPickRenderFolder = { renderFolderPickerLauncher.launch(null) },
+                                onClearRenderFolder = {
+                                    aux.customRenderTreeUri = null
+                                    aux.customRenderDirLabel = null
+                                    aux.renderFolderPrefs.edit().remove("render_tree_uri").remove("render_tree_label").apply()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            )
+                        } else {
+                            ImportMediaTabContainer(
+                                aux = aux,
+                                context = context,
+                                coroutineScope = coroutineScope,
+                                selectedPadIndex = selectedPadIndex,
+                                videoImportLauncher = videoImportLauncher,
+                                onLoadFileToDestination = loadImportedFileToDestination,
+                                onStartAudioDrag = { file, rootPos ->
+                                    val dragEntry = BrowserEntry(
+                                        name = file.name,
+                                        fileType = BrowserFileType.AUDIO,
+                                        extensionLabel = file.extension.uppercase().ifBlank { "WAV" },
+                                        sizeBytes = file.length(),
+                                        mimeType = "audio/*",
+                                        uri = null,
+                                        localFile = file
+                                    )
+                                    handleBrowserAudioDragStart(dragEntry, rootPos)
+                                },
+                                onAudioDragMove = handleBrowserAudioDragMove,
+                                onAudioDragEnd = handleBrowserAudioDragEnd,
+                                onAudioDragCancel = clearBrowserAudioDrag,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -4523,7 +5316,20 @@ fun PadSamplerApp(
                                 },
                                 onShowTopTransportPopup = { showTopTransportPopup = it },
                                 onShowMrecConfigPopup = { showMrecConfigPopup = it },
-                                onUpdateMasterRecorderConfig = { masterRecorderConfig = it },
+                                recQuantizeMode = aux.recQuantizeMode,
+                                onSelectRecQuantizeMode = { q ->
+                                    aux.recQuantizeMode = q
+                                    aux.themePrefsStore.saveRecQuantizeMode(q)
+                                    NativeEngine.setRecQuantizeMode(q)
+                                    masterRecorderConfig = masterRecorderConfig.copy(autoQuantizeEvents = q != NativeEngine.REC_QUANT_FREE)
+                                },
+                                onUpdateMasterRecorderConfig = { cfg ->
+    masterRecorderConfig = cfg
+    if (cfg.countIn3s != recCountIn3sEnabled) {
+        recCountIn3sEnabled = cfg.countIn3s
+        themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+    }
+},
                                 onSelectMasterExportFormat = { masterExportFormat = it },
                                 onStartMasterRecWithConfig = { cfg, fmt ->
                                     masterRecorderConfig = cfg
@@ -4652,6 +5458,35 @@ fun PadSamplerApp(
                                             )
                                             triggerAutoSave()
                                             Toast.makeText(context, "${padSymbolLabel(idx)} audio removed", Toast.LENGTH_SHORT).show()
+                                        },
+                                        isCopyArmActive = effectiveCopyMode,
+                                        isMultiDeleteActive = deletePadMode,
+                                        multiDeleteCount = deleteSelectedPads.size,
+                                        onToggleCopyArm = {
+                                            copyPadMode = !copyPadMode
+                                            if (copyPadMode) {
+                                                deletePadMode = false
+                                                deleteSelectedPads = emptySet()
+                                            }
+                                        },
+                                        onToggleMultiDelete = {
+                                            deletePadMode = !deletePadMode
+                                            if (deletePadMode) {
+                                                copyPadMode = false
+                                                copyHoldActive = false
+                                            } else {
+                                                deleteSelectedPads = emptySet()
+                                            }
+                                        },
+                                        onConfirmMultiDelete = {
+                                            deleteSelectedPads.forEach { dIdx ->
+                                                NativeEngine.clearPad(dIdx)
+                                                NativeEngine.resetPadEq(dIdx)
+                                                pads[dIdx] = PadUiModel(dIdx, isLoaded = false, name = "EMPTY")
+                                            }
+                                            deleteSelectedPads = emptySet()
+                                            deletePadMode = false
+                                            triggerAutoSave()
                                         }
                                     )
                                 }
@@ -4710,7 +5545,13 @@ fun PadSamplerApp(
                                         isMasterRecording = isMasterRecording,
                                         masterRecorderConfig = masterRecorderConfig,
                                         masterExportFormat = masterExportFormat,
-                                        onUpdateMasterRecorderConfig = { masterRecorderConfig = it },
+                                        onUpdateMasterRecorderConfig = { cfg ->
+    masterRecorderConfig = cfg
+    if (cfg.countIn3s != recCountIn3sEnabled) {
+        recCountIn3sEnabled = cfg.countIn3s
+        themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+    }
+},
                                         onSelectMasterExportFormat = { masterExportFormat = it },
                                         onStartMasterRec = handleStartMasterRec,
                                         onStopMasterRecAndExport = handleStopMasterRecAndExport,
@@ -4819,6 +5660,10 @@ fun PadSamplerApp(
                                     deleteSelectedPads = deleteSelectedPads,
                                     onToggleDeletePad = handleToggleDeletePad,
                                     onCopyPadDragDrop = handleCopyPadDragDrop,
+                                    onEmptyPadLongPress = { emptyIdx ->
+                                        selectedPadIndex = emptyIdx
+                                        aux.quickRecTargetPad = emptyIdx
+                                    },
                                     onPadGearTap = handlePadGearTap,
                                     onPadPianoTap = handlePadPianoTap,
                                     onUpdatePadMidiConfig = handleUpdatePadMidiConfig,
@@ -4837,7 +5682,8 @@ fun PadSamplerApp(
                                         val next = resizePadInLayout(modularLayoutState, pIdx, newScale)
                                         modularLayoutState = next
                                         modularLayoutStore.save(next)
-                                    }
+                                    },
+                                    activePlaybackMask = padPlaybackMask
                                 )
                             }
                         }
@@ -4951,7 +5797,20 @@ fun PadSamplerApp(
                         },
                         onShowTopTransportPopup = { showTopTransportPopup = it },
                         onShowMrecConfigPopup = { showMrecConfigPopup = it },
-                        onUpdateMasterRecorderConfig = { masterRecorderConfig = it },
+                        recQuantizeMode = aux.recQuantizeMode,
+                        onSelectRecQuantizeMode = { q ->
+                            aux.recQuantizeMode = q
+                            aux.themePrefsStore.saveRecQuantizeMode(q)
+                            NativeEngine.setRecQuantizeMode(q)
+                            masterRecorderConfig = masterRecorderConfig.copy(autoQuantizeEvents = q != NativeEngine.REC_QUANT_FREE)
+                        },
+                        onUpdateMasterRecorderConfig = { cfg ->
+    masterRecorderConfig = cfg
+    if (cfg.countIn3s != recCountIn3sEnabled) {
+        recCountIn3sEnabled = cfg.countIn3s
+        themeStore.saveRecCountIn3sEnabled(cfg.countIn3s)
+    }
+},
                         onSelectMasterExportFormat = { masterExportFormat = it },
                         onStartMasterRecWithConfig = { cfg, fmt ->
                             masterRecorderConfig = cfg
@@ -5189,239 +6048,65 @@ fun PadSamplerApp(
                 }
             }
 
-            // Floating draggable Pad Actions Pill: Copy (multi-touch hold or tap-to-arm) & Multi-Delete (red batch select)
-            if (showPadActionBar || copyPadMode || copyHoldActive || deletePadMode || layoutEditMode) {
-                BackHandler(enabled = !layoutEditMode && (showPadActionBar || copyPadMode || deletePadMode)) {
-                    if (deletePadMode || copyPadMode) {
-                        copyPadMode = false
-                        copyHoldActive = false
-                        deletePadMode = false
-                        deleteSelectedPads = emptySet()
-                    } else {
-                        showPadActionBar = false
+            // Empty Pad Long-Press Quick-Record Popup (MIC vs MAIN/CANAL)
+            aux.quickRecTargetPad?.let { targetIdx ->
+                EmptyPadQuickRecordDialog(
+                    targetIdx = targetIdx,
+                    padLabel = padSymbolLabel(targetIdx),
+                    aux = aux,
+                    context = context,
+                    sampleRate = sampleRate,
+                    coroutineScope = coroutineScope,
+                    micPermissionLauncher = micPermissionLauncher,
+                    onLoadFileToPad = { wav, idx ->
+                        loadImportedFileToDestination(wav, MediaImportDestination.PAD_EDITOR, idx)
                     }
-                }
-                var padActionsWidthPx by remember { mutableFloatStateOf(with(barDensity) { 196.dp.toPx() }) }
-                var padActionsHeightPx by remember { mutableFloatStateOf(with(barDensity) { 54.dp.toPx() }) }
-                var padActionsDragX by remember { mutableFloatStateOf(0f) }
-                var padActionsDragY by remember { mutableFloatStateOf(0f) }
-                var isDraggingPadActions by remember { mutableStateOf(false) }
-
-                val maxPillX = (viewportWidthPx - padActionsWidthPx).coerceAtLeast(1f)
-                val maxPillY = (viewportHeightPx - padActionsHeightPx).coerceAtLeast(1f)
-                val curPillX = (modularLayoutState.padActionsPosXFrac * maxPillX + padActionsDragX).coerceIn(0f, maxPillX)
-                val curPillY = (modularLayoutState.padActionsPosYFrac * maxPillY + padActionsDragY).coerceIn(0f, maxPillY)
-
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset { IntOffset(curPillX.roundToInt(), curPillY.roundToInt()) }
-                        .zIndex(if (isDraggingPadActions) 72f else 62f)
-                        .graphicsLayer {
-                            shadowElevation = if (isDraggingPadActions) 18f else 10f
-                        }
-                        .onGloballyPositioned { coords ->
-                            padActionsWidthPx = coords.size.width.toFloat().coerceAtLeast(1f)
-                            padActionsHeightPx = coords.size.height.toFloat().coerceAtLeast(1f)
-                        }
-                        .then(
-                            if (layoutEditMode) {
-                                Modifier.pointerInput(modularLayoutState.padActionsPosXFrac, modularLayoutState.padActionsPosYFrac, maxPillX, maxPillY) {
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            isDraggingPadActions = true
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            padActionsDragX += dragAmount.x
-                                            padActionsDragY += dragAmount.y
-                                        },
-                                        onDragEnd = {
-                                            isDraggingPadActions = false
-                                            val committedX = ((modularLayoutState.padActionsPosXFrac * maxPillX + padActionsDragX) / maxPillX).coerceIn(0f, 1f)
-                                            val committedY = ((modularLayoutState.padActionsPosYFrac * maxPillY + padActionsDragY) / maxPillY).coerceIn(0f, 1f)
-                                            padActionsDragX = 0f
-                                            padActionsDragY = 0f
-                                            val next = setPadActionsPosition(modularLayoutState, committedX, committedY)
-                                            modularLayoutState = next
-                                            modularLayoutStore.save(next)
-                                        },
-                                        onDragCancel = {
-                                            isDraggingPadActions = false
-                                            padActionsDragX = 0f
-                                            padActionsDragY = 0f
-                                        }
-                                    )
-                                }
-                            } else Modifier
-                        )
-                        .border(
-                            width = if (layoutEditMode) 1.8.dp else 1.2.dp,
-                            color = when {
-                                layoutEditMode -> visuals.accentSecondary
-                                deletePadMode -> Color(0xFFFF6B6B)
-                                effectiveCopyMode -> visuals.accentPrimary
-                                else -> visuals.borderColor
-                            },
-                            shape = RoundedCornerShape(28.dp)
-                        )
-                        .testTag("pad_actions_floating_pill"),
-                    shape = RoundedCornerShape(28.dp),
-                    color = visuals.bgPanel.copy(alpha = 0.94f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (layoutEditMode) {
-                            Icon(
-                                imageVector = Icons.Filled.DragHandle,
-                                contentDescription = "Arrastar barra de copiar/deletar",
-                                tint = visuals.accentSecondary,
-                                modifier = Modifier.padding(start = 6.dp, end = 2.dp).size(18.dp)
-                            )
-                        }
-
-                        // COPY: Hold + drag pad (multi-touch) OR tap to toggle copy-drag mode
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(
-                                    if (effectiveCopyMode) visuals.accentPrimary else visuals.bgSurface
-                                )
-                                .border(
-                                    width = if (effectiveCopyMode) 1.5.dp else 1.dp,
-                                    color = if (effectiveCopyMode) Color.White.copy(alpha = 0.85f) else visuals.borderColor,
-                                    shape = RoundedCornerShape(24.dp)
-                                )
-                                .then(
-                                    if (!layoutEditMode) {
-                                        Modifier.pointerInput(copyPadMode) {
-                                            awaitEachGesture {
-                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                val downTime = down.uptimeMillis
-                                                copyHoldActive = true
-                                                deletePadMode = false
-                                                deleteSelectedPads = emptySet()
-                                                var cancelled = false
-                                                var upTime = downTime
-                                                while (true) {
-                                                    val evt = awaitPointerEvent()
-                                                    val pressed = evt.changes.filter { it.pressed }
-                                                    if (pressed.isEmpty()) {
-                                                        upTime = evt.changes.maxOfOrNull { it.uptimeMillis } ?: downTime
-                                                        break
-                                                    }
-                                                    if (pressed.any { it.isConsumed }) {
-                                                        cancelled = true
-                                                    }
-                                                }
-                                                copyHoldActive = false
-                                                val heldMs = upTime - downTime
-                                                if (!cancelled && heldMs < 260L) {
-                                                    copyPadMode = !copyPadMode
-                                                }
-                                            }
-                                        }
-                                    } else Modifier
-                                )
-                                .testTag("pad_action_copy_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = "Copiar pad",
-                                tint = if (effectiveCopyMode) visuals.onAccentPrimary else visuals.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        // DELETE: Tap to enter red multi-select mode; tap again with selection to delete all at once
-                        val deleteRed = Color(0xFFD32F2F)
-                        val deleteActive = deletePadMode
-                        val deleteCount = deleteSelectedPads.size
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(
-                                    when {
-                                        deleteActive && deleteCount > 0 -> deleteRed
-                                        deleteActive -> deleteRed.copy(alpha = 0.28f)
-                                        else -> visuals.bgSurface
-                                    }
-                                )
-                                .border(
-                                    width = if (deleteActive) 1.5.dp else 1.dp,
-                                    color = if (deleteActive) Color(0xFFFF6B6B) else visuals.borderColor,
-                                    shape = RoundedCornerShape(24.dp)
-                                )
-                                .clickable(enabled = !layoutEditMode) {
-                                    if (!deletePadMode) {
-                                        copyPadMode = false
-                                        copyHoldActive = false
-                                        deleteSelectedPads = emptySet()
-                                        deletePadMode = true
-                                    } else if (deleteSelectedPads.isNotEmpty()) {
-                                        handleBatchDeleteSelectedPads()
-                                    } else {
-                                        deletePadMode = false
-                                    }
-                                }
-                                .padding(horizontal = if (deleteCount > 0) 10.dp else 0.dp)
-                                .testTag("pad_action_delete_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (deleteActive && deleteCount > 0) Icons.Filled.Delete else Icons.Filled.DeleteOutline,
-                                    contentDescription = if (deleteCount > 0) "Apagar $deleteCount pads" else "Selecionar pads para apagar",
-                                    tint = if (deleteActive) Color.White else visuals.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                if (deleteCount > 0) {
-                                    Text(
-                                        text = "$deleteCount",
-                                        fontFamily = visuals.bodyFont,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 12.sp,
-                                        color = Color.White,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        // CLOSE button
-                        IconButton(
-                            onClick = {
-                                if (!layoutEditMode) {
-                                    showPadActionBar = false
-                                    copyPadMode = false
-                                    copyHoldActive = false
-                                    deletePadMode = false
-                                    deleteSelectedPads = emptySet()
-                                }
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("pad_action_close_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Fechar barra de ações dos pads",
-                                tint = visuals.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
+                )
             }
+
+            // ACTION_SEND Share Receiver Prompt Dialog
+            pendingShareIntent?.let { shared ->
+                SharedIntentPromptDialog(
+                    shared = shared,
+                    context = context,
+                    selectedPadIndex = selectedPadIndex,
+                    coroutineScope = coroutineScope,
+                    onDismiss = { MainActivity.sharedIntentFlow.value = null },
+                    onOpenImportTab = { activeBottomTab = 6 },
+                    onLoadFileToDestination = loadImportedFileToDestination,
+                    onShareUrlToImport = { rawText -> aux.pendingSharedUrl = rawText }
+                )
+            }
+
+            PadSamplerFloatingOverlays(
+                showPadActionBar = showPadActionBar,
+                copyPadMode = copyPadMode,
+                copyHoldActive = copyHoldActive,
+                deletePadMode = deletePadMode,
+                deleteSelectedPads = deleteSelectedPads,
+                effectiveCopyMode = effectiveCopyMode,
+                layoutEditMode = layoutEditMode,
+                modularLayoutState = modularLayoutState,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                activeBottomTab = activeBottomTab,
+                recCountdownSec = recCountdownSec,
+                onDismissActionBar = { showPadActionBar = false },
+                onSetCopyPadMode = { copyPadMode = it },
+                onSetCopyHoldActive = { copyHoldActive = it },
+                onSetDeletePadMode = { deletePadMode = it },
+                onSetDeleteSelectedPads = { deleteSelectedPads = it },
+                onBatchDeleteSelectedPads = handleBatchDeleteSelectedPads,
+                onCancelCountdown = {
+                    recCountdownJob?.cancel()
+                    recCountdownSec = 0
+                },
+                onUpdateLayoutState = { next ->
+                    modularLayoutState = next
+                    modularLayoutStore.save(next)
+                },
+                graphicsSettings = aux.graphicsSettings
+            )
         }
     }
 
@@ -5796,7 +6481,11 @@ fun PadSamplerApp(
             bgImagePath = bgImagePath,
             bgScaleMode = bgScaleMode,
             bgDimAlpha = bgDimAlpha,
-            onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*", "image/gif")) },
+            onPickWallpaper = {
+                wallpaperPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
             onSelectBgScaleMode = { mode ->
                 bgScaleMode = mode
                 themeStore.saveBgScaleMode(mode)
@@ -5816,6 +6505,11 @@ fun PadSamplerApp(
                 uiScaleDpi = clamped
                 themeStore.saveUiScaleDpi(clamped)
             },
+            iconOnlyUiEnabled = iconOnlyUiEnabled,
+            onToggleIconOnlyUi = { enabled ->
+                iconOnlyUiEnabled = enabled
+                themeStore.saveIconOnlyUiEnabled(enabled)
+            },
             isEngineRunning = isEngineRunning,
             onOpenProjectMenu = { showProjectDialog = true },
             onPanicStop = { NativeEngine.stopAll() },
@@ -5825,9 +6519,103 @@ fun PadSamplerApp(
                     isEngineRunning = false
                 } else {
                     val (hwRate, hwBurst) = routeMonitor.queryHardwareConfig()
-                    NativeEngine.setAudioDefaults(hwRate, hwBurst)
+                    val targetDacRate = if (audioRouteInfo.isUsbDac) {
+                        com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(
+                            audioRouteInfo.supportedSampleRates,
+                            hwRate
+                        )
+                    } else 0
+                    val activeBitPerfect = bitPerfectUsbEnabled && audioRouteInfo.isUsbDac
+                    NativeEngine.setBitPerfectMode(activeBitPerfect, targetDacRate)
+                    NativeEngine.setAudioDefaults(
+                        if (activeBitPerfect && targetDacRate > 0) targetDacRate else hwRate,
+                        hwBurst
+                    )
                     isEngineRunning = NativeEngine.start()
                 }
+            },
+            bitPerfectUsbEnabled = bitPerfectUsbEnabled,
+            isUsbDacConnected = audioRouteInfo.isUsbDac,
+            usbSupportedRates = audioRouteInfo.supportedSampleRates,
+            onToggleBitPerfectUsb = { enabled ->
+                bitPerfectUsbEnabled = enabled
+                themeStore.saveBitPerfectUsbEnabled(enabled)
+                val targetDacRate = if (audioRouteInfo.isUsbDac) {
+                    com.example.audio.AudioRouteClassifier.selectBitPerfectSampleRate(
+                        audioRouteInfo.supportedSampleRates,
+                        audioRouteInfo.sampleRate
+                    )
+                } else 0
+                val activeBitPerfect = enabled && audioRouteInfo.isUsbDac
+                NativeEngine.setBitPerfectMode(activeBitPerfect, targetDacRate)
+                val streamRate = if (activeBitPerfect && targetDacRate > 0) targetDacRate else sampleRate
+                NativeEngine.setAudioDefaults(streamRate, audioRouteInfo.framesPerBurst)
+                if (isEngineRunning && NativeEngine.isAvailable) {
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val reopened = NativeEngine.restartStream(streamRate, audioRouteInfo.framesPerBurst)
+                        if (reopened) {
+                            sampleRate = NativeEngine.getSampleRate()
+                            bufferSize = NativeEngine.getBufferSize()
+                        }
+                        isEngineRunning = NativeEngine.isRunning()
+                    }
+                }
+            },
+            smartDisableEnabled = smartDisableEnabled,
+            onToggleSmartDisable = { enabled ->
+                smartDisableEnabled = enabled
+                themeStore.saveSmartDisableEnabled(enabled)
+                NativeEngine.setSmartDisableEnabled(enabled)
+            },
+            hyperFocusEnabled = hyperFocusEnabled,
+            onToggleHyperFocus = { enabled ->
+                hyperFocusEnabled = enabled
+                themeStore.saveHyperFocusEnabled(enabled)
+                com.example.core.PerformanceScheduler.setHyperFocusEnabled(enabled)
+                NativeEngine.setSmartHyperFocusEnabled(enabled)
+            },
+            materialYouEnabled = materialYouEnabled,
+            materialYouSeed = extractedMaterialSeed,
+            onToggleMaterialYou = { enabled ->
+                materialYouEnabled = enabled
+                themeStore.saveMaterialYouEnabled(enabled)
+            },
+            recCountIn3sEnabled = recCountIn3sEnabled,
+            onToggleRecCountIn3s = { enabled ->
+                recCountIn3sEnabled = enabled
+                themeStore.saveRecCountIn3sEnabled(enabled)
+                masterRecorderConfig = masterRecorderConfig.copy(countIn3s = enabled)
+            },
+            graphicsSettings = aux.graphicsSettings,
+            graphicsCapabilities = aux.graphicsCapabilities ?: inspectGraphicsCapabilities(context, hostActivity?.window),
+            onUpdateGraphicsSettings = { next ->
+                aux.graphicsSettings = next
+                aux.graphicsStore.save(next)
+                com.example.core.PerformanceScheduler.setLowPowerTheme(
+                    themeStyle.isLowPower || next.qualityTier == VisualQualityTier.PERFORMANCE || next.reduceShadowsAndGlows
+                )
+            },
+            inAppRecConfig = inAppRecConfig,
+            inAppRecState = inAppRecState,
+            onUpdateInAppRecConfig = { next ->
+                if (next.captureEngine != inAppRecConfig.captureEngine) {
+                    com.example.media.InAppScreenRecorder.saveCaptureEngine(context, next.captureEngine)
+                }
+                inAppRecConfig = next
+            },
+            onToggleInAppRecord = {
+                if (inAppRecState.isRecording) {
+                    inAppRecorder.stop()
+                } else if (inAppRecConfig.captureEngine == com.example.media.RecCaptureEngine.GPU_PROJECTION) {
+                    recProjectionLauncher.launch(inAppRecorder.createProjectionIntent())
+                } else {
+                    inAppRecorder.startPixelCopySurface(hostActivity?.window, inAppRecConfig)
+                }
+            },
+            onPickInAppRecFolder = { recFolderPickerLauncher.launch(null) },
+            onClearInAppRecFolder = {
+                com.example.media.InAppScreenRecorder.clearOutputFolder(context)
+                inAppRecConfig = inAppRecConfig.copy(outputTreeUri = null, outputDirLabel = null)
             },
             onDismiss = { showSettingsDialog = false }
         )
@@ -5867,7 +6655,7 @@ fun PadSamplerApp(
         )
     }
 
-    // Koala Swap / Merge / Copy Drop Dialog
+    // Koala Mix / Add to end / Swap / Cancel Drop Dialog
     padDropPrompt?.let { prompt ->
         val srcPad = pads[prompt.sourcePadIndex] ?: PadUiModel(prompt.sourcePadIndex)
         val dstPad = pads[prompt.targetPadIndex] ?: PadUiModel(prompt.targetPadIndex)
@@ -5875,18 +6663,10 @@ fun PadSamplerApp(
             prompt = prompt,
             sourceName = srcPad.name,
             targetName = dstPad.name,
-            onSwap = {
-                padDropPrompt = null
-                if (NativeEngine.swapPads(prompt.sourcePadIndex, prompt.targetPadIndex)) {
-                    pads[prompt.targetPadIndex] = srcPad.copy(index = prompt.targetPadIndex)
-                    pads[prompt.sourcePadIndex] = dstPad.copy(index = prompt.sourcePadIndex)
-                    selectedPadIndex = prompt.targetPadIndex
-                    triggerAutoSave()
-                }
-            },
-            onMerge = {
+            onMix = {
                 padDropPrompt = null
                 if (NativeEngine.mergePads(prompt.sourcePadIndex, prompt.targetPadIndex)) {
+                    com.example.audio.WaveformMipmapEngine.invalidateSample("pad_${prompt.targetPadIndex}")
                     val mergedPeaks = NativeEngine.getWaveformPeaks(prompt.targetPadIndex, 48) ?: dstPad.waveform
                     val mergedDur = (NativeEngine.getPadFrames(prompt.targetPadIndex).toFloat() / sampleRate.coerceAtLeast(48000).toFloat())
                         .coerceAtLeast(max(srcPad.durationSec, dstPad.durationSec))
@@ -5894,8 +6674,38 @@ fun PadSamplerApp(
                         isLoaded = true,
                         name = "${srcPad.name}+${dstPad.name}".take(14),
                         durationSec = mergedDur,
-                        waveform = mergedPeaks
+                        waveform = mergedPeaks,
+                        waveformVersion = dstPad.waveformVersion + 1
                     )
+                    selectedPadIndex = prompt.targetPadIndex
+                    triggerAutoSave()
+                }
+            },
+            onAddToEnd = {
+                padDropPrompt = null
+                if (NativeEngine.appendPadToEnd(prompt.sourcePadIndex, prompt.targetPadIndex)) {
+                    com.example.audio.WaveformMipmapEngine.invalidateSample("pad_${prompt.targetPadIndex}")
+                    val appPeaks = NativeEngine.getWaveformPeaks(prompt.targetPadIndex, 48) ?: dstPad.waveform
+                    val appDur = (NativeEngine.getPadFrames(prompt.targetPadIndex).toFloat() / sampleRate.coerceAtLeast(48000).toFloat())
+                        .coerceAtLeast(dstPad.durationSec + srcPad.durationSec)
+                    pads[prompt.targetPadIndex] = dstPad.copy(
+                        isLoaded = true,
+                        name = "${dstPad.name}>${srcPad.name}".take(14),
+                        durationSec = appDur,
+                        waveform = appPeaks,
+                        waveformVersion = dstPad.waveformVersion + 1
+                    )
+                    selectedPadIndex = prompt.targetPadIndex
+                    triggerAutoSave()
+                }
+            },
+            onSwap = {
+                padDropPrompt = null
+                if (NativeEngine.swapPads(prompt.sourcePadIndex, prompt.targetPadIndex)) {
+                    com.example.audio.WaveformMipmapEngine.invalidateSample("pad_${prompt.sourcePadIndex}")
+                    com.example.audio.WaveformMipmapEngine.invalidateSample("pad_${prompt.targetPadIndex}")
+                    pads[prompt.targetPadIndex] = srcPad.copy(index = prompt.targetPadIndex, waveformVersion = srcPad.waveformVersion + 1)
+                    pads[prompt.sourcePadIndex] = dstPad.copy(index = prompt.sourcePadIndex, waveformVersion = dstPad.waveformVersion + 1)
                     selectedPadIndex = prompt.targetPadIndex
                     triggerAutoSave()
                 }
@@ -5903,12 +6713,76 @@ fun PadSamplerApp(
             onCopy = {
                 padDropPrompt = null
                 if (NativeEngine.copyPad(prompt.sourcePadIndex, prompt.targetPadIndex)) {
-                    pads[prompt.targetPadIndex] = srcPad.copy(index = prompt.targetPadIndex)
+                    com.example.audio.WaveformMipmapEngine.invalidateSample("pad_${prompt.targetPadIndex}")
+                    pads[prompt.targetPadIndex] = srcPad.copy(index = prompt.targetPadIndex, waveformVersion = dstPad.waveformVersion + 1)
                     selectedPadIndex = prompt.targetPadIndex
                     triggerAutoSave()
                 }
             },
             onDismiss = { padDropPrompt = null }
+        )
+    }
+
+    // Koala Mix / Add to end / Swap / Cancel Pattern Drop Dialog
+    patternDropPrompt?.let { prompt ->
+        val srcSlot = patternBank.getOrElse(prompt.sourceSlotIndex) { PatternSlotConfig(prompt.sourceSlotIndex) }
+        val dstSlot = patternBank.getOrElse(prompt.targetSlotIndex) { PatternSlotConfig(prompt.targetSlotIndex) }
+        KoalaPatternDropDialog(
+            sourceIndex = prompt.sourceSlotIndex,
+            targetIndex = prompt.targetSlotIndex,
+            sourceLabel = "${srcSlot.notes.size}n • ${PatternBankUtils.barLabelForLength(srcSlot.lengthSteps)}",
+            targetLabel = "${dstSlot.notes.size}n • ${PatternBankUtils.barLabelForLength(dstSlot.lengthSteps)}",
+            onMix = {
+                patternDropPrompt = null
+                val mixed = PatternBankUtils.mixPatternSlots(srcSlot, dstSlot)
+                commitPatternSlot(prompt.targetSlotIndex, mixed, true)
+                selectPatternSlot(prompt.targetSlotIndex)
+                Toast.makeText(context, "P${prompt.sourceSlotIndex + 1} + P${prompt.targetSlotIndex + 1} (MIX)", Toast.LENGTH_SHORT).show()
+            },
+            onAddToEnd = {
+                patternDropPrompt = null
+                val appended = PatternBankUtils.appendPatternSlot(srcSlot, dstSlot)
+                commitPatternSlot(prompt.targetSlotIndex, appended, true)
+                selectPatternSlot(prompt.targetSlotIndex)
+                Toast.makeText(
+                    context,
+                    "P${prompt.sourceSlotIndex + 1} no final de P${prompt.targetSlotIndex + 1} (${PatternBankUtils.barLabelForLength(appended.lengthSteps)})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onSwap = {
+                patternDropPrompt = null
+                val newSrc = dstSlot.copy(index = prompt.sourceSlotIndex, notes = dstSlot.notes.map { it.copy() })
+                val newDst = srcSlot.copy(index = prompt.targetSlotIndex, notes = srcSlot.notes.map { it.copy() })
+                commitPatternSlot(prompt.sourceSlotIndex, newSrc, true)
+                commitPatternSlot(prompt.targetSlotIndex, newDst, false)
+                selectPatternSlot(prompt.targetSlotIndex)
+                Toast.makeText(context, "Swap P${prompt.sourceSlotIndex + 1} ⇄ P${prompt.targetSlotIndex + 1}", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { patternDropPrompt = null }
+        )
+    }
+
+    // Record Song Post-Capture Destination Popup (Pad / Timeline / Keep Export)
+    recordSongFinishPrompt?.let { prompt ->
+        RecordSongFinishDialog(
+            fileName = prompt.fileName,
+            onSendToPad = {
+                recordSongFinishPrompt = null
+                val f = File(prompt.filePath)
+                if (f.exists()) {
+                    val targetPad = (0 until NativeEngine.NUM_PADS).firstOrNull { pads[it]?.isLoaded != true } ?: selectedPadIndex
+                    loadImportedFileToDestination(f, MediaImportDestination.PAD_EDITOR, targetPad)
+                }
+            },
+            onSendToTimeline = {
+                recordSongFinishPrompt = null
+                val f = File(prompt.filePath)
+                if (f.exists()) {
+                    loadImportedFileToDestination(f, MediaImportDestination.TIMELINE, selectedPadIndex)
+                }
+            },
+            onDismiss = { recordSongFinishPrompt = null }
         )
     }
 
@@ -6267,11 +7141,12 @@ fun PadSamplerApp(
             browserDragTargetPad != null -> "-> PAD ${activePadBank * 16 + browserDragTargetPad!! + 1}"
             browserDragTargetLane != null -> "-> TRACK ${browserDragTargetLane!! + 1}"
             browserDragHoverTab == 3 -> "-> TIMELINE"
+            browserDragHoverTab == 1 -> "-> SEQUENCE (PAD ${selectedPadIndex + 1})"
             browserDragHoverTab == 0 -> "-> SAMPLE PAD"
             else -> entry.name.take(18)
         }
         val accent = when {
-            browserDragTargetPad != null || browserDragHoverTab == 0 -> visuals.accentPrimary
+            browserDragTargetPad != null || browserDragHoverTab == 0 || browserDragHoverTab == 1 -> visuals.accentPrimary
             browserDragTargetLane != null || browserDragHoverTab == 3 -> visuals.statusPositive
             else -> visuals.textSecondary
         }
@@ -6301,41 +7176,110 @@ fun PadSamplerApp(
         }
     }
 
-    // Pattern-to-Pad Drop Consolidation Dark Glass Popup ("RAW" vs "WITH FX")
+    // Pattern-to-Pad Drop Consolidation Dark Glass Popup (Exact Loop Cut vs FX Tail)
     patternConsolidatePrompt?.let { prompt ->
         DarkGlassPopupDialog(
             title = "Consolidar \"P${prompt.sourceSlotIndex + 1}\" no ${padSymbolLabel(prompt.targetPadIndex)}",
-            subtitle = "Renderizar pattern offline direto para o Pad",
+            subtitle = "Loop exato corta a cauda no fim do loop para repetir sem sobra",
             accentColor = visuals.accentPrimary,
             testTag = "pat_consolidate_popup",
             onDismiss = { patternConsolidatePrompt = null }
         ) {
             DarkGlassActionRow(
-                label = "RAW (sem efeitos)",
+                label = "RAW • LOOP EXATO (sem cauda)",
                 icon = Icons.Default.MusicNote,
                 tint = visuals.statusWarning,
                 testTag = "pat_consolidate_raw",
                 onClick = {
                     patternConsolidatePrompt = null
-                    renderPatternAction(
+                    consolidatePatternToPadAction(
                         prompt.sourceSlotIndex,
                         ConsolidationMode.RAW,
-                        RenderDestination.Pad(prompt.targetPadIndex)
+                        prompt.targetPadIndex,
+                        true
                     )
                 }
             )
             DarkGlassActionRow(
-                label = "MIX / EDIT (com efeitos)",
+                label = "WITH FX • LOOP EXATO (sem cauda)",
                 icon = Icons.Default.Tune,
                 tint = visuals.statusPositive,
                 testTag = "pat_consolidate_fx",
                 onClick = {
                     patternConsolidatePrompt = null
-                    renderPatternAction(
+                    consolidatePatternToPadAction(
                         prompt.sourceSlotIndex,
                         ConsolidationMode.WITH_FX,
-                        RenderDestination.Pad(prompt.targetPadIndex)
+                        prompt.targetPadIndex,
+                        true
                     )
+                }
+            )
+            DarkGlassActionRow(
+                label = "WITH FX • COM CAUDA (tail)",
+                icon = Icons.Default.GraphicEq,
+                tint = visuals.accentSecondary,
+                testTag = "pat_consolidate_fx_tail",
+                onClick = {
+                    patternConsolidatePrompt = null
+                    consolidatePatternToPadAction(
+                        prompt.sourceSlotIndex,
+                        ConsolidationMode.WITH_FX,
+                        prompt.targetPadIndex,
+                        false
+                    )
+                }
+            )
+        }
+    }
+
+    // Timeline Consolidate Pattern Clip -> Unrouted Waveform (with Channel FX or Channel+Master FX)
+    timelineConsolidateClipPrompt?.let { clip ->
+        DarkGlassPopupDialog(
+            title = "Consolidar \"P${clip.patternIndex + 1}\" na Timeline",
+            subtitle = "Renderiza a waveform com FX e deixa sem canal (zero reprocessamento)",
+            accentColor = visuals.statusPositive,
+            testTag = "tl_consolidate_popup",
+            onDismiss = { timelineConsolidateClipPrompt = null }
+        ) {
+            DarkGlassActionRow(
+                label = "CANAL FX (SEM CANAL DEPOIS)",
+                icon = Icons.Default.Tune,
+                tint = visuals.statusPositive,
+                testTag = "tl_consolidate_channel_fx",
+                onClick = {
+                    timelineConsolidateClipPrompt = null
+                    consolidateTimelineClipAction(clip, ConsolidationMode.WITH_FX)
+                }
+            )
+            DarkGlassActionRow(
+                label = "CANAL + MASTER FX (DIRETO / SEM CANAL)",
+                icon = Icons.Default.Download,
+                tint = visuals.accentPrimary,
+                testTag = "tl_consolidate_master_fx",
+                onClick = {
+                    timelineConsolidateClipPrompt = null
+                    consolidateTimelineClipAction(clip, ConsolidationMode.WITH_MASTER_FX)
+                }
+            )
+            DarkGlassActionRow(
+                label = "RAW (SEM EFEITOS)",
+                icon = Icons.Default.MusicNote,
+                tint = visuals.statusWarning,
+                testTag = "tl_consolidate_raw",
+                onClick = {
+                    timelineConsolidateClipPrompt = null
+                    consolidateTimelineClipAction(clip, ConsolidationMode.RAW)
+                }
+            )
+            DarkGlassActionRow(
+                label = "ENVIAR PARA O PAD (${padSymbolLabel(selectedPadIndex)})",
+                icon = Icons.Default.Upload,
+                tint = visuals.textSecondary,
+                testTag = "tl_consolidate_to_pad",
+                onClick = {
+                    timelineConsolidateClipPrompt = null
+                    renderPatternAction(clip.patternIndex, ConsolidationMode.WITH_FX, RenderDestination.Pad(selectedPadIndex))
                 }
             )
         }
@@ -6474,13 +7418,12 @@ fun PadSamplerApp(
         )
     }
 
-    // Project Loading Progress HUD Modal Overlay
-    if (isProjectLoading) {
-        ProjectRestoreOverlay(
-            progress = projectLoadingProgress,
-            statusText = projectLoadingText
-        )
-    }
+    // FL Studio-style dead-center floating ZamPLER Startup Splash & Project Restore Overlay
+    ZamplerStartupSplashOverlay(
+        visible = showStartupSplash || isProjectLoading,
+        progress = if (isProjectLoading) projectLoadingProgress else null,
+        statusText = if (isProjectLoading) projectLoadingText else ""
+    )
     } // end Root Box
     } // end LocalAutomationCreator
     } // end PadSamplerTheme
@@ -6507,6 +7450,8 @@ private fun TopBar(
     onTogglePlayMode: () -> Unit = {},
     onShowTopTransportPopup: (Boolean) -> Unit = {},
     onShowMrecConfigPopup: (Boolean) -> Unit = {},
+    recQuantizeMode: Int = NativeEngine.REC_QUANT_FREE,
+    onSelectRecQuantizeMode: (Int) -> Unit = {},
     onUpdateMasterRecorderConfig: (MasterRecorderConfig) -> Unit = {},
     onSelectMasterExportFormat: (MasterExportFormat) -> Unit = {},
     onStartMasterRecWithConfig: (MasterRecorderConfig, MasterExportFormat) -> Unit = { _, _ -> },
@@ -6618,6 +7563,11 @@ private fun TopBar(
                 } else Modifier
             )
             .clip(RoundedCornerShape(visuals.cornerRadiusDp))
+            .xperiaSkeuomorphicBevel(
+                enabled = visuals.isSkeuomorphic,
+                cornerRadius = visuals.cornerRadiusDp,
+                glossAlpha = 0.16f
+            )
             .border(
                 width = if (layoutEditMode) 1.8.dp else 1.dp,
                 color = when {
@@ -6960,14 +7910,23 @@ private fun TopBar(
                                         .testTag("top_bar_play_mode_btn"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (playbackSongMode) "SONG" else "PAT",
-                                        fontFamily = visuals.bodyFont,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = if (isUltraNarrow) 7.sp else 9.sp,
-                                        color = if (playbackSongMode) visuals.onAccentSecondary else visuals.onAccentPrimary,
-                                        maxLines = 1
-                                    )
+                                    if (visuals.iconOnlyUi) {
+                                        Icon(
+                                            imageVector = if (playbackSongMode) Icons.AutoMirrored.Filled.QueueMusic else Icons.Filled.Repeat,
+                                            contentDescription = if (playbackSongMode) "Modo Song" else "Modo Pattern",
+                                            tint = if (playbackSongMode) visuals.onAccentSecondary else visuals.onAccentPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (playbackSongMode) "SONG" else "PAT",
+                                            fontFamily = visuals.bodyFont,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = if (isUltraNarrow) 7.sp else 9.sp,
+                                            color = if (playbackSongMode) visuals.onAccentSecondary else visuals.onAccentPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
 
@@ -7138,6 +8097,111 @@ private fun TopBar(
                                                     )
                                                 }
                                             }
+                                            // Metronome toggle inside BPM popup
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .sizeIn(minHeight = 48.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (metronomeEnabled) visuals.accentPrimary else visuals.bgPanelDeep)
+                                                    .border(1.dp, visuals.accentPrimary, RoundedCornerShape(6.dp))
+                                                    .clickable { onToggleMetronome() }
+                                                    .testTag("bpm_popup_metronome_btn"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = if (metronomeEnabled) "METRONOME: ON" else "METRONOME: OFF",
+                                                    fontFamily = visuals.bodyFont,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 10.sp,
+                                                    color = if (metronomeEnabled) visuals.onAccentPrimary else visuals.accentPrimary
+                                                )
+                                            }
+                                            // Koala Launch Quantize selector inside BPM popup
+                                            Text(
+                                                text = "LAUNCH QUANTIZE",
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 8.sp,
+                                                color = visuals.textSecondary
+                                            )
+                                            var localQuantize by remember { mutableStateOf(KoalaLaunchQuantize.OFF) }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                KoalaLaunchQuantize.entries.forEach { q ->
+                                                    val active = localQuantize == q
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .background(if (active) visuals.accentSecondary else visuals.bgPanelDeep)
+                                                            .border(1.dp, if (active) visuals.accentSecondary else visuals.borderColor, RoundedCornerShape(5.dp))
+                                                            .clickable { localQuantize = q }
+                                                            .padding(horizontal = 6.dp)
+                                                            .testTag("bpm_popup_q_${q.name.lowercase()}"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = q.label,
+                                                            fontFamily = visuals.bodyFont,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 8.sp,
+                                                            color = if (active) Color.Black else visuals.textPrimary,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            // Shared REC MODE (FREE vs QUANTIZE) preset across Pattern & Timeline
+                                            Text(
+                                                text = "REC MODE (PATTERN / TIMELINE)",
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 8.sp,
+                                                color = visuals.textSecondary
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                listOf(
+                                                    NativeEngine.REC_QUANT_FREE to "FREE",
+                                                    NativeEngine.REC_QUANT_1_32 to "1/32",
+                                                    NativeEngine.REC_QUANT_1_16 to "1/16",
+                                                    NativeEngine.REC_QUANT_1_8 to "1/8",
+                                                    NativeEngine.REC_QUANT_1_4 to "1/4",
+                                                    NativeEngine.REC_QUANT_1_2 to "1/2",
+                                                    NativeEngine.REC_QUANT_BAR to "BAR"
+                                                ).forEach { (qMode, qLabel) ->
+                                                    val active = recQuantizeMode == qMode
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .background(if (active) visuals.accentPrimary else visuals.bgPanelDeep)
+                                                            .border(1.dp, if (active) visuals.accentPrimary else visuals.borderColor, RoundedCornerShape(5.dp))
+                                                            .clickable { onSelectRecQuantizeMode(qMode) }
+                                                            .padding(horizontal = 6.dp)
+                                                            .testTag("bpm_popup_rec_mode_$qMode"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = qLabel,
+                                                            fontFamily = visuals.bodyFont,
+                                                            fontWeight = FontWeight.Black,
+                                                            fontSize = 8.sp,
+                                                            color = if (active) visuals.onAccentPrimary else visuals.textPrimary,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -7169,21 +8233,31 @@ private fun TopBar(
                                                 if (layoutEditMode) return@pointerInput
                                                 detectTapGestures(
                                                     onTap = { onToggleMasterRec() },
-                                                    onDoubleTap = { onShowMrecConfigPopup(true) }
+                                                    onDoubleTap = { onShowMrecConfigPopup(true) },
+                                                    onLongPress = { onShowMrecConfigPopup(true) }
                                                 )
                                             }
                                             .padding(horizontal = if (isUltraNarrow) 4.dp else 6.dp)
                                             .testTag("top_bar_mrec_btn"),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = if (isMasterRecording) "STOP" else "M-REC",
-                                            fontFamily = visuals.bodyFont,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = if (isUltraNarrow) 7.sp else 8.sp,
-                                            color = if (isMasterRecording) Color.White else visuals.accentRecord,
-                                            maxLines = 1
-                                        )
+                                        if (visuals.iconOnlyUi) {
+                                            Icon(
+                                                imageVector = if (isMasterRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
+                                                contentDescription = if (isMasterRecording) "Parar gravação master" else "Gravar master (Record Song)",
+                                                tint = if (isMasterRecording) Color.White else visuals.accentRecord,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (isMasterRecording) "STOP" else "M-REC",
+                                                fontFamily = visuals.bodyFont,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = if (isUltraNarrow) 7.sp else 8.sp,
+                                                color = if (isMasterRecording) Color.White else visuals.accentRecord,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
 
                                     DropdownMenu(
@@ -7203,7 +8277,7 @@ private fun TopBar(
                                         var localFmt by remember(masterExportFormat) { mutableStateOf(masterExportFormat) }
                                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Text(
-                                                text = "M-REC CONFIG (2x TAP)",
+                                                text = "M-REC / RECORD SONG (2x TAP)",
                                                 fontFamily = visuals.titleFont,
                                                 fontWeight = FontWeight.Black,
                                                 fontSize = 11.sp,
@@ -7214,12 +8288,13 @@ private fun TopBar(
                                                 Triple("PAD TRIGGERS", localCfg.recordPadTriggers) { v: Boolean -> localCfg = localCfg.copy(recordPadTriggers = v) },
                                                 Triple("EVENTOS MIDI", localCfg.recordMidiEvents) { v: Boolean -> localCfg = localCfg.copy(recordMidiEvents = v) },
                                                 Triple("AUTO LANES", localCfg.recordAutomationLanes) { v: Boolean -> localCfg = localCfg.copy(recordAutomationLanes = v) },
-                                                Triple("AUTO-QUANTIZAR", localCfg.autoQuantizeEvents) { v: Boolean -> localCfg = localCfg.copy(autoQuantizeEvents = v) }
+                                                Triple("AUTO-QUANTIZAR", localCfg.autoQuantizeEvents) { v: Boolean -> localCfg = localCfg.copy(autoQuantizeEvents = v) },
+                                                Triple("COUNT-IN 3s (FL)", localCfg.countIn3s) { v: Boolean -> localCfg = localCfg.copy(countIn3s = v) }
                                             ).forEach { (label, checked, setter) ->
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .sizeIn(minHeight = 40.dp)
+                                                        .sizeIn(minHeight = 48.dp)
                                                         .clip(RoundedCornerShape(4.dp))
                                                         .background(visuals.bgPanelDeep)
                                                         .clickable {
@@ -7240,51 +8315,61 @@ private fun TopBar(
                                                     )
                                                 }
                                             }
-                                            var recQuantMode by remember { mutableIntStateOf(NativeEngine.getRecQuantizeMode()) }
                                             Text(
-                                                text = "GRID DE GRAVAÇÃO",
+                                                text = "REC MODE (FREE / QUANTIZE)",
                                                 fontFamily = visuals.titleFont,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 9.sp,
                                                 color = visuals.textSecondary
                                             )
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 listOf(
-                                                    NativeEngine.REC_QUANT_FREE to "FREE",
-                                                    NativeEngine.REC_QUANT_1_16 to "1/16",
-                                                    NativeEngine.REC_QUANT_1_32 to "1/32"
-                                                ).forEach { (qMode, qLabel) ->
-                                                    val selected = recQuantMode == qMode
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .heightIn(min = 48.dp)
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .background(if (selected) visuals.accentPrimary else visuals.bgPanelDeep)
-                                                            .border(
-                                                                1.dp,
-                                                                if (selected) visuals.accentPrimary else visuals.borderColor,
-                                                                RoundedCornerShape(6.dp)
-                                                            )
-                                                            .clickable {
-                                                                recQuantMode = qMode
-                                                                NativeEngine.setRecQuantizeMode(qMode)
-                                                                localCfg = localCfg.copy(autoQuantizeEvents = (qMode != NativeEngine.REC_QUANT_FREE))
-                                                                onUpdateMasterRecorderConfig(localCfg)
-                                                            }
-                                                            .testTag("rec_quant_chip_$qMode"),
-                                                        contentAlignment = Alignment.Center
+                                                    listOf(
+                                                        NativeEngine.REC_QUANT_FREE to "FREE",
+                                                        NativeEngine.REC_QUANT_1_2 to "1/2",
+                                                        NativeEngine.REC_QUANT_1_4 to "1/4",
+                                                        NativeEngine.REC_QUANT_BAR to "BAR"
+                                                    ),
+                                                    listOf(
+                                                        NativeEngine.REC_QUANT_1_8 to "1/8",
+                                                        NativeEngine.REC_QUANT_1_16 to "1/16",
+                                                        NativeEngine.REC_QUANT_1_32 to "1/32"
+                                                    )
+                                                ).forEach { rowItems ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                     ) {
-                                                        Text(
-                                                            text = qLabel,
-                                                            fontFamily = visuals.titleFont,
-                                                            fontWeight = FontWeight.Black,
-                                                            fontSize = 10.sp,
-                                                            color = if (selected) visuals.onAccentPrimary else visuals.textSecondary
-                                                        )
+                                                        rowItems.forEach { (qMode, qLabel) ->
+                                                            val selected = recQuantizeMode == qMode
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .heightIn(min = 48.dp)
+                                                                    .clip(RoundedCornerShape(6.dp))
+                                                                    .background(if (selected) visuals.accentPrimary else visuals.bgPanelDeep)
+                                                                    .border(
+                                                                        1.dp,
+                                                                        if (selected) visuals.accentPrimary else visuals.borderColor,
+                                                                        RoundedCornerShape(6.dp)
+                                                                    )
+                                                                    .clickable {
+                                                                        onSelectRecQuantizeMode(qMode)
+                                                                        localCfg = localCfg.copy(autoQuantizeEvents = (qMode != NativeEngine.REC_QUANT_FREE))
+                                                                        onUpdateMasterRecorderConfig(localCfg)
+                                                                    }
+                                                                    .testTag("rec_quant_chip_$qMode"),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Text(
+                                                                    text = qLabel,
+                                                                    fontFamily = visuals.titleFont,
+                                                                    fontWeight = FontWeight.Black,
+                                                                    fontSize = 10.sp,
+                                                                    color = if (selected) visuals.onAccentPrimary else visuals.textSecondary
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -7302,7 +8387,7 @@ private fun TopBar(
                                                     Box(
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .sizeIn(minHeight = 40.dp)
+                                                            .sizeIn(minHeight = 48.dp)
                                                             .clip(RoundedCornerShape(4.dp))
                                                             .background(if (sel) visuals.accentPrimary else visuals.bgPanelDeep)
                                                             .border(1.dp, if (sel) visuals.textPrimary else visuals.borderColor, RoundedCornerShape(4.dp))
@@ -7313,6 +8398,43 @@ private fun TopBar(
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Text(f.label, fontFamily = visuals.bodyFont, fontWeight = FontWeight.Bold, fontSize = 8.sp, color = if (sel) visuals.onAccentPrimary else visuals.textPrimary)
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "CONSOLIDAR ÁUDIO APÓS REC (HOLD)",
+                                                fontFamily = visuals.titleFont,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 9.sp,
+                                                color = visuals.textSecondary
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                com.example.audio.MasterConsolidateTarget.entries.forEach { target ->
+                                                    val sel = localCfg.consolidateTarget == target
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(if (sel) visuals.accentSecondary else visuals.bgPanelDeep)
+                                                            .border(1.dp, if (sel) visuals.textPrimary else visuals.borderColor, RoundedCornerShape(6.dp))
+                                                            .clickable {
+                                                                localCfg = localCfg.copy(consolidateTarget = target)
+                                                                onUpdateMasterRecorderConfig(localCfg)
+                                                            }
+                                                            .testTag("mrec_consolidate_${target.name.lowercase()}"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = target.label,
+                                                            fontFamily = visuals.titleFont,
+                                                            fontWeight = FontWeight.Black,
+                                                            fontSize = 9.sp,
+                                                            color = if (sel) visuals.onAccentPrimary else visuals.textPrimary
+                                                        )
                                                     }
                                                 }
                                             }
@@ -7514,7 +8636,7 @@ private fun TopBar(
                                                         onDetachToFloating?.invoke(finalDx, finalDy, null, null)
                                                     }
                                                 } else if (src != null && dst != null && dst != visualIdx) {
-                                                    val targetId = scrollableIds.getOrNull(dst)
+                                                    val targetId = visibleScrollableIds.getOrNull(dst)
                                                     val mappedOrderIdx = if (targetId != null) orderedIds.indexOf(targetId).coerceAtLeast(0) else dst
                                                     onReorderTopBarItem?.invoke(src, mappedOrderIdx)
                                                 }
@@ -7540,8 +8662,8 @@ private fun TopBar(
                                                     itemDragOffsetX = totalDx
                                                     val myRect = itemRects[itemId] ?: return@detectDragGestures
                                                     val rootX = myRect.center.x + totalDx
-                                                    val nearest = scrollableIds.indices.minByOrNull { vi ->
-                                                        val r = itemRects[scrollableIds[vi]]
+                                                    val nearest = visibleScrollableIds.indices.minByOrNull { vi ->
+                                                        val r = itemRects[visibleScrollableIds[vi]]
                                                         if (r == null) Float.MAX_VALUE else kotlin.math.abs(r.center.x - rootX)
                                                     }
                                                     if (nearest != null) {
@@ -7648,7 +8770,7 @@ private fun KoalaModeTabBar(
             )
             .padding(horizontal = 2.dp)
     ) {
-        val compactTabs = maxWidth < 380.dp
+        val compactTabs = maxWidth < 460.dp
         val needScroll = maxWidth < 296.dp
         val labelsById = if (compactTabs) {
             mapOf(
@@ -7657,7 +8779,8 @@ private fun KoalaModeTabBar(
                 2 to "MIX",
                 3 to "TIME",
                 4 to "FILE",
-                5 to "DAW"
+                5 to "DAW",
+                6 to "IMP"
             )
         } else {
             mapOf(
@@ -7666,7 +8789,8 @@ private fun KoalaModeTabBar(
                 2 to "MIXER",
                 3 to "TIMELINE",
                 4 to "BROWSER",
-                5 to "MIXDOWN"
+                5 to "MIXDOWN",
+                6 to "IMPORT"
             )
         }
         val orderedIds = remember(tabOrder) {
@@ -7698,7 +8822,8 @@ private fun KoalaModeTabBar(
                     2 -> "tab_mixer_mode"
                     3 -> "tab_timeline"
                     4 -> "tab_browser"
-                    else -> "tab_mixdown"
+                    5 -> "tab_mixdown"
+                    else -> "tab_import"
                 }
                 Box(
                     modifier = (if (needScroll) Modifier.width(49.dp) else Modifier.weight(1f))
@@ -7777,14 +8902,31 @@ private fun KoalaModeTabBar(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = label,
-                            fontFamily = visuals.titleFont,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (compactTabs) 8.sp else 9.sp,
-                            color = if (selected) Color.White else visuals.textSecondary,
-                            maxLines = 1
-                        )
+                        if (visuals.iconOnlyUi) {
+                            Icon(
+                                imageVector = when (idx) {
+                                    0 -> Icons.Filled.GraphicEq
+                                    1 -> Icons.Filled.GridOn
+                                    2 -> Icons.Filled.Tune
+                                    3 -> Icons.Filled.ViewTimeline
+                                    4 -> Icons.Filled.FolderOpen
+                                    5 -> Icons.Filled.LibraryMusic
+                                    else -> Icons.Filled.Download
+                                },
+                                contentDescription = label,
+                                tint = if (selected) Color.White else visuals.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        } else {
+                            Text(
+                                text = label,
+                                fontFamily = visuals.titleFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (compactTabs) 8.sp else 9.sp,
+                                color = if (selected) Color.White else visuals.textSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -8344,61 +9486,6 @@ private fun PadParamInspector(
 }
 
 @Composable
-private fun ProjectRestoreOverlay(
-    progress: Float,
-    statusText: String
-) {
-    val visuals = LocalPadForgeVisuals.current
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(visuals.scrimOverlay)
-            .clickable(enabled = false) {},
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = visuals.bgPopup,
-            modifier = Modifier
-                .padding(24.dp)
-                .fillMaxWidth(0.85f)
-                .border(1.dp, visuals.statusPositive, RoundedCornerShape(8.dp))
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "RESTORING PROJECT...",
-                    fontFamily = visuals.titleFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = visuals.statusPositive
-                )
-
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = visuals.statusPositive,
-                    trackColor = visuals.bgSurface
-                )
-
-                Text(
-                    text = statusText,
-                    fontFamily = visuals.bodyFont,
-                    fontSize = 9.sp,
-                    color = visuals.textSecondary
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ProjectDialog(
     onDismiss: () -> Unit,
     onSaveNow: () -> Unit,
@@ -8533,3 +9620,179 @@ private fun ProjectActionButton(
         }
     }
 }
+
+@Composable
+private fun EditableBankBarModule(
+    panelId: ModularPanelId,
+    layoutState: ModularLayoutState,
+    isEditMode: Boolean,
+    snapEnabled: Boolean,
+    activeBank: Int,
+    loadedCounts: IntArray,
+    highlightedBank: Int?,
+    onBankBoundsChanged: (Int, Rect) -> Unit,
+    onSelectBank: (Int) -> Unit,
+    onUpdateLayout: (ModularLayoutState) -> Unit
+) {
+    MagneticEditableModule(
+        panelId = panelId,
+        spec = layoutState.specFor(panelId),
+        isEditMode = isEditMode,
+        snapEnabled = snapEnabled,
+        canSwapVertical = false,
+        fillHeight = false,
+        compactSideHandle = true,
+        onSetSize = { w, h -> onUpdateLayout(setModularPanelSize(layoutState, panelId, w, h)) },
+        onSwapOrder = {},
+        onSetFreeOffset = { ox, oy -> onUpdateLayout(setModularPanelFreeOffset(layoutState, panelId, ox, oy)) },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        PlayStationBankBar(
+            activeBank = activeBank,
+            loadedCounts = loadedCounts,
+            highlightedBank = highlightedBank,
+            onBankBoundsChanged = onBankBoundsChanged,
+            onSelectBank = onSelectBank
+        )
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.SamplePanelsContainer(
+    layoutState: ModularLayoutState,
+    isEditMode: Boolean,
+    onUpdateLayout: (ModularLayoutState, Boolean) -> Unit,
+    editorSlot: @Composable () -> Unit,
+    bankBarSlot: @Composable () -> Unit,
+    padGridOnlySlot: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val padsSpec = layoutState.specFor(ModularPanelId.PADS)
+    val editorSpec = layoutState.specFor(ModularPanelId.EDITOR)
+    val padsWeight = padsSpec.heightWeight.coerceIn(0.50f, 1.80f)
+    val editorWeight = editorSpec.heightWeight.coerceIn(0.50f, 1.80f)
+    val swapSampleOrder: () -> Unit = {
+        onUpdateLayout(swapWorkspaceTopPanels(layoutState, WorkspaceLayoutTab.SAMPLE), true)
+    }
+    val moveSampleModule2D: (ModularPanelId, Float, Float, Float) -> Unit = { pId, dx, dy, thr ->
+        onUpdateLayout(applySampleModuleDrop(layoutState, pId, dx, dy, thr), true)
+    }
+    val editorModule: @Composable (Modifier) -> Unit = { mod ->
+        MagneticEditableModule(
+            panelId = ModularPanelId.EDITOR,
+            spec = editorSpec,
+            isEditMode = isEditMode,
+            snapEnabled = layoutState.snapEnabled,
+            canSwapVertical = true,
+            onSetSize = { w, h -> onUpdateLayout(setModularPanelSize(layoutState, ModularPanelId.EDITOR, w, h), false) },
+            onSwapOrder = swapSampleOrder,
+            onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.EDITOR, dx, dy, thr) },
+            onSetFreeOffset = { ox, oy -> onUpdateLayout(setModularPanelFreeOffset(layoutState, ModularPanelId.EDITOR, ox, oy), false) },
+            modifier = mod
+        ) { editorSlot() }
+    }
+    val padsModule: @Composable (Modifier) -> Unit = { mod ->
+        MagneticEditableModule(
+            panelId = ModularPanelId.PADS,
+            spec = padsSpec,
+            isEditMode = isEditMode,
+            snapEnabled = layoutState.snapEnabled,
+            canSwapVertical = true,
+            onSetSize = { w, h -> onUpdateLayout(setModularPanelSize(layoutState, ModularPanelId.PADS, w, h), false) },
+            onSwapOrder = swapSampleOrder,
+            onMove2D = { dx, dy, thr -> moveSampleModule2D(ModularPanelId.PADS, dx, dy, thr) },
+            onSetFreeOffset = { ox, oy -> onUpdateLayout(setModularPanelFreeOffset(layoutState, ModularPanelId.PADS, ox, oy), false) },
+            modifier = mod
+        ) { Column(modifier = Modifier.fillMaxSize()) { padGridOnlySlot() } }
+    }
+
+    if (layoutState.sampleSideBySide) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val editorRowMod = Modifier
+                .weight(editorSpec.widthScale.coerceIn(0.55f, 1.0f))
+                .fillMaxHeight((editorWeight / 1.0f).coerceIn(0.55f, 1.0f))
+                .align(Alignment.CenterVertically)
+            val padsRowMod = Modifier
+                .weight(padsSpec.widthScale.coerceIn(0.55f, 1.0f))
+                .fillMaxHeight((padsWeight / 1.0f).coerceIn(0.55f, 1.0f))
+                .align(Alignment.CenterVertically)
+            val orderedIdsSample = layoutState.panelsForWorkspace(WorkspaceLayoutTab.SAMPLE).map { it.id }
+            orderedIdsSample.forEach { pid ->
+                if (pid == ModularPanelId.PADS) {
+                    Column(
+                        modifier = padsRowMod,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        bankBarSlot()
+                        padsModule(Modifier.fillMaxWidth().weight(1f))
+                    }
+                } else {
+                    editorModule(editorRowMod)
+                }
+            }
+        }
+    } else {
+        val editorModifier = Modifier
+            .fillMaxWidth(editorSpec.widthScale.coerceIn(0.55f, 1.0f))
+            .align(Alignment.CenterHorizontally)
+            .weight(editorWeight * 0.44f)
+        val padsModifier = Modifier
+            .fillMaxWidth(padsSpec.widthScale.coerceIn(0.55f, 1.0f))
+            .align(Alignment.CenterHorizontally)
+            .weight(padsWeight * 0.56f)
+        if (layoutState.padsOnTop) {
+            bankBarSlot()
+            padsModule(padsModifier)
+            editorModule(editorModifier)
+        } else {
+            editorModule(editorModifier)
+            bankBarSlot()
+            padsModule(padsModifier)
+        }
+    }
+}
+
+@Composable
+private fun RecordSongFinishDialog(
+    fileName: String,
+    onSendToPad: () -> Unit,
+    onSendToTimeline: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val visuals = LocalPadForgeVisuals.current
+    DarkGlassPopupDialog(
+        title = "Record Song finalizado",
+        subtitle = "Exports/$fileName • escolha onde jogar o áudio",
+        accentColor = visuals.accentRecord,
+        testTag = "record_song_finish_popup",
+        onDismiss = onDismiss
+    ) {
+        DarkGlassActionRow(
+            label = "ENVIAR PARA PAD",
+            icon = Icons.Default.MusicNote,
+            tint = visuals.accentPrimary,
+            testTag = "record_song_to_pad",
+            onClick = onSendToPad
+        )
+        DarkGlassActionRow(
+            label = "ENVIAR PARA TIMELINE",
+            icon = Icons.Default.GraphicEq,
+            tint = visuals.statusPositive,
+            testTag = "record_song_to_timeline",
+            onClick = onSendToTimeline
+        )
+        DarkGlassActionRow(
+            label = "MANTER SÓ EM EXPORTS",
+            icon = Icons.Default.Close,
+            tint = visuals.textSecondary,
+            testTag = "record_song_keep_export",
+            onClick = onDismiss
+        )
+    }
+}
+
+

@@ -11,7 +11,7 @@ extern "C" {
 // ============================================================================
 // ABI Version
 // ============================================================================
-#define ZAMPLER_RUST_ABI_VERSION 1u
+#define ZAMPLER_RUST_ABI_VERSION 3u
 uint32_t zampler_rust_abi_version(void);
 
 // ============================================================================
@@ -253,9 +253,64 @@ bool zampler_push_retire(const ZSlotPipeline* tx, ZSlotRetire r);
 size_t zampler_drain_retire(const ZSlotPipeline* pipeline, ZSlotVoicesInUseFn in_use_cb, void* user);
 size_t zampler_slot_registry_count(const ZSlotPipeline* pipeline);
 
+// ============================================================================
+// Layer 4: Native In-App Recorder (zampler-recorder)
+// ============================================================================
+#define ZREC_CODEC_H264 0u
+#define ZREC_CODEC_HEVC 1u
+
+typedef struct ZRecorderHandle ZRecorderHandle;
+
+typedef struct ZRecCfg {
+    uint8_t  fps;
+    uint8_t  codec;
+    uint16_t w;
+    uint16_t h;
+    uint8_t  bitrate_mbps;
+    uint16_t ring_mb;
+    uint32_t sample_rate_hz;
+    uint8_t  channels;
+    uint8_t  app_only;
+    uint8_t  _pad[2];
+} ZRecCfg;
+
+typedef struct ZRecStats {
+    uint64_t frames_pushed;
+    uint64_t frames_dropped;
+    uint64_t audio_blocks_pushed;
+    uint64_t audio_blocks_dropped;
+    uint64_t ring_used_bytes;
+    uint64_t ring_budget_bytes;
+    uint64_t mux_packets_written;
+    uint64_t last_video_pts_ns;
+    uint64_t last_audio_pts_ns;
+} ZRecStats;
+
+typedef bool (*ZRecWriteVideoFn)(void* user, uint64_t pts_ns, uint16_t w, uint16_t h, const uint8_t* rgba, size_t len);
+typedef bool (*ZRecWriteAudioFn)(void* user, uint64_t pts_ns, uint32_t sr, uint8_t ch, const float* pcm, size_t len);
+typedef void (*ZRecFinalizeFn)(void* user);
+
+typedef struct ZRecMuxCallbacks {
+    void*            user;
+    ZRecWriteVideoFn write_video;
+    ZRecWriteAudioFn write_audio;
+    ZRecFinalizeFn   finalize;
+} ZRecMuxCallbacks;
+
+ZRecorderHandle* zrec_create(const ZRecCfg* cfg_ptr);
+void zrec_destroy(ZRecorderHandle* ptr);
+int32_t zrec_start(ZRecorderHandle* ptr, const ZRecCfg* cfg_ptr, const ZRecMuxCallbacks* callbacks_ptr);
+int32_t zrec_stop(ZRecorderHandle* ptr);
+bool zrec_is_recording(const ZRecorderHandle* ptr);
+int32_t zrec_push_video_rgba(const ZRecorderHandle* ptr, uint64_t pts_ns, const uint8_t* rgba_ptr, size_t rgba_len);
+int32_t zrec_push_audio_f32(const ZRecorderHandle* ptr, uint64_t pts_ns, const float* pcm_ptr, size_t pcm_len);
+int32_t zrec_get_stats(const ZRecorderHandle* ptr, ZRecStats* out_stats);
+
 #ifdef __cplusplus
 }
 static_assert(sizeof(void*) != 8 || sizeof(ZSlotHandle) == 40, "ZSlotHandle ABI mismatch with Rust");
 static_assert(sizeof(void*) != 8 || sizeof(ZSlotCmd) == 48, "ZSlotCmd ABI mismatch with Rust");
 static_assert(sizeof(void*) != 8 || sizeof(ZSlotRetire) == 24, "ZSlotRetire ABI mismatch with Rust");
+static_assert(sizeof(ZRecCfg) == 20, "ZRecCfg ABI mismatch with Rust");
+static_assert(sizeof(ZRecStats) == 72, "ZRecStats ABI mismatch with Rust");
 #endif

@@ -17,8 +17,13 @@
 #include "ThreadAffinity.h"
 #include "dsp_modules.h"
 #include "rust_bridge.h"
+#include "RustEngineAdapter.h"
 #include "synfonex_dsp.h"
 #include "zampler_rack_dsp.h"
+#include "exciter_x_dsp.h"
+#include "super_comp_dsp.h"
+#include "transient_shape_dsp.h"
+#include "spatial_pan_3d.h"
 
 constexpr size_t VOICE_POOL_SIZE = 48;
 constexpr size_t NUM_PADS = 64;
@@ -812,6 +817,9 @@ struct Freeverb {
     float smoothDamp{0.5f};
     float smoothWet{0.3f};
     float smoothBypass{1.0f};
+    static constexpr int32_t PRE_DELAY_MAX = 8192; // ~170ms @ 48kHz for BPM-synced pre-delay
+    float preDelayBuf[PRE_DELAY_MAX]{};
+    int32_t preDelayWriteIdx{0};
 
     void init(float sampleRate) noexcept {
         float safeSr = std::min(std::max(8000.0f, sampleRate), 96000.0f);
@@ -833,6 +841,9 @@ struct Freeverb {
             allpassR[i].init(lenR);
         }
 
+        std::fill(std::begin(preDelayBuf), std::end(preDelayBuf), 0.0f);
+        preDelayWriteIdx = 0;
+
         smoothSize = 0.5f;
         smoothDamp = 0.5f;
         smoothWet = 0.3f;
@@ -842,7 +853,8 @@ struct Freeverb {
     inline void processSample(float& inL, float& inR,
                               float targetSize, float targetDamp,
                               float targetWet, float targetBypass,
-                              float alpha) noexcept {
+                              float alpha,
+                              int32_t preDelaySamps = 0) noexcept {
         smoothSize   += (targetSize - smoothSize) * alpha;
         smoothDamp   += (targetDamp - smoothDamp) * alpha;
         smoothWet    += (targetWet - smoothWet) * alpha;
@@ -856,7 +868,13 @@ struct Freeverb {
         float feedback = 0.7f + 0.28f * std::max(0.0f, std::min(1.0f, smoothSize));
         float damp = std::max(0.0f, std::min(0.95f, smoothDamp * 0.4f));
 
-        float inputMono = (inL + inR) * 0.015f; // Headroom gain reduction
+        float rawMono = (inL + inR) * 0.015f; // Headroom gain reduction
+        preDelayBuf[preDelayWriteIdx] = sanitizeFloat(rawMono);
+        int32_t dSamps = std::max(0, std::min(PRE_DELAY_MAX - 1, preDelaySamps));
+        int32_t rIdx = preDelayWriteIdx - dSamps;
+        if (rIdx < 0) rIdx += PRE_DELAY_MAX;
+        float inputMono = (dSamps > 0) ? preDelayBuf[rIdx] : rawMono;
+        preDelayWriteIdx = (preDelayWriteIdx + 1) & (PRE_DELAY_MAX - 1);
 
         // 8 Parallel Comb Filters
         float outL = 0.0f;
@@ -995,6 +1013,13 @@ struct MixerPluginSlotDsp {
     Zampler::PuncherDSP puncherDsp;
     Zampler::TransientStereoDSP transientStereoDsp;
     Zampler::KarburatorDSP karburatorDsp;
+    Zampler::SuperCompDSP superCompDsp;
+    Zampler::TransientShapeDSP transientShapeDsp;
+
+    // Smart Disable (FL Studio-style intelligent CPU rest mode, zero alloc/lock)
+    uint32_t silentFrames{0};
+    std::atomic<uint8_t> smartSleeping{0};
+    std::atomic<uint8_t> wakeRequested{0};
 
     void init() noexcept {
         activeType = MixerPluginType::NONE;
@@ -1008,6 +1033,9 @@ struct MixerPluginSlotDsp {
         for (int i = 0; i < 5; ++i) {
             meterValues[i].store(0.0f, std::memory_order_relaxed);
         }
+        silentFrames = 0;
+        smartSleeping.store(0, std::memory_order_relaxed);
+        wakeRequested.store(0, std::memory_order_relaxed);
         resetDsp();
     }
 
@@ -1029,6 +1057,11 @@ struct MixerPluginSlotDsp {
         puncherDsp.reset();
         transientStereoDsp.reset();
         karburatorDsp.reset();
+        superCompDsp.reset();
+        transientShapeDsp.reset();
+        silentFrames = 0;
+        smartSleeping.store(0, std::memory_order_relaxed);
+        wakeRequested.store(0, std::memory_order_relaxed);
         for (int i = 0; i < 5; ++i) {
             meterValues[i].store(0.0f, std::memory_order_relaxed);
         }
@@ -1037,7 +1070,9 @@ struct MixerPluginSlotDsp {
 
 struct MixerChannelDsp {
     std::atomic<float> volume{0.85f};
-    std::atomic<float> pan{0.0f};
+    std::atomic<float> pan{0.0f};   // 3D Spatial X: Left (-1) .. Right (+1)
+    std::atomic<float> panY{0.0f};  // 3D Spatial Y: Back (-1) .. Front (+1)
+    std::atomic<float> panZ{0.0f};  // 3D Spatial Z: Low (-1)  .. High/Air (+1)
     std::atomic<uint8_t> mute{0};
     std::atomic<uint8_t> solo{0};
     std::atomic<float> peakLevel{0.0f};
@@ -1046,12 +1081,16 @@ struct MixerChannelDsp {
 
     float smoothGainL{0.85f * 0.707f};
     float smoothGainR{0.85f * 0.707f};
+    float smoothVol{0.85f};
+    SpatialPan3dDsp spatialPan;
 
     MixerPluginSlotDsp slots[NUM_MIXER_SLOTS];
 
     void init() noexcept {
         volume.store(0.85f, std::memory_order_relaxed);
         pan.store(0.0f, std::memory_order_relaxed);
+        panY.store(0.0f, std::memory_order_relaxed);
+        panZ.store(0.0f, std::memory_order_relaxed);
         mute.store(0, std::memory_order_relaxed);
         solo.store(0, std::memory_order_relaxed);
         peakLevel.store(0.0f, std::memory_order_relaxed);
@@ -1059,6 +1098,8 @@ struct MixerChannelDsp {
         peakLevelR.store(0.0f, std::memory_order_relaxed);
         smoothGainL = 0.85f * 0.707f;
         smoothGainR = 0.85f * 0.707f;
+        smoothVol = 0.85f;
+        spatialPan.init();
         for (size_t s = 0; s < NUM_MIXER_SLOTS; ++s) {
             slots[s].init();
         }
@@ -1079,6 +1120,8 @@ struct TimelineTrackDsp {
     std::atomic<float> pitchSemitones{0.0f};
     std::atomic<float> pan{0.0f};
     std::atomic<uint8_t> solo{0};
+    std::atomic<uint8_t> bypassMasterFx{0};
+    std::atomic<int32_t> mixerChannel{-1};
     std::atomic<int32_t> cachedFrames{0};
     std::atomic<int32_t> cachedSampleRate{48000};
 
@@ -1102,6 +1145,8 @@ struct TimelineTrackDsp {
         pitchSemitones.store(0.0f, std::memory_order_relaxed);
         pan.store(0.0f, std::memory_order_relaxed);
         solo.store(0, std::memory_order_relaxed);
+        bypassMasterFx.store(0, std::memory_order_relaxed);
+        mixerChannel.store(-1, std::memory_order_relaxed);
         cachedFrames.store(0, std::memory_order_relaxed);
         cachedSampleRate.store(48000, std::memory_order_relaxed);
         grainPosA = 0.0;
@@ -1333,6 +1378,16 @@ public:
     void restartStream();
     bool restartStreamSync();
     void setPreferredAudioConfig(int32_t sampleRate, int32_t framesPerBurst) noexcept;
+    void setBitPerfectMode(bool enabled, int32_t dacSampleRateHz) noexcept;
+    bool isBitPerfectMode() const noexcept { return bitPerfectMode_.load(std::memory_order_relaxed); }
+    bool isStreamExclusive() const noexcept { return streamIsExclusive_.load(std::memory_order_relaxed); }
+    int32_t getStreamApiCode() const noexcept { return streamApiCode_.load(std::memory_order_relaxed); }
+    void setSmartDisableEnabled(bool enabled) noexcept { smartDisableEnabled_.store(enabled, std::memory_order_relaxed); }
+    bool isSmartDisableEnabled() const noexcept { return smartDisableEnabled_.load(std::memory_order_relaxed); }
+    void setSmartHyperFocusEnabled(bool enabled) noexcept { smartHyperFocus_.store(enabled, std::memory_order_relaxed); }
+    bool isSmartHyperFocusEnabled() const noexcept { return smartHyperFocus_.load(std::memory_order_relaxed); }
+    int32_t getSmartSleepingPluginCount() const noexcept { return smartSleepingCount_.load(std::memory_order_relaxed); }
+    int32_t getSmartActivePluginCount() const noexcept { return smartActiveCount_.load(std::memory_order_relaxed); }
 
     // Lock-free API callable from JNI / UI threads
     bool triggerPad(uint8_t index, float velocity, float pitchOffset = 0.0f) noexcept;
@@ -1395,6 +1450,9 @@ public:
     float getMixerChannelVolume(uint8_t ch) const noexcept;
     bool setMixerChannelPan(uint8_t ch, float pan) noexcept;
     float getMixerChannelPan(uint8_t ch) const noexcept;
+    bool setMixerChannelSpatialPan(uint8_t ch, float x, float y, float z) noexcept;
+    float getMixerChannelPanY(uint8_t ch) const noexcept;
+    float getMixerChannelPanZ(uint8_t ch) const noexcept;
     bool setMixerChannelMute(uint8_t ch, bool mute) noexcept;
     bool getMixerChannelMute(uint8_t ch) const noexcept;
     bool setMixerChannelSolo(uint8_t ch, bool solo) noexcept;
@@ -1411,7 +1469,7 @@ public:
     float getMixerSlotParam(uint8_t ch, uint8_t slot, uint8_t paramIdx) const noexcept;
     void getMixerSlotMeters(uint8_t ch, uint8_t slot, float* outMeters5) const noexcept;
     void getOttMeters(uint8_t ch, uint8_t slot, float* outMeters9) const noexcept;
-    void getSidechainMeters(uint8_t ch, uint8_t slot, float* outMeters10) const noexcept;
+    void getSidechainMeters(uint8_t ch, uint8_t slot, float* outMeters12) const noexcept;
     void setMixerEqMonitorSlot(int32_t ch, int32_t slot) noexcept;
     bool readMixerEqTelemetry(float* out138) const noexcept;
 
@@ -1421,11 +1479,13 @@ public:
     float getMasterPeakR() const noexcept { return masterPeakR_.load(std::memory_order_relaxed); }
     float getMasterLufs() const noexcept { return masterLufs_.load(std::memory_order_relaxed); }
     float getMasterCorrelation() const noexcept { return masterCorrelation_.load(std::memory_order_relaxed); }
+    bool readLiveScopeStereo(float* outL, float* outR, int32_t count) const noexcept;
     float getTimelinePlayheadBeat() const noexcept { return timelinePlayheadBeat_.load(std::memory_order_relaxed); }
     float getCpuLoad() const noexcept { return cpuLoad_.load(std::memory_order_relaxed); }
     int32_t getXRunCount() noexcept;
     float getLatencyMillis() const noexcept { return latencyMillis_.load(std::memory_order_relaxed); }
     int32_t getSampleRate() const noexcept { return sampleRate_; }
+    int32_t getFramesPerBurst() const noexcept { return framesPerBurst_; }
     int32_t getBufferSize() const noexcept { return bufferSizeInFrames_.load(std::memory_order_relaxed); }
     bool isRunning() const noexcept { return isRunning_.load(std::memory_order_relaxed); }
     int32_t getActiveVoiceCount() const noexcept { return activeVoiceCount_.load(std::memory_order_relaxed); }
@@ -1466,10 +1526,11 @@ public:
         const float* flatPointValues,
         const int32_t* patternIndices = nullptr) noexcept;
 
-    // Koala Pad Swap / Copy / Merge API
+    // Koala Pad Swap / Copy / Merge / Append API
     bool swapPads(uint8_t padA, uint8_t padB) noexcept;
     bool copyPad(uint8_t srcIdx, uint8_t dstIdx) noexcept;
     bool mergePads(uint8_t srcIdx, uint8_t dstIdx) noexcept;
+    bool appendPadToEnd(uint8_t srcIdx, uint8_t dstIdx) noexcept;
 
     // Media Browser Audio Preview Voice
     bool loadAndPlayPreview(SampleData* sample, bool loop) noexcept;
@@ -1543,6 +1604,22 @@ public:
     bool isMasterRecording() const noexcept { return masterRecActive_.load(std::memory_order_relaxed); }
     int64_t getMasterRecordedFrames() const noexcept { return static_cast<int64_t>(masterRecTotalFrames_.load(std::memory_order_relaxed)); }
 
+    // In-App Video+Audio Recorder Master PCM Tap (wait-free SPSC ring; never blocks DSP)
+    bool startInAppRecAudioTap() noexcept;
+    void stopInAppRecAudioTap() noexcept;
+    int32_t drainInAppRecAudio(float* outInterleaved, int32_t maxFloats) noexcept;
+    bool isInAppRecAudioActive() const noexcept { return inAppRecActive_.load(std::memory_order_acquire); }
+    int64_t getInAppRecAudioDropped() const noexcept { return static_cast<int64_t>(inAppRecDroppedFloats_.load(std::memory_order_relaxed)); }
+    int32_t getInAppRecAudioSampleRate() const noexcept { return sampleRate_ > 0 ? sampleRate_ : 48000; }
+
+    // Unified Rust Engine Bridge (ABI v3 — links libzampler_ffi.a when ENABLE_RUST_BRIDGE=ON)
+    void getRustBridgeInfo(char* outBuf, size_t outCap) const noexcept { rustAdapter_.formatBridgeInfo(outBuf, outCap); }
+    int32_t getRustAbiVersion() const noexcept { return static_cast<int32_t>(rustAdapter_.abiVersion()); }
+    bool isRustCoreLinked() const noexcept { return zampler::RustEngineAdapter::isRustLinked(); }
+    void setRustRecorderConfig(int32_t fps, int32_t codec, int32_t width, int32_t height, int32_t bitrateMbps, int32_t ringMb, int32_t sampleRateHz, bool appOnly) noexcept;
+    void updateRustRecorderTelemetry(const int64_t* stats9) noexcept;
+    void getRustRecorderStats(int64_t* outStats9) const noexcept;
+
     // Pad config & EQ getters for UI sync
     PadConfig getPadConfig(uint8_t padIndex) const noexcept;
     int8_t getPadMixerChannel(uint8_t padIndex) const noexcept;
@@ -1597,6 +1674,16 @@ public:
     float getPadSidechainGr(uint8_t targetPad) const noexcept {
         return (targetPad < NUM_PADS) ? scGrRead_[targetPad].load(std::memory_order_relaxed) : 0.0f;
     }
+    void getPadSidechainTelemetry(uint8_t targetPad, float* out3) const noexcept {
+        if (!out3) return;
+        if (targetPad >= NUM_PADS) {
+            out3[0] = 0.0f; out3[1] = 0.0f; out3[2] = 0.0f;
+            return;
+        }
+        out3[0] = scKeyPeakRead_[targetPad].load(std::memory_order_relaxed);
+        out3[1] = scGrRead_[targetPad].load(std::memory_order_relaxed);
+        out3[2] = scTargetPeakRead_[targetPad].load(std::memory_order_relaxed);
+    }
 
     // Offline DSP operations (called on background thread; swapSample handles lock-free audio thread swap)
     bool normalizeSample(uint8_t padIndex) noexcept;
@@ -1609,8 +1696,9 @@ public:
     bool isPlaying() const noexcept { return isPlaying_.load(std::memory_order_relaxed); }
     bool setRecording(bool rec) noexcept;
     bool isRecording() const noexcept { return isRecording_.load(std::memory_order_relaxed); }
-    void setRecQuantizeMode(int32_t mode) noexcept { recQuantizeMode_.store(mode < 0 ? 0 : (mode > 2 ? 2 : mode), std::memory_order_relaxed); }
+    void setRecQuantizeMode(int32_t mode) noexcept { recQuantizeMode_.store(mode < 0 ? 0 : (mode > 6 ? 6 : mode), std::memory_order_relaxed); }
     int32_t getRecQuantizeMode() const noexcept { return recQuantizeMode_.load(std::memory_order_relaxed); }
+    uint64_t getActivePadPlaybackMask() const noexcept { return activePadPlaybackMask_.load(std::memory_order_relaxed); }
     bool setBpm(float bpm) noexcept;
     float getBpm() const noexcept { return bpm_.load(std::memory_order_relaxed); }
     bool setSwing(float swing) noexcept;
@@ -1691,6 +1779,10 @@ private:
     int32_t sampleRate_{48000};
     int32_t framesPerBurst_{192};
     std::atomic<int32_t> bufferSizeInFrames_{384};
+    std::atomic<bool> bitPerfectMode_{false};
+    std::atomic<int32_t> dacSampleRate_{0};
+    std::atomic<bool> streamIsExclusive_{false};
+    std::atomic<int32_t> streamApiCode_{0}; // 0 = Unknown, 1 = OpenSLES, 2 = AAudio
 
     // Preallocated fixed voice pool (VOICE_POOL_SIZE = 32)
     alignas(64) Voice voices_[VOICE_POOL_SIZE];
@@ -1708,6 +1800,8 @@ private:
     alignas(64) std::atomic<float> padLiveGain_[NUM_PADS];
     alignas(64) std::atomic<float> padLivePan_[NUM_PADS];
     alignas(64) std::atomic<float> padLiveFilterCutoff_[NUM_PADS];
+    // Explicit atomic Master(-1)-to-channel(0..9) routing mirror (zero locks on audio callback)
+    alignas(64) std::atomic<int32_t> padMixerChannel_[NUM_PADS];
     alignas(64) std::atomic<float> padLiveFilterRes_[NUM_PADS];
     alignas(64) std::atomic<uint8_t> padLiveModDirty_[NUM_PADS];
 
@@ -1724,7 +1818,12 @@ private:
     alignas(64) float channelMixBuffers_[NUM_MIXER_CHANNELS][MAX_AUDIO_CHUNK_FRAMES * 2];
     alignas(64) float sidechainChannelDry_[NUM_MIXER_CHANNELS][MAX_AUDIO_CHUNK_FRAMES * 2];
     alignas(64) float osScratchBuffer_[MAX_AUDIO_CHUNK_FRAMES * 2];
+    alignas(64) float directOutScratch_[MAX_AUDIO_CHUNK_FRAMES * 2];
     bool sidechainChannelHasSignal_[NUM_MIXER_CHANNELS]{false};
+    std::atomic<bool> smartDisableEnabled_{true};
+    std::atomic<bool> smartHyperFocus_{false};
+    std::atomic<int32_t> smartSleepingCount_{0};
+    std::atomic<int32_t> smartActiveCount_{0};
     std::atomic<int32_t> liveOversampling_{1};
     float decimLp1L_{0.0f}, decimLp1R_{0.0f};
     float decimLp2L_{0.0f}, decimLp2R_{0.0f};
@@ -1752,6 +1851,8 @@ private:
     bool vulfPoolUsed_[MAX_CHAN_VULF_POOL]{false};
     GhzTapePoolItem tapePool_[MAX_CHAN_TAPE_POOL];
     bool tapePoolUsed_[MAX_CHAN_TAPE_POOL]{false};
+    ExciterXPoolItem exciterXPool_[MAX_CHAN_EXCITER_X_POOL];
+    bool exciterXPoolUsed_[MAX_CHAN_EXCITER_X_POOL]{false};
 
     // Lock-free real-time Pre/Post FFT monitor ring for Pro EQ 4V popup
     std::atomic<int32_t> proEqMonitorCh_{-1};
@@ -1811,12 +1912,25 @@ private:
     std::mutex masterRecLifecycleMutex_;
     std::atomic<bool> masterRecActive_{false};
     std::atomic<bool> masterRecRecordBus_{true};
+    std::atomic<uint32_t> masterRecInCallback_{0};
     std::atomic<uint32_t> masterRecWriteIdx_{0};
     std::atomic<uint32_t> masterRecReadIdx_{0};
     std::atomic<uint64_t> masterRecTotalFrames_{0};
     float* masterRecRing_{nullptr};
     std::string masterRecTempPath_;
     std::thread masterRecWriterThread_;
+
+    // In-App Video+Audio Recorder SPSC Master PCM Tap (262,144 floats = ~2.73s stereo @ 48kHz)
+    static constexpr uint32_t INAPP_REC_RING_FLOATS = 262144;
+    std::mutex inAppRecLifecycleMutex_;
+    std::atomic<bool> inAppRecActive_{false};
+    std::atomic<uint32_t> inAppRecWriteIdx_{0};
+    std::atomic<uint32_t> inAppRecReadIdx_{0};
+    std::atomic<uint64_t> inAppRecDroppedFloats_{0};
+    float* inAppRecRing_{nullptr};
+
+    // Unified Rust/C++ ABI v3 Adapter
+    zampler::RustEngineAdapter rustAdapter_;
 
     bool writeInterleavedPcmToFile(
         const char* filePath,
@@ -1858,9 +1972,41 @@ private:
     double stepFrameCounter_{0.0};
     bool wasPlaying_{false};
     uint64_t totalRenderedFrames_{0};
-    int32_t suppressRecTick_[NUM_PADS]{};
-    uint64_t suppressRecUntilFrame_[NUM_PADS]{};
+    static constexpr size_t SUPPRESS_REC_RING = 4;
+    int32_t suppressRecTicks_[NUM_PADS][SUPPRESS_REC_RING]{};
+    uint64_t suppressRecUntil_[NUM_PADS][SUPPRESS_REC_RING]{};
+    uint8_t suppressRecWriteIdx_[NUM_PADS]{};
     uint64_t suppressMelodicUntilFrame_[MAX_MELODIC_NOTES]{};
+
+    inline void clearRecSuppression() noexcept {
+        for (size_t p = 0; p < NUM_PADS; ++p) {
+            suppressRecWriteIdx_[p] = 0;
+            for (size_t s = 0; s < SUPPRESS_REC_RING; ++s) {
+                suppressRecTicks_[p][s] = -1;
+                suppressRecUntil_[p][s] = 0;
+            }
+        }
+    }
+
+    inline void recordRecSuppression(uint8_t pad, int32_t tick, uint64_t untilFrame) noexcept {
+        if (pad >= NUM_PADS) return;
+        const size_t idx = suppressRecWriteIdx_[pad] & (SUPPRESS_REC_RING - 1);
+        suppressRecTicks_[pad][idx] = tick;
+        suppressRecUntil_[pad][idx] = untilFrame;
+        suppressRecWriteIdx_[pad] = static_cast<uint8_t>((idx + 1) & (SUPPRESS_REC_RING - 1));
+    }
+
+    inline bool consumeRecSuppression(uint8_t pad, int32_t tick, uint64_t nowFrame) noexcept {
+        if (pad >= NUM_PADS) return false;
+        for (size_t s = 0; s < SUPPRESS_REC_RING; ++s) {
+            if (suppressRecTicks_[pad][s] == tick && nowFrame < suppressRecUntil_[pad][s]) {
+                suppressRecTicks_[pad][s] = -1;
+                suppressRecUntil_[pad][s] = 0;
+                return true;
+            }
+        }
+        return false;
+    }
 
     // Per-Pad Mini Sidechain (Duck + Mask + Adaptive Gullfoss EQ) — zero heap allocs
     std::atomic<uint64_t> scSrcMask_[NUM_PADS]{};
@@ -1869,6 +2015,8 @@ private:
     std::atomic<float> scMaskAmt_[NUM_PADS]{};
     std::atomic<float> scAdaptAmt_[NUM_PADS]{};
     std::atomic<float> scGrRead_[NUM_PADS]{};
+    std::atomic<float> scKeyPeakRead_[NUM_PADS]{};
+    std::atomic<float> scTargetPeakRead_[NUM_PADS]{};
     float scEnv_[NUM_PADS]{};
     float scPadChunkEnv_[NUM_PADS]{};
     float scMaskLpL_[NUM_PADS]{};
@@ -1908,6 +2056,11 @@ private:
     std::atomic<float> masterPeakR_{0.0f};
     std::atomic<float> masterLufs_{-70.0f};
     std::atomic<float> masterCorrelation_{1.0f};
+    static constexpr uint32_t SCOPE_RING_SIZE = 512;
+    static constexpr uint32_t SCOPE_RING_MASK = SCOPE_RING_SIZE - 1;
+    alignas(64) float scopeRingL_[SCOPE_RING_SIZE]{};
+    alignas(64) float scopeRingR_[SCOPE_RING_SIZE]{};
+    std::atomic<uint32_t> scopeWriteIdx_{0};
     float lufsMeanSq_{0.0f};
     float corrNum_{0.0f};
     float corrDenL_{0.0f};
@@ -1917,6 +2070,7 @@ private:
     std::atomic<float> latencyMillis_{0.0f};
     std::atomic<int32_t> activeVoiceCount_{0};
     alignas(64) std::atomic<float> padPlayhead_[NUM_PADS];
+    std::atomic<uint64_t> activePadPlaybackMask_{0ULL};
 
     // CPU topology & one-shot audio-thread affinity state
     zampler::CpuTopology cpuTopology_{};

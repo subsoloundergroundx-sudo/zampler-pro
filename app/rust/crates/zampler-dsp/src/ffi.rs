@@ -153,3 +153,52 @@ pub unsafe extern "C" fn zdsp_clamp_rack_params(
     }
     DspError::Ok as i32
 }
+
+#[no_mangle]
+pub extern "C" fn zdsp_spatial_bank_create() -> *mut crate::spatial_pan::SpatialPanBank {
+    Box::into_raw(Box::new(crate::spatial_pan::SpatialPanBank::new()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zdsp_spatial_bank_destroy(ptr: *mut crate::spatial_pan::SpatialPanBank) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zdsp_spatial_bank_set_xyz(
+    ptr: *const crate::spatial_pan::SpatialPanBank,
+    ch: usize,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> i32 {
+    if ptr.is_null() {
+        return DspError::NullPointer as i32;
+    }
+    let ok = (*ptr).set_channel_xyz(ch, crate::spatial_pan::SpatialPanParams { x, y, z });
+    if ok { DspError::Ok as i32 } else { DspError::InvalidChannels as i32 }
+}
+
+/// Hard real-time safe stereo 3D XYZ panner entry point (zero alloc, zero locks).
+#[no_mangle]
+pub unsafe extern "C" fn zdsp_spatial_bank_process_rt(
+    ptr: *mut crate::spatial_pan::SpatialPanBank,
+    ch: usize,
+    interleaved_ptr: *mut f32,
+    total_floats: usize,
+    sample_rate_hz: f32,
+    gain: f32,
+    out_peak_l: *mut f32,
+    out_peak_r: *mut f32,
+) -> i32 {
+    if ptr.is_null() || interleaved_ptr.is_null() {
+        return DspError::NullPointer as i32;
+    }
+    let buf = slice::from_raw_parts_mut(interleaved_ptr, total_floats);
+    let (pl, pr) = (*ptr).process_channel(ch, buf, sample_rate_hz, gain);
+    if !out_peak_l.is_null() { *out_peak_l = pl; }
+    if !out_peak_r.is_null() { *out_peak_r = pr; }
+    DspError::Ok as i32
+}

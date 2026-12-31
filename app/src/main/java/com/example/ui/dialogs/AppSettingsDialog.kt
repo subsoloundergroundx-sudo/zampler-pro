@@ -1,8 +1,10 @@
 package com.example.ui.dialogs
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,10 +24,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.NativeEngine
+import com.example.ui.graphics.GraphicsCapabilities
+import com.example.ui.graphics.GraphicsSettings
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.BgScaleMode
 import com.example.ui.theme.LocalPadForgeVisuals
+import com.example.ui.theme.MaterialYouSeed
 import com.example.ui.theme.Wp8Accent
+import com.example.media.InAppRecConfig
+import com.example.media.InAppRecState
+import com.example.ui.theme.xperiaSkeuomorphicBevel
 
 @Composable
 fun AppSettingsDialog(
@@ -50,14 +58,39 @@ fun AppSettingsDialog(
     onClearWallpaper: () -> Unit = {},
     uiScaleDpi: Float = 1.0f,
     onChangeUiScaleDpi: (Float) -> Unit = {},
+    iconOnlyUiEnabled: Boolean = false,
+    onToggleIconOnlyUi: (Boolean) -> Unit = {},
     isEngineRunning: Boolean = false,
     onOpenProjectMenu: () -> Unit = {},
     onPanicStop: () -> Unit = {},
     onToggleEngine: () -> Unit = {},
+    bitPerfectUsbEnabled: Boolean = false,
+    isUsbDacConnected: Boolean = false,
+    usbSupportedRates: List<Int> = emptyList(),
+    onToggleBitPerfectUsb: (Boolean) -> Unit = {},
+    smartDisableEnabled: Boolean = true,
+    onToggleSmartDisable: (Boolean) -> Unit = {},
+    hyperFocusEnabled: Boolean = false,
+    onToggleHyperFocus: (Boolean) -> Unit = {},
+    materialYouEnabled: Boolean = false,
+    materialYouSeed: MaterialYouSeed? = null,
+    onToggleMaterialYou: (Boolean) -> Unit = {},
+    recCountIn3sEnabled: Boolean = false,
+    onToggleRecCountIn3s: (Boolean) -> Unit = {},
+    graphicsSettings: GraphicsSettings = GraphicsSettings(),
+    graphicsCapabilities: GraphicsCapabilities? = null,
+    onUpdateGraphicsSettings: (GraphicsSettings) -> Unit = {},
+    inAppRecConfig: InAppRecConfig = InAppRecConfig(),
+    inAppRecState: InAppRecState = InAppRecState(),
+    onUpdateInAppRecConfig: (InAppRecConfig) -> Unit = {},
+    onToggleInAppRecord: () -> Unit = {},
+    onPickInAppRecFolder: () -> Unit = {},
+    onClearInAppRecFolder: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val v = LocalPadForgeVisuals.current
-    var activeTab by remember { mutableStateOf(0) } // 0 = THEMES, 1 = AUDIO ENGINE
+    var showRecModeConfig by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(0) } // 0 = THEMES, 1 = AUDIO, 2 = GRAPHICS, 3 = SHIZUKU
     var selectedRate by remember(sampleRateHz) { mutableStateOf(if (sampleRateHz == 44100) 44100 else 48000) }
     var selectedBurst by remember(bufferSizeFrames) {
         mutableStateOf(
@@ -73,13 +106,15 @@ fun AppSettingsDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.media.RegisterOverlayWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .widthIn(max = 560.dp)
                 .clip(RoundedCornerShape(v.cornerRadiusDp))
                 .background(v.bgPanel)
-                .border(1.5.dp, v.accentPrimary, RoundedCornerShape(v.cornerRadiusDp))
+                .xperiaSkeuomorphicBevel(v.isSkeuomorphic, v.cornerRadiusDp, glossAlpha = 0.14f)
+                .border(1.5.dp, if (v.isSkeuomorphic) Color(0xFF8DA0B8).copy(alpha = 0.65f) else v.accentPrimary, RoundedCornerShape(v.cornerRadiusDp))
                 .padding(14.dp)
                 .testTag("settings_dialog")
         ) {
@@ -89,7 +124,7 @@ fun AppSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = if (v.isWp8) "settings" else "SYSTEM SETTINGS",
                         color = v.textPrimary,
@@ -105,19 +140,72 @@ fun AppSettingsDialog(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(v.cornerRadiusDp))
-                        .background(v.bgSurface)
-                        .border(1.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
-                        .clickable { onDismiss() }
-                        .testTag("settings_close_btn")
-                        .semantics { contentDescription = "Close Settings" },
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("DONE", color = v.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    val recActive = inAppRecState.isRecording
+                    val recColor = if (recActive) Color(0xFFFF3B30) else v.accentSecondary
+                    @OptIn(ExperimentalFoundationApi::class)
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (recActive) Color(0x33FF3B30) else v.bgSurface)
+                            .xperiaSkeuomorphicBevel(v.isSkeuomorphic, v.cornerRadiusDp, glossAlpha = 0.16f)
+                            .border(1.dp, recColor, RoundedCornerShape(v.cornerRadiusDp))
+                            .combinedClickable(
+                                onClick = { onToggleInAppRecord() },
+                                onLongClick = { showRecModeConfig = true }
+                            )
+                            .padding(horizontal = 10.dp)
+                            .testTag("settings_rec_mode_btn")
+                            .semantics {
+                                contentDescription = if (recActive) {
+                                    "Parar gravação Rec Mode. Segure para configurar."
+                                } else {
+                                    "Iniciar gravação Rec Mode. Segure para configurar."
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (inAppRecState.isFinalizing) "MUX..." else if (recActive) "● REC" else "REC MODE",
+                            color = recColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = v.titleFont
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(v.bgSurface)
+                            .xperiaSkeuomorphicBevel(v.isSkeuomorphic, v.cornerRadiusDp, glossAlpha = 0.16f)
+                            .border(1.dp, v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                            .clickable { onDismiss() }
+                            .padding(horizontal = 10.dp)
+                            .testTag("settings_close_btn")
+                            .semantics { contentDescription = "Close Settings" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("DONE", color = v.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
+            }
+
+            if (showRecModeConfig) {
+                RecModeConfigDialog(
+                    config = inAppRecConfig,
+                    state = inAppRecState,
+                    onUpdateConfig = onUpdateInAppRecConfig,
+                    onToggleRecord = onToggleInAppRecord,
+                    onPickOutputFolder = onPickInAppRecFolder,
+                    onClearOutputFolder = onClearInAppRecFolder,
+                    onDismiss = { showRecModeConfig = false }
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -194,9 +282,9 @@ fun AppSettingsDialog(
             // Section Tabs (48dp height)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val tabs = listOf("THEMES", "AUDIO ENGINE")
+                val tabs = listOf("THEMES", "AUDIO", "GRAPHICS", "SHIZUKU")
                 tabs.forEachIndexed { idx, label ->
                     val selected = activeTab == idx
                     Box(
@@ -217,9 +305,10 @@ fun AppSettingsDialog(
                         Text(
                             text = label,
                             color = if (selected) Color.White else v.textSecondary,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            fontFamily = v.titleFont
+                            fontFamily = v.titleFont,
+                            maxLines = 1
                         )
                     }
                 }
@@ -306,6 +395,15 @@ fun AppSettingsDialog(
                         onClick = { onSelectTheme(AppThemeStyle.STUDIO_LIGHT) }
                     )
 
+                    // 8. Xperia X8 (2010 Skeuomorphic Glossy Dark Glass + Brushed Silver + Timescape Blue)
+                    ThemeOptionTile(
+                        style = AppThemeStyle.XPERIA_X8,
+                        selected = currentTheme == AppThemeStyle.XPERIA_X8,
+                        previewColor = Color(0xFF2A9DF4),
+                        testTagName = "theme_option_xperia_x8",
+                        onClick = { onSelectTheme(AppThemeStyle.XPERIA_X8) }
+                    )
+
                     if (currentTheme == AppThemeStyle.WINDOWS_PHONE_8) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -389,6 +487,63 @@ fun AppSettingsDialog(
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (iconOnlyUiEnabled) v.accentPrimary.copy(alpha = 0.14f) else v.bgSurface)
+                            .border(
+                                1.2.dp,
+                                if (iconOnlyUiEnabled) v.accentPrimary else v.borderColor,
+                                RoundedCornerShape(v.cornerRadiusDp)
+                            )
+                            .clickable { onToggleIconOnlyUi(!iconOnlyUiEnabled) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("settings_icon_only_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "MODO ÍCONES (SEM TEXTO)",
+                                color = if (iconOnlyUiEnabled) v.accentPrimary else v.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = v.titleFont
+                            )
+                            Text(
+                                text = "Usa ícones no lugar dos textos em abas, botões e editor para evitar sobreposição em DPI alto.",
+                                color = v.textSecondary,
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                fontFamily = v.bodyFont
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 56.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                .background(if (iconOnlyUiEnabled) v.accentPrimary else v.bgPanelElevated)
+                                .border(
+                                    1.dp,
+                                    if (iconOnlyUiEnabled) v.accentPrimary else v.borderColor,
+                                    RoundedCornerShape(v.cornerRadiusDp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (iconOnlyUiEnabled) "ON" else "OFF",
+                                color = if (iconOnlyUiEnabled) v.onAccentPrimary else v.textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = v.titleFont
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "SIZE DPI (ESCALA DA INTERFACE): ${(uiScaleDpi * 100).toInt()}%",
                         color = v.accentPrimary,
@@ -439,6 +594,13 @@ fun AppSettingsDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("settings_dpi_slider")
+                        )
+                        Text(
+                            text = "Ajuste automático: em telas estreitas o limite de DPI se adapta para manter tudo sem sobreposição.",
+                            color = v.textSecondary,
+                            fontSize = 9.sp,
+                            lineHeight = 12.sp,
+                            fontFamily = v.bodyFont
                         )
                     }
 
@@ -545,7 +707,85 @@ fun AppSettingsDialog(
                             )
                         }
                     }
-                } else {
+                    // Material You Dynamic Color (harmonizes ALL UI + Sample Editor with wallpaper/system)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (materialYouEnabled) v.accentPrimary.copy(alpha = 0.14f) else v.bgSurface)
+                            .border(
+                                1.5.dp,
+                                if (materialYouEnabled) v.accentPrimary else v.borderColor,
+                                RoundedCornerShape(v.cornerRadiusDp)
+                            )
+                            .clickable { onToggleMaterialYou(!materialYouEnabled) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_material_you_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "MATERIAL YOU (CORES DO FUNDO)",
+                                    color = if (materialYouEnabled) v.accentPrimary else v.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = v.titleFont
+                                )
+                                Text(
+                                    text = "Harmoniza pads, mixer, timeline e Editor de Sample com o papel de parede.",
+                                    color = v.textSecondary,
+                                    fontSize = 9.sp,
+                                    lineHeight = 12.sp,
+                                    fontFamily = v.bodyFont
+                                )
+                                if (materialYouEnabled && materialYouSeed != null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        listOf(
+                                            materialYouSeed.primary,
+                                            materialYouSeed.secondary,
+                                            androidx.compose.ui.graphics.lerp(materialYouSeed.surfaceBase, materialYouSeed.primary, 0.28f),
+                                            materialYouSeed.surfaceBase
+                                        ).forEach { sw ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(sw)
+                                                    .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                    .background(if (materialYouEnabled) v.accentPrimary else v.bgPanel)
+                                    .border(1.dp, if (materialYouEnabled) v.accentPrimary else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                    .clickable { onToggleMaterialYou(!materialYouEnabled) }
+                                    .semantics { contentDescription = "Toggle Material You dynamic color from wallpaper" }
+                                    .testTag("settings_material_you_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (materialYouEnabled) "ON" else "OFF",
+                                    color = if (materialYouEnabled) v.onAccentPrimary else v.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = v.titleFont
+                                )
+                            }
+                        }
+                    }
+                } else if (activeTab == 1) {
                     // AUDIO ENGINE TAB
                     Box(
                         modifier = Modifier
@@ -563,6 +803,237 @@ fun AppSettingsDialog(
                                 color = v.textSecondary,
                                 fontSize = 11.sp
                             )
+                        }
+                    }
+
+                    // Bit-Perfect USB-C DAC Mode Toggle & Live Stream Status
+                    val streamStatus = remember(sampleRateHz, bufferSizeFrames, bitPerfectUsbEnabled, isUsbDacConnected) {
+                        NativeEngine.getAudioStreamStatus()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (bitPerfectUsbEnabled) v.accentPrimary.copy(alpha = 0.14f) else v.bgSurface)
+                            .border(
+                                1.5.dp,
+                                if (bitPerfectUsbEnabled && isUsbDacConnected) v.statusPositive else if (bitPerfectUsbEnabled) v.accentPrimary else v.borderColor,
+                                RoundedCornerShape(v.cornerRadiusDp)
+                            )
+                            .padding(10.dp)
+                            .testTag("settings_bit_perfect_card")
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "BIT-PERFECT USB-C DAC",
+                                        color = if (bitPerfectUsbEnabled) v.accentPrimary else v.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = v.titleFont
+                                    )
+                                    Text(
+                                        text = if (isUsbDacConnected) {
+                                            val ratesLabel = usbSupportedRates.takeIf { it.isNotEmpty() }
+                                                ?.joinToString("/") { "${it / 1000.0}k" }
+                                                ?: "${sampleRateHz / 1000.0}k"
+                                            "DAC USB detectado • Suporta: $ratesLabel"
+                                        } else {
+                                            "Aguardando fone/DAC USB-C (otimiza automaticamente)"
+                                        },
+                                        color = if (isUsbDacConnected) v.statusPositive else v.textSecondary,
+                                        fontSize = 10.sp,
+                                        fontFamily = v.bodyFont
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                        .background(if (bitPerfectUsbEnabled) v.accentPrimary else v.bgPanel)
+                                        .border(1.dp, if (bitPerfectUsbEnabled) v.accentPrimary else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                        .clickable { onToggleBitPerfectUsb(!bitPerfectUsbEnabled) }
+                                        .semantics { contentDescription = "Toggle Bit-Perfect USB-C DAC mode" }
+                                        .testTag("settings_bit_perfect_toggle"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (bitPerfectUsbEnabled) "ON" else "OFF",
+                                        color = if (bitPerfectUsbEnabled) v.onAccentPrimary else v.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = v.titleFont
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val modeTag = if (streamStatus.isExclusive) "EXCLUSIVE" else "SHARED"
+                                val modeColor = if (streamStatus.isExclusive) v.statusPositive else v.statusWarning
+                                Text(
+                                    text = "${streamStatus.apiName} • $modeTag • ${streamStatus.sampleRate / 1000.0} kHz • ${streamStatus.framesPerBurst}f",
+                                    color = modeColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = v.bodyFont
+                                )
+                            }
+                            Text(
+                                text = "Modo exclusivo sem SRC depende do driver HAL do aparelho. Em DACs USB compatíveis, entrega saída direta Float em baixa latência.",
+                                color = v.textSecondary,
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                fontFamily = v.bodyFont
+                            )
+                        }
+                    }
+
+                    // Smart Disable (FL Studio-style intelligent DSP sleep / CPU saver)
+                    val smartStatus = remember(smartDisableEnabled, sampleRateHz, bufferSizeFrames) {
+                        NativeEngine.getSmartDisableStatus()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (smartDisableEnabled) v.statusPositive.copy(alpha = 0.12f) else v.bgSurface)
+                            .border(
+                                1.5.dp,
+                                if (smartDisableEnabled) v.statusPositive else v.borderColor,
+                                RoundedCornerShape(v.cornerRadiusDp)
+                            )
+                            .padding(10.dp)
+                            .testTag("settings_smart_disable_card")
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "SMART DISABLE (REPOUSO DE CPU)",
+                                        color = if (smartDisableEnabled) v.statusPositive else v.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = v.titleFont
+                                    )
+                                    val totalPlugins = smartStatus.sleepingPlugins + smartStatus.activePlugins
+                                    Text(
+                                        text = if (smartDisableEnabled) {
+                                            if (totalPlugins > 0) "${smartStatus.sleepingPlugins}/$totalPlugins plugins em repouso"
+                                            else "Ativo: suspende plugins silenciosos automaticamente"
+                                        } else {
+                                            "Desativado: todos os plugins processam sempre"
+                                        },
+                                        color = v.textSecondary,
+                                        fontSize = 10.sp,
+                                        fontFamily = v.bodyFont
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                        .background(if (smartDisableEnabled) v.statusPositive else v.bgPanel)
+                                        .border(1.dp, if (smartDisableEnabled) v.statusPositive else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                        .clickable { onToggleSmartDisable(!smartDisableEnabled) }
+                                        .semantics { contentDescription = "Toggle Smart Disable CPU sleep mode" }
+                                        .testTag("settings_smart_disable_toggle"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (smartDisableEnabled) "ON" else "OFF",
+                                        color = if (smartDisableEnabled) Color(0xFF0E1014) else v.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = v.titleFont
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (hyperFocusEnabled) {
+                                    "Hiperfoco Máximo ativo (aba Gráficos): cauda reduzida para freezer mais rápido (0,35s seco / 1,2s reverb/delay) e economia em abas ocultas."
+                                } else {
+                                    "Ao editar MIDI ou arranjo em silêncio, plugins sem sinal entram em repouso após a cauda e acordam na hora quando o áudio volta."
+                                },
+                                color = if (hyperFocusEnabled) v.statusPositive else v.textSecondary,
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                fontFamily = v.bodyFont
+                            )
+                        }
+                    }
+
+                    // FL Studio-style 3-second Count-In Recording toggle
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (recCountIn3sEnabled) v.accentRecord.copy(alpha = 0.14f) else v.bgSurface)
+                            .border(
+                                1.5.dp,
+                                if (recCountIn3sEnabled) v.accentRecord else v.borderColor,
+                                RoundedCornerShape(v.cornerRadiusDp)
+                            )
+                            .clickable { onToggleRecCountIn3s(!recCountIn3sEnabled) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_rec_countin_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "REC COUNT-IN 3 SEGUNDOS",
+                                    color = if (recCountIn3sEnabled) v.accentRecord else v.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = v.titleFont
+                                )
+                                Text(
+                                    text = "Contagem regressiva 3… 2… 1… antes de iniciar gravação (estilo FL Studio).",
+                                    color = v.textSecondary,
+                                    fontSize = 9.sp,
+                                    lineHeight = 12.sp,
+                                    fontFamily = v.bodyFont
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 64.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                    .background(if (recCountIn3sEnabled) v.accentRecord else v.bgPanel)
+                                    .border(1.dp, if (recCountIn3sEnabled) v.accentRecord else v.borderColor, RoundedCornerShape(v.cornerRadiusDp))
+                                    .clickable { onToggleRecCountIn3s(!recCountIn3sEnabled) }
+                                    .semantics { contentDescription = "Toggle 3 second recording count-in" }
+                                    .testTag("settings_rec_countin_toggle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (recCountIn3sEnabled) "ON" else "OFF",
+                                    color = if (recCountIn3sEnabled) Color.White else v.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = v.titleFont
+                                )
+                            }
                         }
                     }
 
@@ -624,6 +1095,20 @@ fun AppSettingsDialog(
                         valueRange = 0.2f..1.0f,
                         modifier = Modifier.fillMaxWidth().testTag("settings_velocity_slider")
                     )
+                } else if (activeTab == 2 && graphicsCapabilities != null) {
+                    GraphicsSettingsTab(
+                        settings = graphicsSettings,
+                        capabilities = graphicsCapabilities,
+                        onUpdateSettings = onUpdateGraphicsSettings,
+                        hyperFocusEnabled = hyperFocusEnabled,
+                        onToggleHyperFocus = onToggleHyperFocus
+                    )
+                } else if (activeTab == 3) {
+                    DevShizukuSettingsTab(
+                        graphicsSettings = graphicsSettings,
+                        capabilities = graphicsCapabilities,
+                        onUpdateGraphicsSettings = onUpdateGraphicsSettings
+                    )
                 }
             }
         }
@@ -669,14 +1154,49 @@ private fun ThemeOptionTile(
                         AppThemeStyle.LOGIC_PRO -> Color(0xFF282A2E)
                         AppThemeStyle.EIGHT_BIT_LITE -> Color(0xFF101418)
                         AppThemeStyle.STUDIO_LIGHT -> Color(0xFFF3F5F8)
+                        AppThemeStyle.XPERIA_X8 -> Color(0xFF141B26)
                     }
                 )
-                .border(1.5.dp, previewColor),
+                .border(
+                    width = 1.5.dp,
+                    color = if (style == AppThemeStyle.XPERIA_X8) Color(0xFF8DA0B8) else previewColor
+                ),
             contentAlignment = Alignment.Center
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Box(modifier = Modifier.size(14.dp).background(previewColor))
-                Box(modifier = Modifier.size(14.dp).background(previewColor.copy(alpha = 0.55f)))
+            if (style == AppThemeStyle.XPERIA_X8) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colors = listOf(Color(0x3DFFFFFF), Color.Transparent, Color(0x55000000))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        colors = listOf(Color(0xFF52B4FF), Color(0xFF1F6EB3))
+                                    )
+                                )
+                                .border(0.8.dp, Color(0xFF9EB4CC))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(Color(0xFF4CD964))
+                        )
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(modifier = Modifier.size(14.dp).background(previewColor))
+                    Box(modifier = Modifier.size(14.dp).background(previewColor.copy(alpha = 0.55f)))
+                }
             }
         }
 

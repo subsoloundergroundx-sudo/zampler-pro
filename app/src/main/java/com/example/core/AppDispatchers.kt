@@ -69,5 +69,6 @@ data class EngineTelemetrySnapshot(
     val rate: Int,
     val buffer: Int,
     val voiceCount: Int,
-    val bpmVal: Float
+    val bpmVal: Float,
+    val padPlaybackMask: Long = 0L
 )

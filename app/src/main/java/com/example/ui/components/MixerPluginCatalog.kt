@@ -123,10 +123,12 @@ enum class MixerPluginId(
         accentColor = PastelBlue,
         category = "SPACE",
         params = listOf(
-            MixerPluginParamSpec("TIME", 0.45f) { "%.0fms".format(10f + it * 470f) },
+            MixerPluginParamSpec("TIME", 0.45f) { "%.0fms".format(10f + it * 940f) },
             MixerPluginParamSpec("FDBK", 0.35f) { "%.0f%%".format(it * 85f) },
             MixerPluginParamSpec("TONE", 0.70f) { "%.0f%%".format(it * 100f) },
-            MixerPluginParamSpec("WET", 0.35f) { "%.0f%%".format(it * 100f) }
+            MixerPluginParamSpec("WET", 0.35f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("SYNC", 0.00f) { if (it >= 0.5f) "BPM" else "FREE" },
+            MixerPluginParamSpec("DIV", 7f / 13f) { bpmSyncDivLabel(it) }
         )
     ),
     REVERB(
@@ -139,7 +141,9 @@ enum class MixerPluginId(
             MixerPluginParamSpec("SIZE", 0.55f) { "%.0f%%".format(it * 100f) },
             MixerPluginParamSpec("DAMP", 0.45f) { "%.0f%%".format(it * 100f) },
             MixerPluginParamSpec("TAIL", 0.60f) { "%.0f%%".format((0.5f + it * 1.5f) * 50f) },
-            MixerPluginParamSpec("WET", 0.30f) { "%.0f%%".format(it * 100f) }
+            MixerPluginParamSpec("WET", 0.30f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("SYNC", 0.00f) { if (it >= 0.5f) "BPM" else "FREE" },
+            MixerPluginParamSpec("DIV", 10f / 13f) { bpmSyncDivLabel(it) }
         )
     ),
     CHORUS(
@@ -193,7 +197,9 @@ enum class MixerPluginId(
             MixerPluginParamSpec("ATT", 0.04f) { "%.1fms".format(0.5f + it * 79.5f) },
             MixerPluginParamSpec("REL", 0.28f) { "%.0fms".format(15f + it * 585f) },
             MixerPluginParamSpec("MODE", 0.00f) { sidechainModeLabel(it) },
-            MixerPluginParamSpec("SOURCE", 11f / 74f) { sidechainSourceShortLabel(sidechainSourceCodeFromNorm(it)) }
+            MixerPluginParamSpec("SOURCE", 11f / 74f) { sidechainSourceShortLabel(sidechainSourceCodeFromNorm(it)) },
+            MixerPluginParamSpec("PHASE", 0.50f) { sidechainPhaseLabel(it) },
+            MixerPluginParamSpec("MASK", 0.00f) { "%.0f%%".format(it * 100f) }
         )
     ),
     FREE_CLIP(
@@ -350,22 +356,253 @@ enum class MixerPluginId(
             MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) },
             MixerPluginParamSpec("SAFE", 0.55f) { "%+.2f".format(it - 0.5f) }
         )
+    ),
+    EXCITER_X(
+        id = 21,
+        title = "Exciter X",
+        shortName = "EXCITER X",
+        accentColor = Color(0xFF00E5FF),
+        category = "COLOR",
+        params = listOf(
+            MixerPluginParamSpec("XOV LO", 0.42f) { formatProEqFreq(exciterXLoFreqFromNorm(it)) },
+            MixerPluginParamSpec("XOV HI", 0.48f) { formatProEqFreq(exciterXHiFreqFromNorm(it)) },
+            MixerPluginParamSpec("PHASE", 0.00f) { if (it >= 0.5f) "LIN" else "MIN" },
+            MixerPluginParamSpec("ROUTE", 0.00f) { exciterXRouteLabel(it) },
+            MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("OUT", 0.50f) { "%+.1fdB".format((it - 0.5f) * 24f) },
+            // LOW (6..11)
+            MixerPluginParamSpec("L DRV", 0.28f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("L SAT", 0.00f) { exciterXSatLabel(it) },
+            MixerPluginParamSpec("L MIX", 0.85f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("L BAL", 0.50f) { exciterXBalanceLabel(it) },
+            MixerPluginParamSpec("L DRV M", 0.28f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("L DRV S", 0.15f) { "%.0f%%".format(it * 100f) },
+            // MID (12..17)
+            MixerPluginParamSpec("M DRV", 0.35f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M SAT", 2f / 6f) { exciterXSatLabel(it) },
+            MixerPluginParamSpec("M MIX", 0.85f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M BAL", 0.50f) { exciterXBalanceLabel(it) },
+            MixerPluginParamSpec("M DRV M", 0.35f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("M DRV S", 0.30f) { "%.0f%%".format(it * 100f) },
+            // HIGH (18..23)
+            MixerPluginParamSpec("H DRV", 0.40f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H SAT", 3f / 6f) { exciterXSatLabel(it) },
+            MixerPluginParamSpec("H MIX", 0.90f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H BAL", 0.50f) { exciterXBalanceLabel(it) },
+            MixerPluginParamSpec("H DRV M", 0.30f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("H DRV S", 0.48f) { "%.0f%%".format(it * 100f) }
+        )
+    ),
+    SUPER_COMP(
+        id = 22,
+        title = "SuperComp",
+        shortName = "SUPERCOMP",
+        accentColor = Color(0xFFFF8C42),
+        category = "DYNAMICS",
+        params = listOf(
+            MixerPluginParamSpec("THRESH", 0.667f) { "%.1fdB".format(-60f + it * 60f) },
+            MixerPluginParamSpec("RATIO", 0.34f) { "%.2f:1".format(superCompRatioFromNorm(it)) },
+            MixerPluginParamSpec("ATTACK", 0.35f) {
+                val ms = superCompAttackMsFromNorm(it)
+                if (ms < 10f) "%.1fms".format(ms) else "%.0fms".format(ms)
+            },
+            MixerPluginParamSpec("RELEASE", 0.36f) {
+                val ms = superCompReleaseMsFromNorm(it)
+                if (ms >= 1000f) "%.2fs".format(ms / 1000f) else "%.0fms".format(ms)
+            },
+            MixerPluginParamSpec("GAIN", 0.50f) { "%+.1fdB".format((it - 0.5f) * 48f) },
+            MixerPluginParamSpec("ARC", 1.00f) { if (it >= 0.5f) "ARC" else "MAN" },
+            MixerPluginParamSpec("MODE", 0.00f) { if (it >= 0.5f) "ELECTRO" else "OPTO" },
+            MixerPluginParamSpec("CHAR", 1.00f) { if (it >= 0.5f) "WARM" else "SMOOTH" },
+            MixerPluginParamSpec("KNEE", 0.50f) { "%.1fdB".format(it * 12f) },
+            MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) }
+        )
+    ),
+    TRANSIENT_SHAPE(
+        id = 23,
+        title = "TransientShape",
+        shortName = "TRN SHAPE",
+        accentColor = Color(0xFF00F0B5),
+        category = "DYNAMICS",
+        params = listOf(
+            MixerPluginParamSpec("ATTACK", 0.50f) { "%+.0f%%".format((it - 0.5f) * 200f) },
+            MixerPluginParamSpec("SUSTAIN", 0.50f) { "%+.0f%%".format((it - 0.5f) * 200f) },
+            MixerPluginParamSpec("SPEED", 0.40f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("FOCUS", 0.50f) {
+                when {
+                    it < 0.35f -> "LOW"
+                    it > 0.65f -> "HIGH"
+                    else -> "FULL"
+                }
+            },
+            MixerPluginParamSpec("CLIP", 0.35f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("MIX", 1.00f) { "%.0f%%".format(it * 100f) },
+            MixerPluginParamSpec("OUT", 0.50f) { "%+.1fdB".format((it - 0.5f) * 24f) }
+        )
     );
 
     companion object {
         fun fromId(id: Int): MixerPluginId = entries.find { it.id == id } ?: NONE
         val selectablePlugins: List<MixerPluginId> =
-            listOf(PUNCHER, TRANSIENT_STEREO, KARBURATOR, OTT, PRO_EQ_4V, FREE_CLIP, SIDECHAIN, VULF_COMP, GHZ_TAPE, GHZ_TUPE) + entries.filter {
-                it != NONE && it != SIDECHAIN && it != FREE_CLIP && it != PRO_EQ_4V && it != OTT &&
+            listOf(
+                EXCITER_X, SUPER_COMP, TRANSIENT_SHAPE,
+                PUNCHER, TRANSIENT_STEREO, KARBURATOR, OTT, PRO_EQ_4V,
+                FREE_CLIP, SIDECHAIN, VULF_COMP, GHZ_TAPE, GHZ_TUPE
+            ) + entries.filter {
+                it != NONE && it != EXCITER_X && it != SUPER_COMP && it != TRANSIENT_SHAPE &&
+                    it != SIDECHAIN && it != FREE_CLIP && it != PRO_EQ_4V && it != OTT &&
                     it != VULF_COMP && it != GHZ_TAPE && it != GHZ_TUPE &&
                     it != PUNCHER && it != TRANSIENT_STEREO && it != KARBURATOR
             }
     }
 }
 
+val BPM_SYNC_DIV_LABELS: List<String> = listOf(
+    "1/1", "1/2", "1/2D", "1/2T",
+    "1/4", "1/4D", "1/4T",
+    "1/8", "1/8D", "1/8T",
+    "1/16", "1/16D", "1/16T", "1/32"
+)
+
+val BPM_SYNC_DIV_BEATS: FloatArray = floatArrayOf(
+    4f, 2f, 3f, 4f / 3f,
+    1f, 1.5f, 2f / 3f,
+    0.5f, 0.75f, 1f / 3f,
+    0.25f, 0.375f, 1f / 6f, 0.125f
+)
+
+fun bpmSyncDivIndex(norm: Float): Int =
+    round(norm.coerceIn(0f, 1f) * 13f).toInt().coerceIn(0, 13)
+
+fun bpmSyncDivLabel(norm: Float): String = BPM_SYNC_DIV_LABELS[bpmSyncDivIndex(norm)]
+
+fun bpmSyncDivMs(divIdx: Int, bpm: Float): Float {
+    val safeBpm = bpm.coerceIn(40f, 300f)
+    val beats = BPM_SYNC_DIV_BEATS[divIdx.coerceIn(0, 13)]
+    return (60000f / safeBpm) * beats
+}
+
+fun sidechainPhaseLabel(norm: Float): String = when {
+    norm < 0.25f -> "OFF"
+    norm < 0.75f -> "ALIGN"
+    else -> "INV"
+}
+
+/**
+ * Pure Kotlin mirror of C++ SuperCompDSP transfer curve & scaling for UI visualization and unit tests.
+ */
+fun superCompRatioFromNorm(norm: Float): Float {
+    val n = norm.coerceIn(0f, 1f)
+    return if (n < 0.20f) {
+        0.5f + (n / 0.20f) * 0.5f
+    } else {
+        50f.pow((n - 0.20f) / 0.80f)
+    }
+}
+
+fun superCompAttackMsFromNorm(norm: Float): Float =
+    0.5f * 1000f.pow(norm.coerceIn(0f, 1f))
+
+fun superCompReleaseMsFromNorm(norm: Float): Float =
+    5f * 1000f.pow(norm.coerceIn(0f, 1f))
+
+fun evaluateSuperCompCurveDb(inDb: Float, threshDb: Float, ratio: Float, kneeDb: Float): Float {
+    val safeRatio = ratio.coerceIn(0.5f, 50f)
+    val slope = (1f / safeRatio) - 1f
+    if (kneeDb > 0.05f) {
+        val halfK = kneeDb * 0.5f
+        val delta = inDb - threshDb
+        if (delta <= -halfK) return inDb
+        if (delta >= halfK) return threshDb + delta / safeRatio
+        val x = delta + halfK
+        return inDb + (slope * x * x) / (2f * kneeDb)
+    }
+    return if (inDb <= threshDb) inDb else threshDb + (inDb - threshDb) / safeRatio
+}
+
 val KARBURATOR_MODE_LABELS: List<String> = listOf("FUZZ", "TUBE", "TAPE", "SP404")
 fun karburatorModeIndex(norm: Float): Int = (norm.coerceIn(0f, 1f) * 3f + 0.5f).toInt().coerceIn(0, 3)
 fun karburatorModeLabel(norm: Float): String = KARBURATOR_MODE_LABELS[karburatorModeIndex(norm)]
+
+val EXCITER_X_SAT_LABELS: List<String> = listOf("WARM", "ANALOG", "TAPE", "TUBE", "TRIODE", "DIODE", "DUAL TRI")
+val EXCITER_X_SAT_SHORT_LABELS: List<String> = listOf("WARM", "ANLG", "TAPE", "TUBE", "TRIO", "DIOD", "2xTR")
+val EXCITER_X_ROUTE_LABELS: List<String> = listOf("ST", "MID", "SIDE", "M/S")
+val EXCITER_X_BAND_NAMES: List<String> = listOf("LOW", "MID", "HIGH")
+val EXCITER_X_BAND_COLORS: List<Color> = listOf(
+    Color(0xFFFF9800), // LOW - Amber
+    Color(0xFF00E5FF), // MID - Cyan
+    Color(0xFFE040FB)  // HIGH - Magenta
+)
+
+fun exciterXLoFreqFromNorm(norm: Float): Float = 60f * 20f.pow(norm.coerceIn(0f, 1f))
+fun exciterXLoNormFromFreq(hz: Float): Float = (ln(hz.coerceIn(60f, 1200f) / 60f) / ln(20f)).coerceIn(0f, 1f)
+fun exciterXHiFreqFromNorm(norm: Float): Float = 1500f * 8f.pow(norm.coerceIn(0f, 1f))
+fun exciterXHiNormFromFreq(hz: Float): Float = (ln(hz.coerceIn(1500f, 12000f) / 1500f) / ln(8f)).coerceIn(0f, 1f)
+
+fun exciterXSatIndex(norm: Float): Int = round(norm.coerceIn(0f, 1f) * 6f).toInt().coerceIn(0, 6)
+fun exciterXSatLabel(norm: Float): String = EXCITER_X_SAT_LABELS[exciterXSatIndex(norm)]
+fun exciterXRouteIndex(norm: Float): Int = round(norm.coerceIn(0f, 1f) * 3f).toInt().coerceIn(0, 3)
+fun exciterXRouteLabel(norm: Float): String = EXCITER_X_ROUTE_LABELS[exciterXRouteIndex(norm)]
+fun exciterXBalanceLabel(norm: Float): String = when {
+    norm < 0.45f -> "M+${((0.5f - norm) * 200f).toInt()}"
+    norm > 0.55f -> "S+${((norm - 0.5f) * 200f).toInt()}"
+    else -> "CTR"
+}
+
+/**
+ * Computes reactive band color intensity (0.14..0.92) combining user drive setting and live harmonic energy.
+ */
+fun exciterXBandGlowIntensity(driveNorm: Float, liveExcite: Float, isActive: Boolean): Float {
+    val base = if (isActive) 0.18f else 0.10f
+    val driven = (driveNorm.coerceIn(0f, 1f) * 0.46f) + (liveExcite.coerceIn(0f, 1f) * 0.34f)
+    return (base + driven).coerceIn(0.10f, 0.92f)
+}
+
+/**
+ * Pure Kotlin mirror of C++ ExciterXPoolItem::saturateMode for curves and unit tests.
+ */
+fun exciterXSaturateSample(x: Float, modeIdx: Int, driveNorm: Float): Float {
+    val d = driveNorm.coerceIn(0f, 1f)
+    if (d <= 0.0005f) return x
+    val g = 1f + d * 6.5f
+    val inp = (x * g).coerceIn(-8f, 8f)
+    val y = when (modeIdx.coerceIn(0, 6)) {
+        0 -> { // WARM
+            val biased = inp + 0.12f * inp * inp
+            tanh((biased * 0.85f).toDouble()).toFloat() * 1.05f
+        }
+        1 -> { // ANALOG
+            val a = tanh((inp * 0.92f).toDouble()).toFloat()
+            val q = 0.08f * inp * inp * (if (inp >= 0f) 1f else -0.6f)
+            a + q * 0.45f
+        }
+        2 -> { // TAPE
+            tanh((inp * 1.15f).toDouble()).toFloat() * 0.96f
+        }
+        3 -> { // TUBE
+            if (inp >= 0f) tanh((inp * 1.25f).toDouble()).toFloat()
+            else inp / (1f + kotlin.math.abs(inp) * 0.72f)
+        }
+        4 -> { // TRIODE
+            val b = inp + 0.18f
+            val shaped = if (b >= 0f) tanh((b * 1.08f).toDouble()).toFloat()
+            else b / (1f + kotlin.math.abs(b) * 0.52f)
+            shaped - tanh((0.18f * 1.08f).toDouble()).toFloat()
+        }
+        5 -> { // DIODE
+            if (inp >= 0f) (atan((inp * 2.1f).toDouble()) * (2.0 / PI)).toFloat()
+            else tanh((inp * 0.78f).toDouble()).toFloat() * 0.86f
+        }
+        else -> { // DUAL TRIODE
+            val s1 = if (inp >= 0f) tanh((inp * 1.15f).toDouble()).toFloat()
+            else inp / (1f + kotlin.math.abs(inp) * 0.60f)
+            val s2 = s1 * (1f + d * 0.85f) + 0.10f * s1 * s1
+            tanh((s2 * 1.12f).toDouble()).toFloat() * 0.95f
+        }
+    }
+    val comp = 1f / sqrt(1f + d * 2.4f)
+    return (y * comp).coerceIn(-1.5f, 1.5f)
+}
 
 val PRO_EQ_RES_FREQS_HZ: FloatArray = floatArrayOf(160f, 380f, 900f, 2100f, 4400f, 8200f)
 val PRO_EQ_BAND_COLORS: List<Color> = listOf(

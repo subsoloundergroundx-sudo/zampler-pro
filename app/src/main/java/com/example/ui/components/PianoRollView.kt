@@ -93,9 +93,12 @@ import androidx.compose.ui.draw.clipToBounds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.example.core.PerformanceScheduler
+import com.example.core.ViewportCameraController
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -191,6 +194,7 @@ fun PianoRollDialog(
     var showSnapMenu by remember { mutableStateOf(false) }
     var showLengthMenu by remember { mutableStateOf(false) }
     var isPencilMode by remember { mutableStateOf(true) }
+    var isSlideMode by remember { mutableStateOf(false) }
     var showVelocityLane by remember { mutableStateOf(false) }
     var showSelectionMenu by remember { mutableStateOf(false) }
     var trackShiftPopupPad by remember { mutableStateOf<Int?>(null) }
@@ -244,6 +248,21 @@ fun PianoRollDialog(
     }
     var zoomX by remember { mutableFloatStateOf(1.0f) }
     var zoomY by remember { mutableFloatStateOf(1.0f) }
+    // Timeline-style GPU-only pinch preview: ZERO relayout/recompose during active 2-finger pinch!
+    val cameraController = remember {
+        ViewportCameraController(
+            initialZoomX = 1.0f,
+            initialZoomY = 1.0f,
+            minZoomX = 0.45f,
+            maxZoomX = 3.0f,
+            minZoomY = 0.65f,
+            maxZoomY = 2.0f
+        )
+    }
+    var pinchPreviewScaleX by remember { mutableFloatStateOf(1f) }
+    var pinchPreviewScaleY by remember { mutableFloatStateOf(1f) }
+    var pinchPreviewPivotX by remember { mutableFloatStateOf(0.5f) }
+    var pinchPreviewPivotY by remember { mutableFloatStateOf(0.5f) }
     var gridViewportPx by remember { mutableStateOf(IntSize.Zero) }
 
     // Dual Mode: false = 16-Pad Pattern Sequencer (A1..A16); true = Melodic Piano Roll with Scales
@@ -275,6 +294,11 @@ fun PianoRollDialog(
 
     val notes = patternSlot.notes
     val lengthSteps = patternSlot.lengthSteps.coerceIn(4, PatternBankUtils.MAX_STEPS)
+    val smoothPlayheadStepState = rememberSmoothPlayheadStep(
+        isPlaying = isPlaying,
+        fallbackStep = playheadStepFloat,
+        lengthSteps = lengthSteps
+    )
     val scaleRows = remember(selectedScale, rootSemitone) {
         PatternBankUtils.buildScaleRows(selectedScale, rootSemitone)
     }
@@ -1146,16 +1170,18 @@ fun PianoRollDialog(
                         topLeft = Offset(startFraction * size.width, 0f),
                         size = Size(viewFraction * size.width, size.height)
                     )
-
-                    if (isPlaying) {
-                        val phX = (playheadStepFloat / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
-                        drawLine(
-                            color = visuals.accentPrimary,
-                            start = Offset(phX, 0f),
-                            end = Offset(phX, size.height),
-                            strokeWidth = 2.dp.toPx()
-                        )
-                    }
+                }
+                // GPU-only mini-map playhead cursor (0 mini-map note redraws per tick!)
+                if (isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(2.dp)
+                            .graphicsLayer {
+                                translationX = (smoothPlayheadStepState.floatValue / lengthSteps.toFloat()).coerceIn(0f, 1f) * barW
+                            }
+                            .background(visuals.accentPrimary)
+                    )
                 }
             }
 
@@ -1254,17 +1280,31 @@ fun PianoRollDialog(
                                 modifier = Modifier
                                     .width(totalGridWidthDp)
                                     .fillMaxHeight()
+                                    .graphicsLayer {
+                                        if (pinchPreviewScaleX != 1f) {
+                                            scaleX = pinchPreviewScaleX
+                                            transformOrigin = TransformOrigin(pinchPreviewPivotX, 0.5f)
+                                        }
+                                    }
                             ) {
+                                // GPU-only ruler playback fill (zero ruler tick redraws per frame!)
+                                if (isPlaying) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                scaleX = (smoothPlayheadStepState.floatValue / lengthSteps.toFloat()).coerceIn(0f, 1f)
+                                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                            }
+                                            .background(visuals.accentPrimary.copy(alpha = 0.45f))
+                                    )
+                                }
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     val stepPx = size.width / lengthSteps.toFloat()
-                                    if (isPlaying) {
-                                        val progW = (playheadStepFloat / lengthSteps.toFloat()).coerceIn(0f, 1f) * size.width
-                                        drawRect(
-                                            color = visuals.accentPrimary.copy(alpha = 0.45f),
-                                            topLeft = Offset.Zero,
-                                            size = Size(progW, size.height)
-                                        )
-                                    }
+                                    val barStroke = 1.5.dp.toPx()
+                                    val tickStroke = 1.dp.toPx()
+                                    val tickColorMajor = Color.White.copy(alpha = 0.7f)
+                                    val tickColorMinor = Color.White.copy(alpha = 0.25f)
                                     for (s in 0 until lengthSteps) {
                                         val x = s * stepPx
                                         val isBar = (s % 16 == 0)
@@ -1275,10 +1315,10 @@ fun PianoRollDialog(
                                             else -> size.height * 0.18f
                                         }
                                         drawLine(
-                                            color = Color.White.copy(alpha = if (isBeat) 0.7f else 0.25f),
+                                            color = if (isBeat) tickColorMajor else tickColorMinor,
                                             start = Offset(x, size.height - tickH),
                                             end = Offset(x, size.height),
-                                            strokeWidth = if (isBar) 1.5.dp.toPx() else 1.dp.toPx()
+                                            strokeWidth = if (isBar) barStroke else tickStroke
                                         )
                                     }
                                 }
@@ -1322,6 +1362,12 @@ fun PianoRollDialog(
                             modifier = Modifier
                                 .width(leftLabelWidthDp)
                                 .background(visuals.bgPanel)
+                                .graphicsLayer {
+                                    if (pinchPreviewScaleY != 1f) {
+                                        scaleY = pinchPreviewScaleY
+                                        transformOrigin = TransformOrigin(0.5f, pinchPreviewPivotY)
+                                    }
+                                }
                         ) {
                             if (isMelodicMode) {
                                 scaleRows.forEach { row ->
@@ -1475,13 +1521,28 @@ fun PianoRollDialog(
                             val gridHeightDp = trackHeightDp * rowCount
                             val stepWidthPx = with(density) { stepWidthDp.toPx() }
                             val trackHeightPx = with(density) { trackHeightDp.toPx() }
+                            val totalGridWidthPx = with(density) { totalGridWidthDp.toPx() }.coerceAtLeast(1f)
+                            val totalGridHeightPx = with(density) { gridHeightDp.toPx() }.coerceAtLeast(1f)
                             val latestStepWidthPx by rememberUpdatedState(stepWidthPx)
                             val latestTrackHeightPx by rememberUpdatedState(trackHeightPx)
+                            val latestTotalGridWidthPx by rememberUpdatedState(totalGridWidthPx)
+                            val latestTotalGridHeightPx by rememberUpdatedState(totalGridHeightPx)
 
-                            Canvas(
+                            Box(
                                 modifier = Modifier
                                     .width(totalGridWidthDp)
                                     .height(gridHeightDp)
+                                    .graphicsLayer {
+                                        if (pinchPreviewScaleX != 1f || pinchPreviewScaleY != 1f) {
+                                            scaleX = pinchPreviewScaleX
+                                            scaleY = pinchPreviewScaleY
+                                            transformOrigin = TransformOrigin(pinchPreviewPivotX, pinchPreviewPivotY)
+                                        }
+                                    }
+                            ) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
                                     .testTag("pr_grid_canvas")
                                     .pointerInput(Unit) {
                                         val touchSlop = viewConfiguration.touchSlop
@@ -1539,57 +1600,95 @@ fun PianoRollDialog(
                                                 var isDraggingNote = false
                                                 var isResizingNote = false
                                                 var isPinching = false
+                                                var pinchStartZx = 1f
+                                                var pinchStartZy = 1f
+                                                var pinchTargetZx = 1f
+                                                var pinchTargetZy = 1f
+                                                var pinchAnchorX = 0f
+                                                var pinchAnchorY = 0f
+                                                var pinchLocalX = 0f
+                                                var pinchLocalY = 0f
+                                                var lastPinchNanos = System.nanoTime()
                                                 var lastPos = startPos
 
                                                 while (true) {
                                                     val evt = awaitPointerEvent()
                                                     if (evt.changes.count { it.pressed } >= 2) {
-                                                        isPinching = true
-                                                        isDraggingNote = false
-                                                        isResizingNote = false
-                                                        dragMovingKeys = emptySet()
-                                                        dragPreviewDeltaSteps = 0f
-                                                        dragPreviewDeltaRows = 0
-                                                        resizeTargetKey = null
-                                                        resizePreviewDeltaTicks = 0
-                                                        val zoom = evt.calculateZoom()
-                                                        if (zoom != 1f && zoom.isFinite()) {
+                                                        val rawZoom = evt.calculateZoom()
+                                                        if (rawZoom.isFinite() && abs(rawZoom - 1f) > 0.004f) {
                                                             val centroid = evt.calculateCentroid(useCurrent = true)
-                                                            val oldZx = zoomX
-                                                            val oldZy = zoomY
-                                                            val nextZx = (oldZx * zoom).coerceIn(0.45f, 3.0f)
-                                                            val nextZy = (oldZy * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
-                                                            if (centroid != Offset.Unspecified) {
-                                                                val nextScrollX = computeFocalZoomScroll(
-                                                                    oldScrollPx = horizontalScroll.value,
-                                                                    centroidContentPx = centroid.x,
-                                                                    oldZoom = oldZx,
-                                                                    newZoom = nextZx,
-                                                                    maxScrollPx = horizontalScroll.maxValue
-                                                                )
-                                                                val nextScrollY = computeFocalZoomScroll(
-                                                                    oldScrollPx = verticalScroll.value,
-                                                                    centroidContentPx = centroid.y,
-                                                                    oldZoom = oldZy,
-                                                                    newZoom = nextZy,
-                                                                    maxScrollPx = verticalScroll.maxValue
-                                                                )
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
-                                                                val dx = (nextScrollX - horizontalScroll.value).toFloat()
-                                                                val dy = (nextScrollY - verticalScroll.value).toFloat()
-                                                                if (dx != 0f) horizontalScroll.dispatchRawDelta(dx)
-                                                                if (dy != 0f) verticalScroll.dispatchRawDelta(dy)
-                                                            } else {
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
+                                                            if (!isPinching) {
+                                                                isPinching = true
+                                                                isDraggingNote = false
+                                                                isResizingNote = false
+                                                                dragMovingKeys = emptySet()
+                                                                dragPreviewDeltaSteps = 0f
+                                                                dragPreviewDeltaRows = 0
+                                                                resizeTargetKey = null
+                                                                resizePreviewDeltaTicks = 0
+                                                                PerformanceScheduler.setHeavyGestureActive(true)
+                                                                pinchStartZx = zoomX
+                                                                pinchStartZy = zoomY
+                                                                pinchTargetZx = pinchStartZx
+                                                                pinchTargetZy = pinchStartZy
+                                                                val gW = latestTotalGridWidthPx
+                                                                val gH = latestTotalGridHeightPx
+                                                                val cX = if (centroid != Offset.Unspecified) centroid.x else gW * 0.5f
+                                                                val cY = if (centroid != Offset.Unspecified) centroid.y else gH * 0.5f
+                                                                pinchAnchorX = cX
+                                                                pinchAnchorY = cY
+                                                                pinchLocalX = cX - horizontalScroll.value
+                                                                pinchLocalY = cY - verticalScroll.value
+                                                                pinchPreviewPivotX = (cX / gW).coerceIn(0f, 1f)
+                                                                pinchPreviewPivotY = (cY / gH).coerceIn(0f, 1f)
+                                                                lastPinchNanos = System.nanoTime()
+                                                                cameraController.syncFromExternal(pinchStartZx, pinchStartZy, horizontalScroll.value.toFloat(), verticalScroll.value.toFloat())
                                                             }
+                                                            val nowNanos = System.nanoTime()
+                                                            val dt = ((nowNanos - lastPinchNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                                                            lastPinchNanos = nowNanos
+                                                            val clampedRatio = rawZoom.coerceIn(0.84f, 1.20f)
+                                                            cameraController.accumulator.onPinchMove(
+                                                                scaleDelta = clampedRatio,
+                                                                focalX = pinchLocalX,
+                                                                focalY = pinchLocalY,
+                                                                viewportW = latestTotalGridWidthPx,
+                                                                viewportH = latestTotalGridHeightPx
+                                                            )
+                                                            val snap = cameraController.publishFrame(
+                                                                dtSec = dt,
+                                                                viewportW = latestTotalGridWidthPx,
+                                                                maxPanX = horizontalScroll.maxValue.toFloat(),
+                                                                maxPanY = verticalScroll.maxValue.toFloat(),
+                                                                density = 1f
+                                                            )
+                                                            pinchTargetZx = snap.zoomX
+                                                            pinchTargetZy = snap.zoomY
+                                                            pinchPreviewScaleX = (pinchTargetZx / pinchStartZx.coerceAtLeast(0.1f)).coerceIn(0.3f, 3.5f)
+                                                            pinchPreviewScaleY = (pinchTargetZy / pinchStartZy.coerceAtLeast(0.1f)).coerceIn(0.45f, 2.5f)
                                                         }
                                                         evt.changes.forEach { if (it.pressed) it.consume() }
                                                         continue
                                                     }
                                                     if (isPinching) {
-                                                        if (evt.changes.none { it.pressed }) break
+                                                        if (evt.changes.none { it.pressed }) {
+                                                            // Single commit on release (exact Timeline pattern!)
+                                                            val scaleXRatio = pinchTargetZx / pinchStartZx.coerceAtLeast(0.1f)
+                                                            val scaleYRatio = pinchTargetZy / pinchStartZy.coerceAtLeast(0.1f)
+                                                            val nextScrollX = (pinchAnchorX * scaleXRatio - pinchLocalX).coerceIn(0f, (latestTotalGridWidthPx * scaleXRatio).coerceAtLeast(0f))
+                                                            val nextScrollY = (pinchAnchorY * scaleYRatio - pinchLocalY).coerceIn(0f, (latestTotalGridHeightPx * scaleYRatio).coerceAtLeast(0f))
+                                                            pinchPreviewScaleX = 1f
+                                                            pinchPreviewScaleY = 1f
+                                                            zoomX = pinchTargetZx
+                                                            zoomY = pinchTargetZy
+                                                            val dx = nextScrollX - horizontalScroll.value.toFloat()
+                                                            val dy = nextScrollY - verticalScroll.value.toFloat()
+                                                            if (abs(dx) > 0.5f) horizontalScroll.dispatchRawDelta(dx)
+                                                            if (abs(dy) > 0.5f) verticalScroll.dispatchRawDelta(dy)
+                                                            cameraController.clearGestureActive()
+                                                            PerformanceScheduler.setHeavyGestureActive(false)
+                                                            break
+                                                        }
                                                         evt.changes.forEach { it.consume() }
                                                         continue
                                                     }
@@ -1707,54 +1806,92 @@ fun PianoRollDialog(
                                                 // Pressed empty space: Two-finger Pinch-Zoom, Hold+Drag Marquee, or Quick Tap Place/Clear
                                                 var isMarquee = false
                                                 var isPinching = false
+                                                var pinchStartZx = 1f
+                                                var pinchStartZy = 1f
+                                                var pinchTargetZx = 1f
+                                                var pinchTargetZy = 1f
+                                                var pinchAnchorX = 0f
+                                                var pinchAnchorY = 0f
+                                                var pinchLocalX = 0f
+                                                var pinchLocalY = 0f
+                                                var lastPinchNanos = System.nanoTime()
                                                 var cancelledByScroll = false
                                                 var lastPos = startPos
 
                                                 while (true) {
                                                     val evt = awaitPointerEvent()
                                                     if (evt.changes.count { it.pressed } >= 2) {
-                                                        isPinching = true
-                                                        isMarquee = false
-                                                        marqueeStart = null
-                                                        marqueeEnd = null
-                                                        val zoom = evt.calculateZoom()
-                                                        if (zoom != 1f && zoom.isFinite()) {
+                                                        val rawZoom = evt.calculateZoom()
+                                                        if (rawZoom.isFinite() && abs(rawZoom - 1f) > 0.004f) {
                                                             val centroid = evt.calculateCentroid(useCurrent = true)
-                                                            val oldZx = zoomX
-                                                            val oldZy = zoomY
-                                                            val nextZx = (oldZx * zoom).coerceIn(0.45f, 3.0f)
-                                                            val nextZy = (oldZy * (1f + (zoom - 1f) * 0.55f)).coerceIn(0.65f, 2.0f)
-                                                            if (centroid != Offset.Unspecified) {
-                                                                val nextScrollX = computeFocalZoomScroll(
-                                                                    oldScrollPx = horizontalScroll.value,
-                                                                    centroidContentPx = centroid.x,
-                                                                    oldZoom = oldZx,
-                                                                    newZoom = nextZx,
-                                                                    maxScrollPx = horizontalScroll.maxValue
-                                                                )
-                                                                val nextScrollY = computeFocalZoomScroll(
-                                                                    oldScrollPx = verticalScroll.value,
-                                                                    centroidContentPx = centroid.y,
-                                                                    oldZoom = oldZy,
-                                                                    newZoom = nextZy,
-                                                                    maxScrollPx = verticalScroll.maxValue
-                                                                )
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
-                                                                val dx = (nextScrollX - horizontalScroll.value).toFloat()
-                                                                val dy = (nextScrollY - verticalScroll.value).toFloat()
-                                                                if (dx != 0f) horizontalScroll.dispatchRawDelta(dx)
-                                                                if (dy != 0f) verticalScroll.dispatchRawDelta(dy)
-                                                            } else {
-                                                                zoomX = nextZx
-                                                                zoomY = nextZy
+                                                            if (!isPinching) {
+                                                                isPinching = true
+                                                                isMarquee = false
+                                                                marqueeStart = null
+                                                                marqueeEnd = null
+                                                                PerformanceScheduler.setHeavyGestureActive(true)
+                                                                pinchStartZx = zoomX
+                                                                pinchStartZy = zoomY
+                                                                pinchTargetZx = pinchStartZx
+                                                                pinchTargetZy = pinchStartZy
+                                                                val gW = latestTotalGridWidthPx
+                                                                val gH = latestTotalGridHeightPx
+                                                                val cX = if (centroid != Offset.Unspecified) centroid.x else gW * 0.5f
+                                                                val cY = if (centroid != Offset.Unspecified) centroid.y else gH * 0.5f
+                                                                pinchAnchorX = cX
+                                                                pinchAnchorY = cY
+                                                                pinchLocalX = cX - horizontalScroll.value
+                                                                pinchLocalY = cY - verticalScroll.value
+                                                                pinchPreviewPivotX = (cX / gW).coerceIn(0f, 1f)
+                                                                pinchPreviewPivotY = (cY / gH).coerceIn(0f, 1f)
+                                                                lastPinchNanos = System.nanoTime()
+                                                                cameraController.syncFromExternal(pinchStartZx, pinchStartZy, horizontalScroll.value.toFloat(), verticalScroll.value.toFloat())
                                                             }
+                                                            val nowNanos = System.nanoTime()
+                                                            val dt = ((nowNanos - lastPinchNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                                                            lastPinchNanos = nowNanos
+                                                            val clampedRatio = rawZoom.coerceIn(0.84f, 1.20f)
+                                                            cameraController.accumulator.onPinchMove(
+                                                                scaleDelta = clampedRatio,
+                                                                focalX = pinchLocalX,
+                                                                focalY = pinchLocalY,
+                                                                viewportW = latestTotalGridWidthPx,
+                                                                viewportH = latestTotalGridHeightPx
+                                                            )
+                                                            val snap = cameraController.publishFrame(
+                                                                dtSec = dt,
+                                                                viewportW = latestTotalGridWidthPx,
+                                                                maxPanX = horizontalScroll.maxValue.toFloat(),
+                                                                maxPanY = verticalScroll.maxValue.toFloat(),
+                                                                density = 1f
+                                                            )
+                                                            pinchTargetZx = snap.zoomX
+                                                            pinchTargetZy = snap.zoomY
+                                                            pinchPreviewScaleX = (pinchTargetZx / pinchStartZx.coerceAtLeast(0.1f)).coerceIn(0.3f, 3.5f)
+                                                            pinchPreviewScaleY = (pinchTargetZy / pinchStartZy.coerceAtLeast(0.1f)).coerceIn(0.45f, 2.5f)
                                                         }
                                                         evt.changes.forEach { if (it.pressed) it.consume() }
                                                         continue
                                                     }
                                                     if (isPinching) {
-                                                        if (evt.changes.none { it.pressed }) break
+                                                        if (evt.changes.none { it.pressed }) {
+                                                            // Single commit on release (exact Timeline pattern!)
+                                                            val scaleXRatio = pinchTargetZx / pinchStartZx.coerceAtLeast(0.1f)
+                                                            val scaleYRatio = pinchTargetZy / pinchStartZy.coerceAtLeast(0.1f)
+                                                            val nextScrollX = (pinchAnchorX * scaleXRatio - pinchLocalX).coerceIn(0f, (latestTotalGridWidthPx * scaleXRatio).coerceAtLeast(0f))
+                                                            val nextScrollY = (pinchAnchorY * scaleYRatio - pinchLocalY).coerceIn(0f, (latestTotalGridHeightPx * scaleYRatio).coerceAtLeast(0f))
+                                                            pinchPreviewScaleX = 1f
+                                                            pinchPreviewScaleY = 1f
+                                                            zoomX = pinchTargetZx
+                                                            zoomY = pinchTargetZy
+                                                            val dx = nextScrollX - horizontalScroll.value.toFloat()
+                                                            val dy = nextScrollY - verticalScroll.value.toFloat()
+                                                            if (abs(dx) > 0.5f) horizontalScroll.dispatchRawDelta(dx)
+                                                            if (abs(dy) > 0.5f) verticalScroll.dispatchRawDelta(dy)
+                                                            cameraController.clearGestureActive()
+                                                            PerformanceScheduler.setHeavyGestureActive(false)
+                                                            break
+                                                        }
                                                         evt.changes.forEach { it.consume() }
                                                         continue
                                                     }
@@ -1829,7 +1966,8 @@ fun PianoRollDialog(
                                                                 velocity = 0.95f,
                                                                 shift = shiftVal,
                                                                 durationTicks = durTicks,
-                                                                pitchOffset = targetPitch
+                                                                pitchOffset = targetPitch,
+                                                                isSlide = isSlideMode
                                                             )
                                                             val merged = PatternBankUtils.mergeDeduplicated(curNotes, listOf(newNote))
                                                             onCommitNotes(merged)
@@ -1848,8 +1986,32 @@ fun PianoRollDialog(
                                         }
                                     }
                             ) {
-                                // 1. Row backgrounds & horizontal dividers
-                                for (r in 0 until rowCount) {
+                                // Viewport culling bounds (Timeline-style: skip offscreen rows, grid lines, ghost notes, and notes!)
+                                val vpW = gridViewportPx.width.toFloat()
+                                val vpH = gridViewportPx.height.toFloat()
+                                val visMinX = if (vpW > 0f) (horizontalScroll.value.toFloat() - stepWidthPx * 2f).coerceAtLeast(0f) else 0f
+                                val visMaxX = if (vpW > 0f) (horizontalScroll.value.toFloat() + vpW + stepWidthPx * 2f) else size.width
+                                val visMinY = if (vpH > 0f) (verticalScroll.value.toFloat() - trackHeightPx).coerceAtLeast(0f) else 0f
+                                val visMaxY = if (vpH > 0f) (verticalScroll.value.toFloat() + vpH + trackHeightPx) else size.height
+                                val lineStrokePx = 0.75.dp.toPx()
+                                val barStrokePx = 1.5.dp.toPx()
+                                val rowDividerColor = Color.White.copy(alpha = 0.08f)
+                                val handleInsetPx = 1.dp.toPx()
+                                val ghostPadY = 3.dp.toPx()
+                                val ghostCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                val ghostStroke = Stroke(width = 0.9.dp.toPx())
+                                val notePadY = 2.dp.toPx()
+                                val noteCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                val selCorner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                                val selStroke = Stroke(width = 1.5.dp.toPx())
+                                val topBevelH = 2.5.dp.toPx()
+                                val minGhostH = (trackHeightPx - ghostPadY * 2f).coerceAtLeast(4f)
+                                val noteH = (trackHeightPx - notePadY * 2f).coerceAtLeast(4f)
+
+                                // 1. Row backgrounds & horizontal dividers (viewport-culled!)
+                                val firstRow = (visMinY / trackHeightPx).toInt().coerceIn(0, (rowCount - 1).coerceAtLeast(0))
+                                val lastRow = (visMaxY / trackHeightPx).toInt().coerceIn(0, (rowCount - 1).coerceAtLeast(0))
+                                for (r in firstRow..lastRow) {
                                     val y = r * trackHeightPx
                                     val rowColor = if (isMelodicMode) {
                                         val sRow = scaleRows.getOrNull(r)
@@ -1864,31 +2026,18 @@ fun PianoRollDialog(
                                     }
                                     drawRect(
                                         color = rowColor,
-                                        topLeft = Offset(0f, y),
-                                        size = Size(size.width, trackHeightPx)
+                                        topLeft = Offset(visMinX, y),
+                                        size = Size((visMaxX - visMinX).coerceAtLeast(0f), trackHeightPx)
                                     )
                                     drawLine(
-                                        color = Color.White.copy(alpha = 0.08f),
-                                        start = Offset(0f, y + trackHeightPx),
-                                        end = Offset(size.width, y + trackHeightPx),
-                                        strokeWidth = 0.75.dp.toPx()
+                                        color = rowDividerColor,
+                                        start = Offset(visMinX, y + trackHeightPx),
+                                        end = Offset(visMaxX, y + trackHeightPx),
+                                        strokeWidth = lineStrokePx
                                     )
                                 }
 
-                                val lineStrokePx = 0.75.dp.toPx()
-                                val barStrokePx = 1.5.dp.toPx()
-                                val ghostPadY = 3.dp.toPx()
-                                val ghostCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                                val ghostStroke = Stroke(width = 0.9.dp.toPx())
-                                val notePadY = 2.dp.toPx()
-                                val noteCorner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                                val selCorner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                                val selStroke = Stroke(width = 1.5.dp.toPx())
-                                val topBevelH = 2.5.dp.toPx()
-                                val minGhostH = (trackHeightPx - ghostPadY * 2f).coerceAtLeast(4f)
-                                val noteH = (trackHeightPx - notePadY * 2f).coerceAtLeast(4f)
-
-                                // 2. Vertical bar / beat / snap grid lines
+                                // 2. Vertical bar / beat / snap grid lines (viewport-culled!)
                                 val effInc = snapGrid.effectiveStepIncrement(zoomX).coerceAtLeast(0.25f)
                                 val stepDivisor = when {
                                     effInc <= 0.3f -> 4
@@ -1896,42 +2045,53 @@ fun PianoRollDialog(
                                     else -> 1
                                 }
                                 val totalLines = lengthSteps * stepDivisor
-                                for (i in 0..totalLines) {
+                                val firstLine = ((visMinX / stepWidthPx) * stepDivisor).toInt().coerceIn(0, totalLines)
+                                val lastLine = (((visMaxX / stepWidthPx) * stepDivisor).toInt() + 1).coerceIn(0, totalLines)
+                                val barLineCol = Color.White.copy(alpha = 0.28f)
+                                val beatLineCol = Color.White.copy(alpha = 0.16f)
+                                val freeLineCol = Color.White.copy(alpha = 0.03f)
+                                val stepLineCol = Color.White.copy(alpha = 0.08f)
+                                val subLineCol = Color.White.copy(alpha = 0.04f)
+                                for (i in firstLine..lastLine) {
                                     val stepPos = i.toFloat() / stepDivisor.toFloat()
                                     val x = stepPos * stepWidthPx
                                     val isBar = (i % (16 * stepDivisor) == 0)
                                     val isBeat = (i % (4 * stepDivisor) == 0)
                                     val isStep = (i % stepDivisor == 0)
                                     drawLine(
-                                        color = Color.White.copy(
-                                            alpha = when {
-                                                isBar -> 0.28f
-                                                isBeat -> 0.16f
-                                                snapGrid.isFree -> 0.03f
-                                                isStep -> 0.08f
-                                                else -> 0.04f
-                                            }
-                                        ),
-                                        start = Offset(x, 0f),
-                                        end = Offset(x, size.height),
+                                        color = when {
+                                            isBar -> barLineCol
+                                            isBeat -> beatLineCol
+                                            snapGrid.isFree -> freeLineCol
+                                            isStep -> stepLineCol
+                                            else -> subLineCol
+                                        },
+                                        start = Offset(x, visMinY),
+                                        end = Offset(x, visMaxY.coerceAtMost(size.height)),
                                         strokeWidth = if (isBar) barStrokePx else lineStrokePx
                                     )
                                 }
 
-                                // 2.5 Persistent FL Studio Ghost Notes (precomputed O(1) list — ZERO allocations on draw!)
+                                // 2.5 Persistent FL Studio Ghost Notes (precomputed O(1) list + viewport culled!)
+                                val ghostFillPrimary = prGhostFill.copy(alpha = 0.26f)
+                                val ghostFillSec = prGhostFill.copy(alpha = 0.15f)
+                                val ghostStrokePrimary = Color(0xFFE0E8F0).copy(alpha = 0.50f)
+                                val ghostStrokeSec = Color(0xFFE0E8F0).copy(alpha = 0.28f)
                                 for (gi in ghostSpecs.indices) {
                                     val g = ghostSpecs[gi]
                                     val gx = g.startStep * stepWidthPx
                                     val gw = (g.durationSteps * stepWidthPx).coerceAtLeast(stepWidthPx * 0.4f)
+                                    if (gx + gw < visMinX || gx > visMaxX) continue
                                     val gy = g.row * trackHeightPx + ghostPadY
+                                    if (gy + minGhostH < visMinY || gy > visMaxY) continue
                                     drawRoundRect(
-                                        color = prGhostFill.copy(alpha = if (g.isPrimaryRef) 0.26f else 0.15f),
+                                        color = if (g.isPrimaryRef) ghostFillPrimary else ghostFillSec,
                                         topLeft = Offset(gx, gy),
                                         size = Size(gw, minGhostH),
                                         cornerRadius = ghostCorner
                                     )
                                     drawRoundRect(
-                                        color = Color(0xFFE0E8F0).copy(alpha = if (g.isPrimaryRef) 0.50f else 0.28f),
+                                        color = if (g.isPrimaryRef) ghostStrokePrimary else ghostStrokeSec,
                                         topLeft = Offset(gx, gy),
                                         size = Size(gw, minGhostH),
                                         cornerRadius = ghostCorner,
@@ -1939,7 +2099,11 @@ fun PianoRollDialog(
                                     )
                                 }
 
-                                // 3. Draw Note Rectangles (O(1) pitch lookup + live drag/resize preview!)
+                                // 3. Draw Note Rectangles (O(1) pitch lookup + viewport culled + live drag/resize preview!)
+                                val shiftWarnCol = visuals.statusWarning.copy(alpha = 0.55f)
+                                val handleIdleCol = Color.White.copy(alpha = 0.52f)
+                                val selOutlineCol = Color.White.copy(alpha = 0.92f)
+                                val handleMaxW = 3.5.dp.toPx()
                                 for (ni in visibleNotes.indices) {
                                     val n = visibleNotes[ni]
                                     val key = n.noteKey()
@@ -1962,14 +2126,19 @@ fun PianoRollDialog(
                                         (n.durationTicks + resizePreviewDeltaTicks).coerceAtLeast(1)
                                     } else n.durationTicks
 
-                                    val baseStepX = (n.tick * 0.5f) * stepWidthPx
                                     val shiftedX = (displayStep * stepWidthPx).coerceAtLeast(0f)
                                     val noteW = (displayDurationTicks * 0.5f * stepWidthPx).coerceAtLeast(stepWidthPx * 0.45f)
                                     val noteY = displayRow * trackHeightPx + notePadY
+                                    if (!isDraggingThis && !isResizingThis) {
+                                        if (shiftedX + noteW < visMinX || shiftedX > visMaxX || noteY + noteH < visMinY || noteY > visMaxY) {
+                                            continue
+                                        }
+                                    }
 
+                                    val baseStepX = (n.tick * 0.5f) * stepWidthPx
                                     if (!isDraggingThis && abs(n.shift) >= 0.02f) {
                                         drawLine(
-                                            color = visuals.statusWarning.copy(alpha = 0.55f),
+                                            color = shiftWarnCol,
                                             start = Offset(baseStepX, noteY),
                                             end = Offset(baseStepX, noteY + noteH),
                                             strokeWidth = barStrokePx
@@ -2002,33 +2171,39 @@ fun PianoRollDialog(
                                     )
 
                                     // Right-edge resize tail handle (FL Studio / Koala style)
-                                    val handleW = 3.5.dp.toPx().coerceAtMost(noteW * 0.35f)
+                                    val handleW = handleMaxW.coerceAtMost(noteW * 0.35f)
                                     drawRect(
-                                        color = if (isSelected || isResizingThis) Color.White else Color.White.copy(alpha = 0.52f),
-                                        topLeft = Offset(shiftedX + noteW - handleW - 1.dp.toPx(), noteY + ghostPadY),
+                                        color = if (isSelected || isResizingThis) Color.White else handleIdleCol,
+                                        topLeft = Offset(shiftedX + noteW - handleW - handleInsetPx, noteY + ghostPadY),
                                         size = Size(handleW, (noteH - ghostPadY * 2f).coerceAtLeast(4f))
                                     )
 
+                                    // FL Studio-style Slide Note Triangle Badge
+                                    if (n.isSlide) {
+                                        val triW = (noteH * 0.52f).coerceAtMost(noteW * 0.45f).coerceAtLeast(5f)
+                                        val triH = (noteH * 0.52f).coerceAtLeast(5f)
+                                        val tx = shiftedX + noteW - handleW - handleInsetPx - triW - 2f
+                                        val ty = noteY + noteH - triH - 2f
+                                        if (tx > shiftedX + 2f) {
+                                            val slidePath = Path().apply {
+                                                moveTo(tx, ty + triH)
+                                                lineTo(tx + triW, ty + triH)
+                                                lineTo(tx + triW, ty)
+                                                close()
+                                            }
+                                            drawPath(slidePath, color = Color.White)
+                                        }
+                                    }
+
                                     if (isSelected || isDraggingThis || isResizingThis) {
                                         drawRoundRect(
-                                            color = Color.White.copy(alpha = 0.92f),
+                                            color = selOutlineCol,
                                             topLeft = Offset(shiftedX - notePadY, noteY - notePadY),
                                             size = Size(noteW + notePadY * 2f, noteH + notePadY * 2f),
                                             cornerRadius = selCorner,
                                             style = selStroke
                                         )
                                     }
-                                }
-
-                                // 4. Playhead vertical cursor
-                                if (isPlaying) {
-                                    val phX = playheadStepFloat * stepWidthPx
-                                    drawLine(
-                                        color = if (isLogicTheme) Color.White else prAccent,
-                                        start = Offset(phX, 0f),
-                                        end = Offset(phX, size.height),
-                                        strokeWidth = 2.dp.toPx()
-                                    )
                                 }
 
                                 // 5. [1] Marquee Selection Rectangle overlay
@@ -2048,9 +2223,22 @@ fun PianoRollDialog(
                                         color = visuals.accentPrimary,
                                         topLeft = Offset(minX, minY),
                                         size = Size(rectW, rectH),
-                                        style = Stroke(width = 1.5.dp.toPx())
+                                        style = selStroke
                                     )
                                 }
+                            }
+                            // 4. Isolated GPU-only 60/120 FPS PLL-interpolated playhead cursor (0 grid/note redraws & zero restart jitter!)
+                            if (isPlaying) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .width(2.dp)
+                                        .graphicsLayer {
+                                            translationX = smoothPlayheadStepState.floatValue * stepWidthPx
+                                        }
+                                        .background(if (isLogicTheme) Color.White else prAccent)
+                                )
+                            }
                             }
                         }
                     }
@@ -2606,6 +2794,32 @@ fun PianoRollDialog(
                             contentDescription = "Pencil Tool",
                             tint = if (isPencilMode) Color.Black else Color.White,
                             modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(48.dp).background(Color.White.copy(alpha = 0.2f)))
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .background(if (isSlideMode) visuals.accentSecondary else Color.Transparent)
+                            .clickable {
+                                if (selectedNoteKeys.isNotEmpty()) {
+                                    val updated = notes.map { n ->
+                                        if (n.noteKey() in selectedNoteKeys) n.copy(isSlide = !n.isSlide) else n
+                                    }
+                                    onCommitNotes(updated)
+                                } else {
+                                    isSlideMode = !isSlideMode
+                                }
+                            }
+                            .testTag("pr_tool_slide"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "SLD",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = if (isSlideMode) Color.Black else Color.White
                         )
                     }
                     Box(modifier = Modifier.width(1.dp).height(48.dp).background(Color.White.copy(alpha = 0.2f)))

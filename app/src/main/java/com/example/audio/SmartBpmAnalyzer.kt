@@ -19,7 +19,12 @@ data class BpmAnalysisResult(
     val isVocalLike: Boolean = false,
     val halfTimeBpm: Float = bpm,
     val doubleTimeBpm: Float = bpm,
-    val modeLabel: String = if (isVocalLike) "VOCAL / ACAPELLA" else "BEAT / MIX"
+    val modeLabel: String = if (isVocalLike) "VOCAL / ACAPELLA" else "BEAT / MIX",
+    /** Estimated first-downbeat anchor in seconds (Serato/FL grid sync cue). */
+    val phaseOffsetSec: Float = 0f,
+    /** 0..1 tempo stability score derived from beat-grid comb consistency across the track. */
+    val stability: Float = 0f,
+    val suggestedBarBeats: Int = 4
 )
 
 /**
@@ -120,6 +125,7 @@ object SmartBpmAnalyzer {
         val alphaSub = dt / (rcSub + dt)
 
         val broadEnv = FloatArray(numEnvFrames)
+        val kickEnv = FloatArray(numEnvFrames)
         val vocalEnv = FloatArray(numEnvFrames)
         val transientEnv = FloatArray(numEnvFrames)
         val rawVocalRms = FloatArray(numEnvFrames)
@@ -146,24 +152,25 @@ object SmartBpmAnalyzer {
                 val x = mono[n]
                 sumSq += x * x
 
-                // High-pass @ ~260 Hz -> Low-pass @ ~3400 Hz (vocal formant band)
+                // High-pass @ ~260 Hz -> Low-pass @ ~3400 Hz (vocal/snare mid band)
                 val hpV = alphaHp * (hpPrevOut + x - hpPrevIn)
                 hpPrevIn = x
                 hpPrevOut = hpV
                 lpPrev += alphaLp * (hpV - lpPrev)
                 vocSumSq += lpPrev * lpPrev
 
-                // Sub-bass energy (<160 Hz)
+                // Sub-bass kick energy (<160 Hz)
                 subPrev += alphaSub * (x - subPrev)
                 subSumSq += subPrev * subPrev
 
-                // High-frequency crisp transient detector
+                // High-frequency crisp transient detector (hi-hat / rim / snare crack)
                 val hiTrans = x - 0.92f * prevSample
                 prevSample = x
                 hpSumSq += hiTrans * hiTrans
             }
             val invCount = 1f / (end - start).coerceAtLeast(1)
             val rms = sqrt(sumSq * invCount)
+            val subRms = sqrt(subSumSq * invCount)
             val vocRms = sqrt(vocSumSq * invCount)
             val hpRms = sqrt(hpSumSq * invCount)
 
@@ -174,6 +181,7 @@ object SmartBpmAnalyzer {
 
             rawVocalRms[k] = vocRms
             broadEnv[k] = ln(1f + 32f * rms)
+            kickEnv[k] = ln(1f + 42f * subRms)
             vocalEnv[k] = ln(1f + 22f * vocRms)
             transientEnv[k] = ln(1f + 40f * hpRms)
         }
@@ -196,7 +204,7 @@ object SmartBpmAnalyzer {
             vocalRatio > 0.52f && subRatio < 0.14f
         )
 
-        // Build onset flux tailored to signal type
+        // Build onset flux tailored to signal type (3-band hybrid kick+mid+high for beat/mix)
         val flux = FloatArray(numEnvFrames)
         if (isVocalLike) {
             // Adaptive local baseline (window +/- 60 ms) isolates syllable attacks from slow vocal swells
@@ -210,7 +218,6 @@ object SmartBpmAnalyzer {
                 smoothVoc[k] = s / (hi - lo + 1).toFloat()
             }
             for (k in 1 until numEnvFrames) {
-                // Gate breath/silence gaps so phrasing pauses don't produce noisy spikes
                 if (rawVocalRms[k] < silenceThresh * 0.85f) {
                     flux[k] = 0f
                     continue
@@ -224,15 +231,19 @@ object SmartBpmAnalyzer {
                 val rise = max(0f, smoothVoc[k] - smoothVoc[k - 1])
                 val excess = max(0f, smoothVoc[k] - localMean)
                 val crisp = max(0f, transientEnv[k] - transientEnv[k - 1])
-                // Syllable energy emphasis + gentle consonant cue
                 flux[k] = 0.50f * rise + 0.35f * excess + 0.15f * crisp
             }
         } else {
-            // Beat / full mix mode
+            // Serato + FL + Koala hybrid beat flux: kick sub punch + snare/body mid + crisp high transient
+            val kickWeight = if (subRatio > 0.16f) 0.48f else 0.25f
+            val midWeight = 0.27f
+            val hiWeight = 1f - kickWeight - midWeight
             for (k in 1 until numEnvFrames) {
+                val dKick = max(0f, kickEnv[k] - kickEnv[k - 1])
+                val dMid = max(0f, vocalEnv[k] - vocalEnv[k - 1])
                 val dBroad = max(0f, broadEnv[k] - broadEnv[k - 1])
                 val dTrans = max(0f, transientEnv[k] - transientEnv[k - 1])
-                flux[k] = 0.65f * dBroad + 0.35f * dTrans
+                flux[k] = kickWeight * dKick + midWeight * (0.6f * dBroad + 0.4f * dMid) + hiWeight * dTrans
             }
         }
 
@@ -292,13 +303,13 @@ object SmartBpmAnalyzer {
         }
 
         val minBpm = 60.0f
-        val maxBpm = 180.0f
+        val maxBpm = 200.0f
         val stepBpm = 0.5f
         val numCandidates = (((maxBpm - minBpm) / stepBpm).toInt()) + 1
         val scores = FloatArray(numCandidates)
 
-        val logCenter = if (isVocalLike) ln(102.0f) else ln(114.0f)
-        val sigmaLog = if (isVocalLike) 0.58f else 0.50f
+        val logCenter = if (isVocalLike) ln(102.0f) else ln(118.0f)
+        val sigmaLog = if (isVocalLike) 0.58f else 0.54f
 
         var bestIdx = 0
         var bestScore = Float.NEGATIVE_INFINITY
@@ -307,13 +318,14 @@ object SmartBpmAnalyzer {
             val periodLag = 60f * fps / candBpm
             val c1 = acfAtFloatLag(periodLag)
             val c2 = acfAtFloatLag(periodLag * 2f)
+            val c3 = acfAtFloatLag(periodLag * 3f)
             val c4 = acfAtFloatLag(periodLag * 4f)
             val cHalf = acfAtFloatLag(periodLag * 0.5f)
             val comb = if (isVocalLike) {
-                // Vocals lock strongly on 2-beat & 4-beat bar phrasing
                 c1 + 0.65f * max(0f, c2) + 0.45f * max(0f, c4) + 0.18f * max(0f, cHalf)
             } else {
-                c1 + 0.55f * max(0f, c2) + 0.25f * max(0f, cHalf)
+                // Strong 1/2/4-beat comb + subtle 3-beat guard for 3/4 or triplet grooves
+                c1 + 0.60f * max(0f, c2) + 0.35f * max(0f, c4) + 0.10f * max(0f, c3) + 0.22f * max(0f, cHalf)
             }
 
             val logDiff = (ln(candBpm) - logCenter) / sigmaLog
@@ -346,13 +358,56 @@ object SmartBpmAnalyzer {
         val confidence = rawConf.coerceIn(0.08f, 0.99f)
 
         val roundedBpm = (round(refinedBpm * 10f) / 10f).coerceIn(55f, 200f)
+
+        // First-downbeat phase anchor (Serato/FL grid sync cue):
+        // Search 0..periodLag frames maximizing kick+onset comb alignment across the whole sample.
+        val periodFrames = (60f * fps / roundedBpm).coerceAtLeast(4f)
+        val phaseSearchSteps = min(numEnvFrames - 1, periodFrames.toInt().coerceAtLeast(1))
+        var bestPhaseFrame = 0
+        var bestPhaseScore = Float.NEGATIVE_INFINITY
+        var secondBestPhaseScore = Float.NEGATIVE_INFINITY
+        for (p in 0 until phaseSearchSteps) {
+            var pScore = 0f
+            var pos = p.toFloat()
+            var beats = 0
+            while (pos < numEnvFrames - 1 && beats < 64) {
+                val idx = pos.toInt().coerceIn(0, numEnvFrames - 1)
+                // Downbeat accent + kick energy gives strong anchor to bar 1 beat 1
+                val barBonus = if (beats % 4 == 0) 1.35f else 1.0f
+                val kBoost = if (!isVocalLike) max(0f, kickEnv[idx]) * 0.25f else 0f
+                pScore += (analysisFlux[idx] + kBoost) * barBonus
+                pos += periodFrames
+                beats++
+            }
+            if (pScore > bestPhaseScore) {
+                secondBestPhaseScore = bestPhaseScore
+                bestPhaseScore = pScore
+                bestPhaseFrame = p
+            } else if (pScore > secondBestPhaseScore) {
+                secondBestPhaseScore = pScore
+            }
+        }
+        val phaseOffsetSec = (round((bestPhaseFrame.toFloat() / fps) * 1000f) / 1000f).coerceAtLeast(0f)
+
+        // Tempo stability score: combines peak contrast + harmonic agreement between 1x and 2x lags
+        val beatLag = 60f * fps / roundedBpm
+        val c1Best = max(0f, acfAtFloatLag(beatLag))
+        val c2Best = max(0f, acfAtFloatLag(beatLag * 2f))
+        val phaseSharpness = if (bestPhaseScore > 1e-5f) {
+            ((bestPhaseScore - max(0f, secondBestPhaseScore)) / bestPhaseScore).coerceIn(0f, 1f)
+        } else 0f
+        val stability = ((0.55f * c1Best + 0.30f * c2Best + 0.15f * phaseSharpness) * 1.35f).coerceIn(0.05f, 0.99f)
+
         return BpmAnalysisResult(
             bpm = roundedBpm,
             confidence = confidence,
             isVocalLike = isVocalLike,
             halfTimeBpm = halfTime(roundedBpm),
             doubleTimeBpm = doubleTime(roundedBpm),
-            modeLabel = if (isVocalLike) "VOCAL / ACAPELLA" else "BEAT / MIX"
+            modeLabel = if (isVocalLike) "VOCAL / ACAPELLA" else "BEAT / MIX",
+            phaseOffsetSec = phaseOffsetSec,
+            stability = stability,
+            suggestedBarBeats = 4
         )
     }
 

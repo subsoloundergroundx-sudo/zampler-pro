@@ -124,6 +124,8 @@ object NativeEngine {
     const val TIMELINE_PARAM_PITCH = 9
     const val TIMELINE_PARAM_PAN = 10
     const val TIMELINE_PARAM_SOLO = 11
+    const val TIMELINE_PARAM_BYPASS_MASTER_FX = 12
+    const val TIMELINE_PARAM_MIXER_CH = 13
 
     const val RENDER_MODE_TIMELINE = 0
     const val RENDER_MODE_PATTERN = 1
@@ -164,6 +166,14 @@ object NativeEngine {
     external fun nativeStop()
     external fun nativeSetPreferredAudioConfig(sampleRate: Int, framesPerBurst: Int)
     external fun nativeRestartStream(sampleRate: Int, framesPerBurst: Int): Boolean
+    external fun nativeSetBitPerfectMode(enabled: Boolean, dacSampleRateHz: Int)
+    external fun nativeIsBitPerfectMode(): Boolean
+    external fun nativeGetAudioStreamStatus(): IntArray
+    external fun nativeSetSmartDisableEnabled(enabled: Boolean)
+    external fun nativeIsSmartDisableEnabled(): Boolean
+    external fun nativeGetSmartDisableStatus(): IntArray
+    external fun nativeSetSmartHyperFocusEnabled(enabled: Boolean)
+    external fun nativeIsSmartHyperFocusEnabled(): Boolean
     external fun nativeTriggerPad(index: Int, velocity: Float): Boolean
     external fun nativeTriggerPadPitched(index: Int, velocity: Float, pitchOffset: Float): Boolean
     external fun nativeReleasePad(index: Int): Boolean
@@ -198,6 +208,9 @@ object NativeEngine {
     external fun nativeGetWaveformPeaks(padIndex: Int, numPoints: Int): FloatArray?
     external fun nativeGetWaveformDetail(padIndex: Int, numPoints: Int): FloatArray?
     external fun nativeGetWaveformSamplesRange(padIndex: Int, startFrame: Int, frameCount: Int, outCount: Int): FloatArray?
+    external fun nativeReadLiveScopeStereo(outL: FloatArray, outR: FloatArray): Boolean
+    external fun nativeGetPadSidechainTelemetry(targetPad: Int, out3: FloatArray): Boolean
+    external fun nativeGetActivePadPlaybackMask(): Long
     external fun nativeNormalizeSample(padIndex: Int): Boolean
     external fun nativeReverseSample(padIndex: Int): Boolean
     external fun nativeFadeSample(padIndex: Int, isFadeIn: Boolean, fadeFrames: Int): Boolean
@@ -254,6 +267,9 @@ object NativeEngine {
     external fun nativeGetMixerChannelVolume(ch: Int): Float
     external fun nativeSetMixerChannelPan(ch: Int, pan: Float): Boolean
     external fun nativeGetMixerChannelPan(ch: Int): Float
+    external fun nativeSetMixerChannelSpatialPan(ch: Int, x: Float, y: Float, z: Float): Boolean
+    external fun nativeGetMixerChannelPanY(ch: Int): Float
+    external fun nativeGetMixerChannelPanZ(ch: Int): Float
     external fun nativeSetMixerChannelMute(ch: Int, mute: Boolean): Boolean
     external fun nativeGetMixerChannelMute(ch: Int): Boolean
     external fun nativeSetMixerChannelSolo(ch: Int, solo: Boolean): Boolean
@@ -344,6 +360,7 @@ object NativeEngine {
     external fun nativeSwapPads(padA: Int, padB: Int): Boolean
     external fun nativeCopyPad(srcIdx: Int, dstIdx: Int): Boolean
     external fun nativeMergePads(srcIdx: Int, dstIdx: Int): Boolean
+    external fun nativeAppendPadToEnd(srcIdx: Int, dstIdx: Int): Boolean
     external fun nativeCloneTimelineClip(srcTrackIdx: Int, dstTrackIdx: Int): Boolean
     external fun nativeSetActivePatternIndex(idx: Int)
     external fun nativeSetTimelineAutomationClips(
@@ -424,6 +441,67 @@ object NativeEngine {
 
     fun restartStream(sampleRate: Int, framesPerBurst: Int): Boolean {
         return if (isLoaded) nativeRestartStream(sampleRate, framesPerBurst) else false
+    }
+
+    data class AudioStreamStatus(
+        val sampleRate: Int = 48000,
+        val framesPerBurst: Int = 192,
+        val isExclusive: Boolean = false,
+        val apiName: String = "AUTO",
+        val bitPerfectEnabled: Boolean = false
+    )
+
+    fun setBitPerfectMode(enabled: Boolean, dacSampleRateHz: Int = 0) {
+        if (isLoaded) nativeSetBitPerfectMode(enabled, dacSampleRateHz)
+    }
+
+    fun isBitPerfectMode(): Boolean = if (isLoaded) nativeIsBitPerfectMode() else false
+
+    fun getAudioStreamStatus(): AudioStreamStatus {
+        if (!isLoaded) return AudioStreamStatus()
+        val raw = runCatching { nativeGetAudioStreamStatus() }.getOrNull() ?: return AudioStreamStatus()
+        if (raw.size < 5) return AudioStreamStatus()
+        val apiLabel = when (raw[3]) {
+            2 -> "AAudio"
+            1 -> "OpenSL"
+            else -> "AUTO"
+        }
+        return AudioStreamStatus(
+            sampleRate = raw[0],
+            framesPerBurst = raw[1],
+            isExclusive = raw[2] == 1,
+            apiName = apiLabel,
+            bitPerfectEnabled = raw[4] == 1
+        )
+    }
+
+    data class SmartDisableStatus(
+        val enabled: Boolean = true,
+        val sleepingPlugins: Int = 0,
+        val activePlugins: Int = 0
+    )
+
+    fun setSmartDisableEnabled(enabled: Boolean) {
+        if (isLoaded) nativeSetSmartDisableEnabled(enabled)
+    }
+
+    fun isSmartDisableEnabled(): Boolean = if (isLoaded) nativeIsSmartDisableEnabled() else true
+
+    fun setSmartHyperFocusEnabled(enabled: Boolean) {
+        if (isLoaded) nativeSetSmartHyperFocusEnabled(enabled)
+    }
+
+    fun isSmartHyperFocusEnabled(): Boolean = if (isLoaded) nativeIsSmartHyperFocusEnabled() else false
+
+    fun getSmartDisableStatus(): SmartDisableStatus {
+        if (!isLoaded) return SmartDisableStatus()
+        val raw = runCatching { nativeGetSmartDisableStatus() }.getOrNull() ?: return SmartDisableStatus()
+        if (raw.size < 3) return SmartDisableStatus()
+        return SmartDisableStatus(
+            enabled = raw[0] == 1,
+            sleepingPlugins = raw[1].coerceAtLeast(0),
+            activePlugins = raw[2].coerceAtLeast(0)
+        )
     }
 
     // Safe wrappers that guard against missing native libs
@@ -624,6 +702,10 @@ object NativeEngine {
     fun getMixerChannelVolume(ch: Int): Float = if (isLoaded) nativeGetMixerChannelVolume(ch) else 0.85f
     fun setMixerChannelPan(ch: Int, pan: Float): Boolean = if (isLoaded) nativeSetMixerChannelPan(ch, pan) else false
     fun getMixerChannelPan(ch: Int): Float = if (isLoaded) nativeGetMixerChannelPan(ch) else 0.0f
+    fun setMixerChannelSpatialPan(ch: Int, x: Float, y: Float, z: Float): Boolean =
+        if (isLoaded) nativeSetMixerChannelSpatialPan(ch, x, y, z) else false
+    fun getMixerChannelPanY(ch: Int): Float = if (isLoaded) nativeGetMixerChannelPanY(ch) else 0.0f
+    fun getMixerChannelPanZ(ch: Int): Float = if (isLoaded) nativeGetMixerChannelPanZ(ch) else 0.0f
     fun setMixerChannelMute(ch: Int, mute: Boolean): Boolean = if (isLoaded) nativeSetMixerChannelMute(ch, mute) else false
     fun getMixerChannelMute(ch: Int): Boolean = if (isLoaded) nativeGetMixerChannelMute(ch) else false
     fun setMixerChannelSolo(ch: Int, solo: Boolean): Boolean = if (isLoaded) nativeSetMixerChannelSolo(ch, solo) else false
@@ -780,6 +862,8 @@ object NativeEngine {
         if (isLoaded) nativeCopyPad(srcIdx, dstIdx) else false
     fun mergePads(srcIdx: Int, dstIdx: Int): Boolean =
         if (isLoaded) nativeMergePads(srcIdx, dstIdx) else false
+    fun appendPadToEnd(srcIdx: Int, dstIdx: Int): Boolean =
+        if (isLoaded) nativeAppendPadToEnd(srcIdx, dstIdx) else false
     fun cloneTimelineClip(srcTrackIdx: Int, dstTrackIdx: Int): Boolean =
         if (isLoaded) nativeCloneTimelineClip(srcTrackIdx, dstTrackIdx) else false
 
@@ -972,10 +1056,15 @@ object NativeEngine {
     const val REC_QUANT_FREE = 0
     const val REC_QUANT_1_16 = 1
     const val REC_QUANT_1_32 = 2
+    const val REC_QUANT_1_8 = 3
+    const val REC_QUANT_1_4 = 4
+    const val REC_QUANT_1_2 = 5
+    const val REC_QUANT_BAR = 6
     fun setRecording(rec: Boolean): Boolean = if (isLoaded) nativeSetRecording(rec) else false
     fun isRecording(): Boolean = if (isLoaded) nativeIsRecording() else false
-    fun setRecQuantizeMode(mode: Int) { if (isLoaded) nativeSetRecQuantizeMode(mode.coerceIn(0, 2)) }
+    fun setRecQuantizeMode(mode: Int) { if (isLoaded) nativeSetRecQuantizeMode(mode.coerceIn(0, 6)) }
     fun getRecQuantizeMode(): Int = if (isLoaded) nativeGetRecQuantizeMode() else REC_QUANT_1_16
+    fun getActivePadPlaybackMask(): Long = if (isLoaded) nativeGetActivePadPlaybackMask() else 0L
     fun setBpm(bpm: Float): Boolean = if (isLoaded) nativeSetBpm(bpm) else false
     fun getBpm(): Float = if (isLoaded) nativeGetBpm() else 120.0f
     fun setSwing(swing: Float): Boolean = if (isLoaded) nativeSetSwing(swing) else false
@@ -1213,4 +1302,81 @@ object NativeEngine {
 
     fun getPadSidechainGr(targetPad: Int): Float =
         if (isAvailable) nativeGetPadSidechainGr(targetPad) else 0f
+
+    fun getPadSidechainTelemetry(targetPad: Int, out3: FloatArray): Boolean {
+        if (out3.size < 3) return false
+        if (!isAvailable) {
+            out3[0] = 0f; out3[1] = 0f; out3[2] = 0f
+            return false
+        }
+        return nativeGetPadSidechainTelemetry(targetPad, out3)
+    }
+
+    fun readLiveScopeStereo(outL: FloatArray, outR: FloatArray): Boolean {
+        if (!isAvailable || outL.isEmpty() || outR.isEmpty()) return false
+        return nativeReadLiveScopeStereo(outL, outR)
+    }
+
+    // =========================================================================
+    // In-App Recorder Master PCM Tap & Unified Rust Bridge (ABI v3)
+    // =========================================================================
+    private external fun nativeStartInAppRecAudioTap(): Boolean
+    private external fun nativeStopInAppRecAudioTap()
+    private external fun nativeDrainInAppRecAudio(outInterleaved: FloatArray, maxFloats: Int): Int
+    private external fun nativeGetInAppRecAudioDropped(): Long
+    private external fun nativeGetInAppRecAudioSampleRate(): Int
+    private external fun nativeGetRustBridgeInfo(): String
+    private external fun nativeGetRustAbiVersion(): Int
+    private external fun nativeIsRustCoreLinked(): Boolean
+    private external fun nativeSetRustRecorderConfig(
+        fps: Int, codec: Int, width: Int, height: Int,
+        bitrateMbps: Int, ringMb: Int, sampleRateHz: Int, appOnly: Boolean
+    )
+    private external fun nativeUpdateRustRecorderTelemetry(stats9: LongArray)
+    private external fun nativeGetRustRecorderStats(): LongArray?
+
+    fun startInAppRecAudioTap(): Boolean =
+        if (isAvailable) nativeStartInAppRecAudioTap() else false
+
+    fun stopInAppRecAudioTap() {
+        if (isAvailable) nativeStopInAppRecAudioTap()
+    }
+
+    fun drainInAppRecAudio(outInterleaved: FloatArray, maxFloats: Int = outInterleaved.size): Int =
+        if (isAvailable && outInterleaved.isNotEmpty() && maxFloats > 0) {
+            nativeDrainInAppRecAudio(outInterleaved, maxFloats.coerceAtMost(outInterleaved.size))
+        } else 0
+
+    fun getInAppRecAudioDropped(): Long =
+        if (isAvailable) nativeGetInAppRecAudioDropped() else 0L
+
+    fun getInAppRecAudioSampleRate(): Int =
+        if (isAvailable) nativeGetInAppRecAudioSampleRate() else 48000
+
+    fun getRustBridgeInfo(): String =
+        if (isAvailable) nativeGetRustBridgeInfo() else "JVM_TEST|ABI=3|COMPAT=1|CRATES=zampler-ffi(unlinked)"
+
+    fun getRustAbiVersion(): Int =
+        if (isAvailable) nativeGetRustAbiVersion() else 3
+
+    fun isRustCoreLinked(): Boolean =
+        if (isAvailable) nativeIsRustCoreLinked() else false
+
+    fun setRustRecorderConfig(
+        fps: Int, codec: Int, width: Int, height: Int,
+        bitrateMbps: Int, ringMb: Int, sampleRateHz: Int, appOnly: Boolean
+    ) {
+        if (isAvailable) {
+            nativeSetRustRecorderConfig(fps, codec, width, height, bitrateMbps, ringMb, sampleRateHz, appOnly)
+        }
+    }
+
+    fun updateRustRecorderTelemetry(stats9: LongArray) {
+        if (isAvailable && stats9.size >= 9) {
+            nativeUpdateRustRecorderTelemetry(stats9)
+        }
+    }
+
+    fun getRustRecorderStats(): LongArray =
+        if (isAvailable) (nativeGetRustRecorderStats() ?: LongArray(9)) else LongArray(9)
 }

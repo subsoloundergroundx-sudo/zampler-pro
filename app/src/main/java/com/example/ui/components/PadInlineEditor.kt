@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,6 +27,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.Loop
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -130,6 +142,12 @@ fun PadInlineEditor(
     onTogglePianoMode: (Int) -> Unit = {},
     onClonePad: (Int) -> Unit = {},
     onRemoveAudio: (Int) -> Unit = {},
+    isCopyArmActive: Boolean = false,
+    isMultiDeleteActive: Boolean = false,
+    multiDeleteCount: Int = 0,
+    onToggleCopyArm: (() -> Unit)? = null,
+    onToggleMultiDelete: (() -> Unit)? = null,
+    onConfirmMultiDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val v = LocalPadForgeVisuals.current
@@ -235,163 +253,272 @@ fun PadInlineEditor(
             }
         }
 
-        // Bottom Centered Square Sliders Row: [VOL] [PITCH] [PAN] + [EDIT] / [DEL]
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            SquarePadSlider(
-                keyId = "${pad.index}_vol",
-                label = "VOL",
-                valueText = { val pct = (it * 100f).roundToInt(); "$pct%" },
-                valueRange = 0.0f..1.5f,
-                initial = pad.gain,
-                defaultValue = 0.9f,
-                stepSize = 0.05f,
-                bipolar = false,
-                testTag = "inline_knob_vol",
-                onDragValue = { valNext -> NativeEngine.setPadGain(pad.index, valNext) },
-                onCommitValue = { valNext ->
-                    NativeEngine.setPadGain(pad.index, valNext)
-                    onUpdatePad(pad.copy(gain = valNext))
-                },
-                automationKey = AutomationParamKey(AutomationTargetType.PAD_GAIN, targetId = pad.index),
-                onCreateAutomation = autoCreator?.let { creator ->
-                    {
-                        creator(
-                            AutomationTargetSpec(
-                                label = "PAD ${pad.index + 1} VOL",
-                                targetType = AutomationTargetType.PAD_GAIN,
-                                targetId = pad.index,
-                                minValue = 0.0f,
-                                maxValue = 1.5f,
-                                currentValue = pad.gain
-                            )
-                        )
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
-            SquarePadSlider(
-                keyId = "${pad.index}_pitch",
-                label = "PITCH",
-                valueText = {
-                    val s = it.roundToInt()
-                    if (s > 0) "+${s}st" else "${s}st"
-                },
-                valueRange = -24.0f..24.0f,
-                initial = pad.pitchSemitones,
-                defaultValue = 0.0f,
-                stepSize = 1.0f,
-                bipolar = true,
-                testTag = "inline_knob_pitch",
-                onDragValue = { valNext -> NativeEngine.setPadPitch(pad.index, valNext) },
-                onCommitValue = { valNext ->
-                    NativeEngine.setPadPitch(pad.index, valNext)
-                    onUpdatePad(pad.copy(pitchSemitones = valNext))
-                },
-                automationKey = AutomationParamKey(AutomationTargetType.PAD_PITCH, targetId = pad.index),
-                onCreateAutomation = autoCreator?.let { creator ->
-                    {
-                        creator(
-                            AutomationTargetSpec(
-                                label = "PAD ${pad.index + 1} PITCH",
-                                targetType = AutomationTargetType.PAD_PITCH,
-                                targetId = pad.index,
-                                minValue = -24.0f,
-                                maxValue = 24.0f,
-                                currentValue = pad.pitchSemitones
-                            )
-                        )
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
-            SquarePadSlider(
-                keyId = "${pad.index}_pan",
-                label = "PAN",
-                valueText = {
-                    val p = (it * 100f).roundToInt()
-                    when {
-                        p < -2 -> "L${-p}"
-                        p > 2 -> "R$p"
-                        else -> "C"
-                    }
-                },
-                valueRange = -1.0f..1.0f,
-                initial = pad.pan,
-                defaultValue = 0.0f,
-                stepSize = 0.1f,
-                bipolar = true,
-                testTag = "inline_knob_pan",
-                onDragValue = { valNext -> NativeEngine.setPadPan(pad.index, valNext) },
-                onCommitValue = { valNext ->
-                    NativeEngine.setPadPan(pad.index, valNext)
-                    onUpdatePad(pad.copy(pan = valNext))
-                },
-                automationKey = AutomationParamKey(AutomationTargetType.PAD_PAN, targetId = pad.index),
-                onCreateAutomation = autoCreator?.let { creator ->
-                    {
-                        creator(
-                            AutomationTargetSpec(
-                                label = "PAD ${pad.index + 1} PAN",
-                                targetType = AutomationTargetType.PAD_PAN,
-                                targetId = pad.index,
-                                minValue = -1.0f,
-                                maxValue = 1.0f,
-                                currentValue = pad.pan
-                            )
-                        )
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
+        // Bottom Centered Square Sliders Row: wraps cleanly into 2 rows on narrow / high-DPI screens
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stackActionsRow = maxWidth < 360.dp
+            val useIcons = v.iconOnlyUi || maxWidth < 320.dp
 
-            // Action buttons: EDIT / DEL
-            Box(
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(v.cornerRadiusDp))
-                    .background(v.editorAccent)
-                    .clickable {
-                        if (pad.isLoaded) onRequestFullWaveEdit(pad.index)
-                        else onRequestImportAudio(pad.index)
-                    }
-                    .padding(horizontal = 8.dp)
-                    .testTag("inline_edit_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (pad.isLoaded) "EDIT" else "LOAD",
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    color = v.editorControlText
+            val slidersContent: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+                SquarePadSlider(
+                    keyId = "${pad.index}_vol",
+                    label = "VOL",
+                    valueText = { val pct = (it * 100f).roundToInt(); "$pct%" },
+                    valueRange = 0.0f..1.5f,
+                    initial = pad.gain,
+                    defaultValue = 0.9f,
+                    stepSize = 0.05f,
+                    bipolar = false,
+                    testTag = "inline_knob_vol",
+                    onDragValue = { valNext -> NativeEngine.setPadGain(pad.index, valNext) },
+                    onCommitValue = { valNext ->
+                        NativeEngine.setPadGain(pad.index, valNext)
+                        onUpdatePad(pad.copy(gain = valNext))
+                    },
+                    automationKey = AutomationParamKey(AutomationTargetType.PAD_GAIN, targetId = pad.index),
+                    onCreateAutomation = autoCreator?.let { creator ->
+                        {
+                            creator(
+                                AutomationTargetSpec(
+                                    label = "PAD ${pad.index + 1} VOL",
+                                    targetType = AutomationTargetType.PAD_GAIN,
+                                    targetId = pad.index,
+                                    minValue = 0.0f,
+                                    maxValue = 1.5f,
+                                    currentValue = pad.gain
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                SquarePadSlider(
+                    keyId = "${pad.index}_pitch",
+                    label = "PITCH",
+                    valueText = {
+                        val s = it.roundToInt()
+                        if (s > 0) "+${s}st" else "${s}st"
+                    },
+                    valueRange = -24.0f..24.0f,
+                    initial = pad.pitchSemitones,
+                    defaultValue = 0.0f,
+                    stepSize = 1.0f,
+                    bipolar = true,
+                    testTag = "inline_knob_pitch",
+                    onDragValue = { valNext -> NativeEngine.setPadPitch(pad.index, valNext) },
+                    onCommitValue = { valNext ->
+                        NativeEngine.setPadPitch(pad.index, valNext)
+                        onUpdatePad(pad.copy(pitchSemitones = valNext))
+                    },
+                    automationKey = AutomationParamKey(AutomationTargetType.PAD_PITCH, targetId = pad.index),
+                    onCreateAutomation = autoCreator?.let { creator ->
+                        {
+                            creator(
+                                AutomationTargetSpec(
+                                    label = "PAD ${pad.index + 1} PITCH",
+                                    targetType = AutomationTargetType.PAD_PITCH,
+                                    targetId = pad.index,
+                                    minValue = -24.0f,
+                                    maxValue = 24.0f,
+                                    currentValue = pad.pitchSemitones
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                SquarePadSlider(
+                    keyId = "${pad.index}_pan",
+                    label = "PAN",
+                    valueText = {
+                        val p = (it * 100f).roundToInt()
+                        when {
+                            p < -2 -> "L${-p}"
+                            p > 2 -> "R$p"
+                            else -> "C"
+                        }
+                    },
+                    valueRange = -1.0f..1.0f,
+                    initial = pad.pan,
+                    defaultValue = 0.0f,
+                    stepSize = 0.1f,
+                    bipolar = true,
+                    testTag = "inline_knob_pan",
+                    onDragValue = { valNext -> NativeEngine.setPadPan(pad.index, valNext) },
+                    onCommitValue = { valNext ->
+                        NativeEngine.setPadPan(pad.index, valNext)
+                        onUpdatePad(pad.copy(pan = valNext))
+                    },
+                    automationKey = AutomationParamKey(AutomationTargetType.PAD_PAN, targetId = pad.index),
+                    onCreateAutomation = autoCreator?.let { creator ->
+                        {
+                            creator(
+                                AutomationTargetSpec(
+                                    label = "PAD ${pad.index + 1} PAN",
+                                    targetType = AutomationTargetType.PAD_PAN,
+                                    targetId = pad.index,
+                                    minValue = -1.0f,
+                                    maxValue = 1.0f,
+                                    currentValue = pad.pan
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(v.cornerRadiusDp))
-                    .background(v.editorControlSurface)
-                    .clickable(enabled = pad.isLoaded) {
-                        if (pad.isLoaded) onDeletePad(pad.index)
+            val actionButtons: @Composable (Boolean) -> Unit = { expand ->
+                Row(
+                    modifier = if (expand) Modifier.fillMaxWidth() else Modifier,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .then(if (expand) Modifier.weight(1f) else Modifier.sizeIn(minWidth = 48.dp))
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(v.editorAccent)
+                            .clickable {
+                                if (pad.isLoaded) onRequestFullWaveEdit(pad.index)
+                                else onRequestImportAudio(pad.index)
+                            }
+                            .padding(horizontal = if (useIcons) 4.dp else 8.dp)
+                            .testTag("inline_edit_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (useIcons) {
+                            Icon(
+                                imageVector = if (pad.isLoaded) Icons.Filled.Edit else Icons.Filled.FileOpen,
+                                contentDescription = if (pad.isLoaded) "Editar sample" else "Carregar sample",
+                                tint = v.editorControlText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Text(
+                                text = if (pad.isLoaded) "EDIT" else "LOAD",
+                                fontFamily = HelveticaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = v.editorControlText,
+                                maxLines = 1
+                            )
+                        }
                     }
-                    .padding(horizontal = 8.dp)
-                    .testTag("inline_delete_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "DEL",
-                    fontFamily = v.bodyFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    color = if (pad.isLoaded) v.editorSecondaryAccent else v.textSecondary
-                )
+
+                    if (onToggleCopyArm != null) {
+                        Box(
+                            modifier = Modifier
+                                .then(if (expand) Modifier.weight(1f) else Modifier.sizeIn(minWidth = 48.dp))
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(v.cornerRadiusDp))
+                                .background(if (isCopyArmActive) v.editorAccent else v.editorControlSurface)
+                                .border(
+                                    width = if (isCopyArmActive) 1.dp else 0.dp,
+                                    color = if (isCopyArmActive) Color.White else Color.Transparent,
+                                    shape = RoundedCornerShape(v.cornerRadiusDp)
+                                )
+                                .clickable { onToggleCopyArm() }
+                                .padding(horizontal = if (useIcons) 4.dp else 8.dp)
+                                .testTag("inline_copy_pad_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (useIcons) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = if (isCopyArmActive) "Copiar pad ativo" else "Copiar pad",
+                                    tint = if (isCopyArmActive) v.editorControlText else v.editorSecondaryAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = if (isCopyArmActive) "COPY•" else "COPY",
+                                    fontFamily = v.bodyFont,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp,
+                                    color = if (isCopyArmActive) v.editorControlText else v.editorSecondaryAccent,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .then(if (expand) Modifier.weight(1f) else Modifier.sizeIn(minWidth = 48.dp))
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(v.cornerRadiusDp))
+                            .background(if (isMultiDeleteActive) v.accentRecord else v.editorControlSurface)
+                            .clickable {
+                                if (onToggleMultiDelete != null) {
+                                    if (isMultiDeleteActive && multiDeleteCount > 0 && onConfirmMultiDelete != null) {
+                                        onConfirmMultiDelete()
+                                    } else {
+                                        onToggleMultiDelete()
+                                    }
+                                } else if (pad.isLoaded) {
+                                    onDeletePad(pad.index)
+                                }
+                            }
+                            .padding(horizontal = if (useIcons) 4.dp else 8.dp)
+                            .testTag("inline_delete_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (useIcons && !(isMultiDeleteActive && multiDeleteCount > 0)) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = if (isMultiDeleteActive) "Selecionar pads para apagar" else "Apagar pad",
+                                tint = when {
+                                    isMultiDeleteActive -> Color.White
+                                    pad.isLoaded -> v.editorSecondaryAccent
+                                    else -> v.textSecondary
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Text(
+                                text = when {
+                                    isMultiDeleteActive && multiDeleteCount > 0 -> "DEL($multiDeleteCount)"
+                                    isMultiDeleteActive -> "SEL"
+                                    else -> "DEL"
+                                },
+                                fontFamily = v.bodyFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = when {
+                                    isMultiDeleteActive -> Color.White
+                                    pad.isLoaded -> v.editorSecondaryAccent
+                                    else -> v.textSecondary
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (stackActionsRow) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        content = slidersContent
+                    )
+                    actionButtons(true)
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    slidersContent()
+                    actionButtons(false)
+                }
             }
         }
     }
@@ -791,6 +918,7 @@ private fun InlineSampleEditorPane(
     var playhead by remember { mutableFloatStateOf(-1f) }
 
     var showBarsMenu by remember { mutableStateOf(false) }
+    var showCutMenu by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
     var showSidechainPopup by remember { mutableStateOf(false) }
     var smartStretchMode by remember(pad.index) {
@@ -977,8 +1105,8 @@ private fun InlineSampleEditorPane(
                             val zSamples = zoomedSamples
                             val detailSamples = if (zoomLevel > 1.05f && zSamples != null && zSamples.size >= 8) zSamples else null
                             val isZoomedDetail = detailSamples != null
-                            val visFramesEst = (totalFrames * visSpanNow).toInt().coerceAtLeast(1)
-                            val showSampleDots = isZoomedDetail && (visFramesEst <= (w * 2.5f).toInt() || zoomLevel >= 24f)
+                            // Keep waveform silky smooth like Koala without cluttering sample dots
+                            val showSampleDots = false
 
                             val arr = peaks
                             val isDetailRms = arr.size >= 300 && (arr.size % 3 == 0)
@@ -1375,18 +1503,35 @@ private fun InlineSampleEditorPane(
                     .testTag("inline_mode_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = when (pad.mode) {
-                        PadMode.ONE_SHOT -> "1-SHOT"
-                        PadMode.GATE -> "GATE"
-                        PadMode.LOOP -> "LOOP"
-                    },
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp,
-                    color = v.editorSecondaryAccent,
-                    maxLines = 1
-                )
+                if (v.iconOnlyUi) {
+                    Icon(
+                        imageVector = when (pad.mode) {
+                            PadMode.ONE_SHOT -> Icons.Filled.PlayArrow
+                            PadMode.GATE -> Icons.Filled.TouchApp
+                            PadMode.LOOP -> Icons.Filled.Loop
+                        },
+                        contentDescription = when (pad.mode) {
+                            PadMode.ONE_SHOT -> "Modo 1-Shot"
+                            PadMode.GATE -> "Modo Gate"
+                            PadMode.LOOP -> "Modo Loop"
+                        },
+                        tint = v.editorSecondaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = when (pad.mode) {
+                            PadMode.ONE_SHOT -> "1-SHOT"
+                            PadMode.GATE -> "GATE"
+                            PadMode.LOOP -> "LOOP"
+                        },
+                        fontFamily = HelveticaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = v.editorSecondaryAccent,
+                        maxLines = 1
+                    )
+                }
             }
 
             Box(
@@ -1421,14 +1566,94 @@ private fun InlineSampleEditorPane(
                     .testTag("inline_stretch_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (pad.stretchEnabled) smartStretchMode.label else "STRETCH",
-                    fontFamily = v.bodyFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp,
-                    color = if (pad.stretchEnabled) Color.White else v.editorSecondaryAccent,
-                    maxLines = 1
-                )
+                if (v.iconOnlyUi) {
+                    Icon(
+                        imageVector = Icons.Filled.LinearScale,
+                        contentDescription = if (pad.stretchEnabled) "Stretch ${smartStretchMode.label}" else "Stretch desligado",
+                        tint = if (pad.stretchEnabled) Color.White else v.editorSecondaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = if (pad.stretchEnabled) smartStretchMode.label else "STRETCH",
+                        fontFamily = v.bodyFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = if (pad.stretchEnabled) Color.White else v.editorSecondaryAccent,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // CUT (Koala Choke Group: OFF or 1..10)
+            Box(modifier = Modifier.sizeIn(minWidth = 56.dp).fillMaxHeight()) {
+                val cutActive = pad.chokeGroup in 1..10
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(v.cornerRadiusDp))
+                        .background(if (cutActive) v.editorAccent.copy(alpha = 0.25f) else v.editorControlSurface)
+                        .border(
+                            width = if (cutActive) 1.dp else 0.dp,
+                            color = if (cutActive) v.editorAccent else Color.Transparent,
+                            shape = RoundedCornerShape(v.cornerRadiusDp)
+                        )
+                        .clickable { showCutMenu = true }
+                        .padding(horizontal = 8.dp)
+                        .testTag("inline_cut_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (v.iconOnlyUi && !cutActive) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCut,
+                            contentDescription = "Grupo de corte desligado",
+                            tint = v.editorSecondaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text(
+                            text = if (cutActive) "CUT ${pad.chokeGroup}" else "CUT OFF",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = if (cutActive) v.editorAccent else v.editorSecondaryAccent,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showCutMenu,
+                    onDismissRequest = { showCutMenu = false },
+                    containerColor = v.bgPopup
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("CUT OFF", fontFamily = v.bodyFont, fontSize = 11.sp, color = if (!cutActive) v.editorAccent else v.textPrimary) },
+                        onClick = {
+                            showCutMenu = false
+                            NativeEngine.setPadChoke(pad.index, -1)
+                            onUpdatePad(pad.copy(chokeGroup = -1))
+                        }
+                    )
+                    for (group in 1..10) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "CUT $group",
+                                    fontFamily = v.bodyFont,
+                                    fontSize = 11.sp,
+                                    color = if (pad.chokeGroup == group) v.editorAccent else v.textPrimary
+                                )
+                            },
+                            onClick = {
+                                showCutMenu = false
+                                NativeEngine.setPadChoke(pad.index, group)
+                                onUpdatePad(pad.copy(chokeGroup = group))
+                            }
+                        )
+                    }
+                }
             }
 
             // Per-Pad Mini Sidechain button (Duck + Mask + Adaptive Gullfoss EQ)
@@ -1449,14 +1674,23 @@ private fun InlineSampleEditorPane(
                     .testTag("inline_sc_btn"),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (scGr > 0.04f) "SC ${(scGr * 100).toInt()}" else if (scActive) "SC •" else "SC",
-                    fontFamily = HelveticaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp,
-                    color = if (scActive) v.editorAccent else v.editorSecondaryAccent,
-                    maxLines = 1
-                )
+                if (v.iconOnlyUi && scGr <= 0.04f) {
+                    Icon(
+                        imageVector = Icons.Filled.Compress,
+                        contentDescription = if (scActive) "Sidechain ativo" else "Sidechain",
+                        tint = if (scActive) v.editorAccent else v.editorSecondaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = if (scGr > 0.04f) "SC ${(scGr * 100).toInt()}" else if (scActive) "SC •" else "SC",
+                        fontFamily = HelveticaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = if (scActive) v.editorAccent else v.editorSecondaryAccent,
+                        maxLines = 1
+                    )
+                }
             }
 
             Box(modifier = Modifier.sizeIn(minWidth = 58.dp).fillMaxHeight()) {
@@ -1471,14 +1705,23 @@ private fun InlineSampleEditorPane(
                         .testTag("inline_tools_btn"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "TOOLS",
-                        fontFamily = HelveticaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp,
-                        color = v.editorSecondaryAccent,
-                        maxLines = 1
-                    )
+                    if (v.iconOnlyUi) {
+                        Icon(
+                            imageVector = Icons.Filled.Build,
+                            contentDescription = "Ferramentas do sample",
+                            tint = v.editorSecondaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "TOOLS",
+                            fontFamily = HelveticaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = v.editorSecondaryAccent,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 DropdownMenu(

@@ -86,8 +86,11 @@ fun SidechainProPopupBody(
     val pRel = slot.params.getOrElse(3) { 0.28f }
     val pMode = slot.params.getOrElse(4) { 0.00f }
     val pSource = slot.params.getOrElse(5) { 11f / 74f }
+    val pPhase = slot.params.getOrElse(6) { 0.50f }
+    val pMask = slot.params.getOrElse(7) { 0.00f }
 
     var localMode by remember(slot.pluginType, pMode) { mutableFloatStateOf(pMode) }
+    var localPhase by remember(slot.pluginType, pPhase) { mutableFloatStateOf(pPhase) }
     var localSourceCode by remember(slot.pluginType, pSource) {
         mutableIntStateOf(sidechainSourceCodeFromNorm(pSource))
     }
@@ -103,6 +106,8 @@ fun SidechainProPopupBody(
     var writeHead by remember(channelIndex, slotIndex) { mutableIntStateOf(0) }
     var liveKeyPeak by remember(channelIndex, slotIndex) { mutableFloatStateOf(0f) }
     var liveBroadGr by remember(channelIndex, slotIndex) { mutableFloatStateOf(0f) }
+    var livePhaseCorr by remember(channelIndex, slotIndex) { mutableFloatStateOf(1f) }
+    var liveMaskGr by remember(channelIndex, slotIndex) { mutableFloatStateOf(0f) }
     var liveKeyActive by remember(channelIndex, slotIndex) { mutableStateOf(false) }
     var meterTick by remember(channelIndex, slotIndex) { mutableIntStateOf(0) }
 
@@ -116,6 +121,8 @@ fun SidechainProPopupBody(
                 liveKeyPeak = kp
                 liveBroadGr = gr
                 liveKeyActive = m.getOrElse(8) { 0f } > 0.5f || kp > 0.01f
+                livePhaseCorr = m.getOrElse(10) { 1f }.coerceIn(-1f, 1f)
+                liveMaskGr = m.getOrElse(11) { 0f }.coerceIn(0f, 1f)
                 for (b in 0 until 4) {
                     bandDeltas[b] = m.getOrElse(2 + b) { 0f }.coerceIn(-1f, 1f)
                 }
@@ -127,6 +134,7 @@ fun SidechainProPopupBody(
             } else {
                 liveKeyPeak *= 0.8f
                 liveBroadGr *= 0.8f
+                liveMaskGr *= 0.8f
                 liveKeyActive = false
                 for (b in 0 until 4) bandDeltas[b] *= 0.8f
                 val idx = writeHead % historyLen
@@ -705,6 +713,107 @@ fun SidechainProPopupBody(
                         ),
                         onCustomChange = { v -> onParamDrag(pIdx, v) },
                         onValueChangeFinished = { v -> onParamCommit(pIdx, v) }
+                    )
+                }
+            }
+        }
+
+        // DUCK Phase Alignment + Trackspacer-style Spectral Masking strip
+        if (modeIdx == 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(v.bgPanelDeep)
+                    .border(1.dp, v.borderColor, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PHASE SYNC",
+                            fontFamily = v.bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.sp,
+                            color = v.textSecondary
+                        )
+                        val corrColor = when {
+                            livePhaseCorr >= 0.2f -> v.statusPositive
+                            livePhaseCorr >= -0.2f -> Color(0xFFFFD54F)
+                            else -> Color(0xFFFF5252)
+                        }
+                        Text(
+                            text = "φ %+.2f".format(livePhaseCorr),
+                            fontFamily = v.bodyFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.sp,
+                            color = if (liveKeyActive && !slot.bypassed) corrColor else v.textSecondary.copy(alpha = 0.6f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(0.0f to "OFF", 0.5f to "ALIGN", 1.0f to "INV").forEach { (norm, lbl) ->
+                            val selected = abs(localPhase - norm) < 0.24f
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) v.accentSecondary.copy(alpha = 0.25f) else v.bgPanelElevated)
+                                    .border(1.dp, if (selected) v.accentSecondary else v.borderColor, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        localPhase = norm
+                                        onParamDrag(6, norm)
+                                        onParamCommit(6, norm)
+                                    }
+                                    .testTag("popup_sc_phase_${lbl.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    fontFamily = v.bodyFont,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp,
+                                    color = if (selected) v.accentSecondary else v.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Spectral Key Mask blend knob (carves incoming key spectrum in 4 phase-aligned LR2 bands)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ParamKnob(
+                        paramId = -1,
+                        label = "MASK",
+                        valueRange = 0f..1f,
+                        initial = pMask,
+                        defaultValue = 0.0f,
+                        displayFormatter = { "%.0f%%".format(it * 100f) },
+                        accentColor = if (liveMaskGr > 0.04f) Color(0xFF39D9B6) else v.accentSecondary,
+                        sizeDp = if (isNarrow) 44.dp else 48.dp,
+                        automationSpec = AutomationTargetSpec(
+                            label = "$chTag SIDECHAIN MASK",
+                            targetType = AutomationTargetType.MIXER_SLOT_PARAM,
+                            targetId = channelIndex,
+                            targetSubId = slotIndex,
+                            targetParamId = 7,
+                            minValue = 0f,
+                            maxValue = 1f,
+                            currentValue = pMask,
+                            colorHex = 0xFF39D9B6L
+                        ),
+                        onCustomChange = { v -> onParamDrag(7, v) },
+                        onValueChangeFinished = { v -> onParamCommit(7, v) }
                     )
                 }
             }

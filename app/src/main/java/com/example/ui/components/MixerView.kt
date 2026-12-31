@@ -37,6 +37,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -114,11 +116,17 @@ fun MixerView(
     // - pluginPickerSlot: opens plugin list when empty slot is tapped or SWAP pressed (supports ch 0..9 + 10 MAIN)
     // - openPopupSlot: opens floating Koala-style plugin window when loaded slot is tapped
     var routingChannelIndex by remember { mutableStateOf<Int?>(null) }
+    var spatialPanChannelIndex by remember { mutableStateOf<Int?>(null) }
     var pluginPickerSlot by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var openPopupSlot by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var copiedPluginChain by remember { mutableStateOf<List<MixerSlotConfig>?>(null) }
     var copiedSlot by remember { mutableStateOf<MixerSlotConfig?>(null) }
-    var stripSize by remember { mutableStateOf(MixerStripSize.BIG) }
+    var customStripWidthDp by remember { mutableFloatStateOf(108f) }
+    val stripSize = when {
+        customStripWidthDp < 54f -> MixerStripSize.SMALL
+        customStripWidthDp < 90f -> MixerStripSize.MEDIUM
+        else -> MixerStripSize.BIG
+    }
 
     // Cross-channel slot drag-in / drag-out & trash delete state
     val slotBounds = remember { mutableStateMapOf<Pair<Int, Int>, Rect>() }
@@ -225,35 +233,65 @@ fun MixerView(
     var meterTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isEngineRunning) {
+        val tmpL = FloatArray(NativeEngine.NUM_MIXER_CHANNELS)
+        val tmpR = FloatArray(NativeEngine.NUM_MIXER_CHANNELS)
         while (isActive) {
-            if (isEngineRunning && NativeEngine.isAvailable) {
+            val heavyNow = PerformanceScheduler.isHeavyGestureActive()
+            if (isEngineRunning && NativeEngine.isAvailable && !heavyNow) {
+                var mL = 0f
+                var mR = 0f
+                var lufs = -70f
+                var corr = 1f
+                kotlinx.coroutines.withContext(com.example.core.AppDispatchers.Telemetry) {
+                    for (ch in 0 until NativeEngine.NUM_MIXER_CHANNELS) {
+                        tmpL[ch] = NativeEngine.getMixerChannelPeakL(ch)
+                        tmpR[ch] = NativeEngine.getMixerChannelPeakR(ch)
+                    }
+                    mL = NativeEngine.getMasterPeakL()
+                    mR = NativeEngine.getMasterPeakR()
+                    lufs = NativeEngine.getMasterLufs().coerceIn(-70f, 3f)
+                    corr = NativeEngine.getMasterCorrelation().coerceIn(-1f, 1f)
+                }
+                var changed = false
                 for (ch in 0 until NativeEngine.NUM_MIXER_CHANNELS) {
-                    val pL = NativeEngine.getMixerChannelPeakL(ch)
-                    val pR = NativeEngine.getMixerChannelPeakR(ch)
+                    val pL = tmpL[ch]
+                    val pR = tmpR[ch]
+                    val hL = maxOf(pL, channelHoldsL[ch] * 0.94f)
+                    val hR = maxOf(pR, channelHoldsR[ch] * 0.94f)
+                    if (kotlin.math.abs(pL - channelPeaksL[ch]) > 0.008f || kotlin.math.abs(pR - channelPeaksR[ch]) > 0.008f ||
+                        kotlin.math.abs(hL - channelHoldsL[ch]) > 0.008f || kotlin.math.abs(hR - channelHoldsR[ch]) > 0.008f) {
+                        changed = true
+                    }
                     channelPeaksL[ch] = pL
                     channelPeaksR[ch] = pR
-                    channelHoldsL[ch] = maxOf(pL, channelHoldsL[ch] * 0.94f)
-                    channelHoldsR[ch] = maxOf(pR, channelHoldsR[ch] * 0.94f)
+                    channelHoldsL[ch] = hL
+                    channelHoldsR[ch] = hR
                 }
-                val mL = NativeEngine.getMasterPeakL()
-                val mR = NativeEngine.getMasterPeakR()
+                val nextHoldL = maxOf(mL, masterHoldL * 0.94f)
+                val nextHoldR = maxOf(mR, masterHoldR * 0.94f)
+                if (kotlin.math.abs(mL - masterPeakL) > 0.008f || kotlin.math.abs(mR - masterPeakR) > 0.008f ||
+                    kotlin.math.abs(nextHoldL - masterHoldL) > 0.008f || kotlin.math.abs(nextHoldR - masterHoldR) > 0.008f ||
+                    kotlin.math.abs(lufs - masterLufs) > 0.2f || kotlin.math.abs(corr - masterCorrelation) > 0.02f) {
+                    changed = true
+                }
                 masterPeakL = mL
                 masterPeakR = mR
-                masterHoldL = maxOf(mL, masterHoldL * 0.94f)
-                masterHoldR = maxOf(mR, masterHoldR * 0.94f)
-                masterLufs = NativeEngine.getMasterLufs().coerceIn(-70f, 3f)
-                masterCorrelation = NativeEngine.getMasterCorrelation().coerceIn(-1f, 1f)
-                meterTick++
-            } else {
+                masterHoldL = nextHoldL
+                masterHoldR = nextHoldR
+                masterLufs = lufs
+                masterCorrelation = corr
+                if (changed) meterTick++
+            } else if (!isEngineRunning) {
                 var any = false
                 for (ch in 0 until NativeEngine.NUM_MIXER_CHANNELS) {
-                    if (channelPeaksL[ch] > 0.001f || channelPeaksR[ch] > 0.001f) any = true
+                    if (channelPeaksL[ch] > 0.002f || channelPeaksR[ch] > 0.002f ||
+                        channelHoldsL[ch] > 0.002f || channelHoldsR[ch] > 0.002f) any = true
                     channelPeaksL[ch] *= 0.78f
                     channelPeaksR[ch] *= 0.78f
                     channelHoldsL[ch] *= 0.85f
                     channelHoldsR[ch] *= 0.85f
                 }
-                if (masterPeakL > 0.001f || masterPeakR > 0.001f) any = true
+                if (masterPeakL > 0.002f || masterPeakR > 0.002f || masterHoldL > 0.002f || masterHoldR > 0.002f) any = true
                 masterPeakL *= 0.78f
                 masterPeakR *= 0.78f
                 masterHoldL *= 0.85f
@@ -309,53 +347,37 @@ fun MixerView(
                 )
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!isCompactWidth) {
-                        Text(
-                            text = "10 CH",
-                            fontFamily = v.bodyFont,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 9.sp,
-                            color = mixerAccent,
-                            modifier = Modifier.padding(end = 3.dp)
-                        )
-                    }
-                    MixerStripSize.entries.forEach { mode ->
-                        val active = stripSize == mode
-                        val tag = when (mode) {
-                            MixerStripSize.SMALL -> "mixer_size_small"
-                            MixerStripSize.MEDIUM -> "mixer_size_medium"
-                            MixerStripSize.BIG -> "mixer_size_big"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clickable { stripSize = mode }
-                                .padding(vertical = 8.dp, horizontal = 2.dp)
-                                .testTag(tag),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(26.dp)
-                                    .clip(RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp)))
-                                    .background(if (active) mixerAccent else mixerSlotEmpty)
-                                    .border(1.dp, if (active) Color.White else mixerBorder, RoundedCornerShape(v.cornerRadiusDp.coerceAtLeast(3.dp))),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    fontFamily = v.bodyFont,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 9.sp,
-                                    color = if (active) Color.Black else mixerTextSecondary
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = if (isCompactWidth) "SM" else "WIDTH",
+                        fontFamily = v.bodyFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 8.sp,
+                        color = mixerTextSecondary
+                    )
+                    Slider(
+                        value = customStripWidthDp,
+                        onValueChange = { customStripWidthDp = it.coerceIn(36f, 124f) },
+                        valueRange = 36f..124f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = mixerAccent,
+                            activeTrackColor = mixerAccent,
+                            inactiveTrackColor = mixerSlotEmpty
+                        ),
+                        modifier = Modifier
+                            .width(if (isCompactWidth) 110.dp else 148.dp)
+                            .height(48.dp)
+                            .testTag("mixer_width_slider")
+                    )
+                    Text(
+                        text = "${customStripWidthDp.toInt()}dp",
+                        fontFamily = v.bodyFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = mixerAccent
+                    )
                 }
             }
 
@@ -380,6 +402,7 @@ fun MixerView(
                     KoalaChannelStrip(
                         channel = ch,
                         stripSize = stripSize,
+                        stripWidthDp = customStripWidthDp.toInt(),
                         routedPads = routedPads,
                         peakL = channelPeaksL[chIdx],
                         peakR = channelPeaksR[chIdx],
@@ -419,6 +442,14 @@ fun MixerView(
                             }
                             onUpdateChannel(chIdx) { it.copy(slots = updatedSlots) }
                         },
+                        onSpatialPanDrag = { px, py, pz ->
+                            NativeEngine.setMixerChannelSpatialPan(chIdx, px, py, pz)
+                        },
+                        onSpatialPanCommit = { px, py, pz ->
+                            NativeEngine.setMixerChannelSpatialPan(chIdx, px, py, pz)
+                            onUpdateChannel(chIdx) { it.copy(pan = px, panY = py, panZ = pz) }
+                        },
+                        onOpenSpatialPanPopup = { spatialPanChannelIndex = chIdx },
                         draggingSlotKey = draggingSlotKey,
                         dropTarget = dropTarget,
                         onRegisterSlotBounds = { sIdx, rect -> slotBounds[chIdx to sIdx] = rect },
@@ -433,6 +464,7 @@ fun MixerView(
                 KoalaMainStrip(
                     masterChannel = masterBus,
                     stripSize = stripSize,
+                    mainWidthDp = (customStripWidthDp.toInt() + 18).coerceIn(44, 142),
                     masterVolume = masterVolume,
                     masterMuted = masterMuted,
                     peakL = masterPeakL,
@@ -761,12 +793,31 @@ fun MixerView(
                 }
             },
             onAssignPadToChannel = onAssignPadToChannel,
-            onPanChange = { v -> NativeEngine.setMixerChannelPan(chIdx, v) },
+            onPanChange = { v -> NativeEngine.setMixerChannelSpatialPan(chIdx, v, ch.panY, ch.panZ) },
             onPanCommit = { v ->
-                NativeEngine.setMixerChannelPan(chIdx, v)
+                NativeEngine.setMixerChannelSpatialPan(chIdx, v, ch.panY, ch.panZ)
                 onUpdateChannel(chIdx) { it.copy(pan = v) }
             },
             onDismiss = { routingChannelIndex = null }
+        )
+    }
+
+    // Floating 3D XYZ Spatial Stage Popup for any of the 10 mixer channels
+    spatialPanChannelIndex?.let { chIdx ->
+        val chCfg = channels.getOrNull(chIdx) ?: MixerChannelConfig(chIdx)
+        SpatialPan3dPopup(
+            channelIndex = chIdx,
+            initialX = chCfg.pan,
+            initialY = chCfg.panY,
+            initialZ = chCfg.panZ,
+            onSpatialDrag = { px, py, pz ->
+                NativeEngine.setMixerChannelSpatialPan(chIdx, px, py, pz)
+            },
+            onSpatialCommit = { px, py, pz ->
+                NativeEngine.setMixerChannelSpatialPan(chIdx, px, py, pz)
+                onUpdateChannel(chIdx) { it.copy(pan = px, panY = py, panZ = pz) }
+            },
+            onDismiss = { spatialPanChannelIndex = null }
         )
     }
 }
@@ -789,6 +840,7 @@ private fun syncChannelChainToNative(channelIndex: Int, slots: List<MixerSlotCon
 private fun KoalaChannelStrip(
     channel: MixerChannelConfig,
     stripSize: MixerStripSize,
+    stripWidthDp: Int = stripSize.stripWidthDp,
     routedPads: List<Int>,
     peakL: Float,
     peakR: Float,
@@ -801,6 +853,9 @@ private fun KoalaChannelStrip(
     onToggleMute: () -> Unit,
     onToggleSolo: () -> Unit,
     onToggleAllFxBypass: () -> Unit = {},
+    onSpatialPanDrag: (Float, Float, Float) -> Unit = { _, _, _ -> },
+    onSpatialPanCommit: (Float, Float, Float) -> Unit = { _, _, _ -> },
+    onOpenSpatialPanPopup: () -> Unit = {},
     draggingSlotKey: Pair<Int, Int>? = null,
     dropTarget: SlotDropResult = SlotDropResult.None,
     onRegisterSlotBounds: (Int, Rect) -> Unit = { _, _ -> },
@@ -831,7 +886,7 @@ private fun KoalaChannelStrip(
         val peakMax = maxOf(peakL, peakR).coerceIn(0f, 1.15f)
         Column(
             modifier = Modifier
-                .width(stripSize.stripWidthDp.dp)
+                .width(stripWidthDp.dp)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(chCorner))
                 .background(stripBg)
@@ -1068,13 +1123,26 @@ private fun KoalaChannelStrip(
                     color = if (channel.solo) Color.Black else accentCol
                 )
             }
+
+            // Bottom 3D XYZ Spatial Pan indicator (SMALL strip — tap to open stage popup)
+            MiniSpatialPan3dPad(
+                channelIndex = chIdx,
+                panX = channel.pan,
+                panY = channel.panY,
+                panZ = channel.panZ,
+                isSmall = true,
+                isMedium = false,
+                onSpatialDrag = onSpatialPanDrag,
+                onSpatialCommit = onSpatialPanCommit,
+                onOpenPopup = onOpenSpatialPanPopup
+            )
         }
         return
     }
 
     Column(
         modifier = Modifier
-            .width(stripSize.stripWidthDp.dp)
+            .width(stripWidthDp.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(chCorner))
             .background(stripBg)
@@ -1342,6 +1410,19 @@ private fun KoalaChannelStrip(
                 )
             }
         }
+
+        // Bottom 3D XYZ Spatial Pan radar (all 10 channels — drag XY, tap for full XYZ popup, double-tap reset)
+        MiniSpatialPan3dPad(
+            channelIndex = chIdx,
+            panX = channel.pan,
+            panY = channel.panY,
+            panZ = channel.panZ,
+            isSmall = false,
+            isMedium = isMedium,
+            onSpatialDrag = onSpatialPanDrag,
+            onSpatialCommit = onSpatialPanCommit,
+            onOpenPopup = onOpenSpatialPanPopup
+        )
     }
 }
 
@@ -1349,6 +1430,7 @@ private fun KoalaChannelStrip(
 private fun KoalaMainStrip(
     masterChannel: MixerChannelConfig,
     stripSize: MixerStripSize,
+    mainWidthDp: Int = stripSize.mainWidthDp,
     masterVolume: Float,
     masterMuted: Boolean,
     peakL: Float,
@@ -1382,7 +1464,7 @@ private fun KoalaMainStrip(
 
     Column(
         modifier = Modifier
-            .width(stripSize.mainWidthDp.dp)
+            .width(mainWidthDp.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(masterCorner))
             .background(mainStripBg)

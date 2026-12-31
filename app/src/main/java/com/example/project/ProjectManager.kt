@@ -101,6 +101,26 @@ object ProjectManager {
     }
 
     /**
+     * Fast (< 1ms) check used on app reopen to keep light projects instant (Koala-style)
+     * and show a loading overlay immediately only for heavy projects.
+     */
+    fun isHeavyProject(projectDir: File): Boolean {
+        if (!projectDir.exists()) return false
+        val files = projectDir.listFiles() ?: return false
+        var totalAudioBytes = 0L
+        var audioFileCount = 0
+        for (f in files) {
+            if (!f.isFile) continue
+            val name = f.name
+            if (name.endsWith(".wav", ignoreCase = true) || name.endsWith(".flac", ignoreCase = true)) {
+                totalAudioBytes += f.length()
+                audioFileCount++
+            }
+        }
+        return totalAudioBytes >= 12L * 1024L * 1024L || audioFileCount >= 12
+    }
+
+    /**
      * Debounced auto-save: delays 2000ms after last edit before triggering save.
      */
     fun scheduleAutoSave(scope: CoroutineScope, onSave: suspend () -> Unit) {
@@ -202,6 +222,11 @@ object ProjectManager {
                     put("eq", eqObj)
                     put("isSynfonex", pad.isSynfonex)
                     put("synfonexPresetId", pad.synfonexPresetId)
+                    if (pad.waveformPeaks.isNotEmpty()) {
+                        put("waveformPeaks", JSONArray().apply {
+                            pad.waveformPeaks.forEach { pk -> put(pk.toDouble()) }
+                        })
+                    }
                 }
                 padsArray.put(padObj)
 
@@ -234,6 +259,8 @@ object ProjectManager {
                     put("channelIndex", ch.channelIndex)
                     put("volume", ch.volume.toDouble())
                     put("pan", ch.pan.toDouble())
+                    put("panY", ch.panY.toDouble())
+                    put("panZ", ch.panZ.toDouble())
                     put("mute", ch.mute)
                     put("solo", ch.solo)
                     put("slots", slotsArray)
@@ -322,6 +349,9 @@ object ProjectManager {
                     put("pitchSemitones", track.pitchSemitones.toDouble())
                     put("pan", track.pan.toDouble())
                     put("solo", track.solo)
+                    put("unrouted", track.unrouted)
+                    put("bypassMasterFx", track.bypassMasterFx)
+                    put("mixerTrack", track.mixerTrack)
                     put("sampleId", track.sampleId)
                     put("waveformPeaks", peaksArr)
                 })
@@ -386,9 +416,9 @@ object ProjectManager {
             }
             root.put("timelineAutomationClips", autoClipsArray)
 
-            // Write project.json
+            // Write compact project.json for fast Koala-style save/reopen I/O
             val projectFile = File(projectDir, PROJECT_FILE_NAME)
-            projectFile.writeText(root.toString(2))
+            projectFile.writeText(root.toString())
 
             Log.i(TAG, "Project saved to ${projectFile.absolutePath}")
             Result.success(Unit)
@@ -402,9 +432,11 @@ object ProjectManager {
         context: Context,
         projectDir: File,
         targetSampleRate: Int,
-        onProgress: (Float, String) -> Unit
+        onProgress: (Float, String) -> Unit,
+        onMetadataReady: ((ProjectData) -> Unit)? = null
     ): Result<ProjectData> = withContext(Dispatchers.IO) {
         try {
+            val tStart = android.os.SystemClock.elapsedRealtime()
             val projectFile = File(projectDir, PROJECT_FILE_NAME)
             if (!projectFile.exists()) {
                 return@withContext Result.failure(Exception("Project file not found at ${projectFile.absolutePath}"))
@@ -413,6 +445,8 @@ object ProjectManager {
             onProgress(0.05f, "Reading project configuration...")
             val jsonStr = projectFile.readText()
             val root = JSONObject(jsonStr)
+            val tJson = android.os.SystemClock.elapsedRealtime()
+            Log.d("StartupPerf", "project_json_parse_ms=${tJson - tStart} bytes=${jsonStr.length}")
 
             // 1. Metadata
             val metaObj = root.optJSONObject("metadata") ?: JSONObject()
@@ -564,7 +598,17 @@ object ProjectManager {
                     highGainDb = eqObj?.optDouble("highGainDb", 0.0)?.toFloat() ?: 0f
                 )
 
-                onProgress(padProgress, "Loading pad ${i + 1}/$totalPads: $padName...")
+                val padPeaksList = mutableListOf<Float>()
+                val padPeaksArr = padObj?.optJSONArray("waveformPeaks")
+                if (padPeaksArr != null) {
+                    for (pkIdx in 0 until padPeaksArr.length()) {
+                        padPeaksList.add(padPeaksArr.optDouble(pkIdx, 0.1).toFloat())
+                    }
+                }
+
+                if (isLoaded || i % 16 == 0 || i == totalPads - 1) {
+                    onProgress(padProgress, "Loading pad ${i + 1}/$totalPads: $padName...")
+                }
 
                 if (isLoaded) {
                     val sampleFile = File(projectDir, sampleFileName.ifEmpty { "pad_$padIdx.wav" })
@@ -577,6 +621,13 @@ object ProjectManager {
                                 frames = decoded.frames,
                                 sampleRate = decoded.sampleRate
                             )
+                            if (padPeaksList.isEmpty()) {
+                                val step = (decoded.waveform.size / 48).coerceAtLeast(1)
+                                for (k in 0 until decoded.waveform.size step step) {
+                                    if (padPeaksList.size >= 48) break
+                                    padPeaksList.add(decoded.waveform[k])
+                                }
+                            }
                         }
                     } else {
                         NativeEngine.clearPad(padIdx)
@@ -629,20 +680,37 @@ object ProjectManager {
                         scale = scale,
                         eq = eqConfig,
                         isSynfonex = isSynfonex,
-                        synfonexPresetId = synfonexPresetId
+                        synfonexPresetId = synfonexPresetId,
+                        waveformPeaks = padPeaksList
                     )
                 )
             }
+            val tPads = android.os.SystemClock.elapsedRealtime()
+            Log.d("StartupPerf", "pads_load_ms=${tPads - tJson} loaded_count=${padConfigs.count { it.isLoaded }}")
+            onMetadataReady?.invoke(
+                ProjectData(
+                    metadata = metadata,
+                    pads = padConfigs.toList(),
+                    fxParams = fxParams,
+                    patterns = patterns,
+                    mixerChannels = emptyList(),
+                    patternBank = restoredBank,
+                    activePatternIndex = activePatternIdx
+                )
+            )
 
             // 5. Restore 10-Channel Mixer + MAIN Master Bus (Bus 10) & 10 Plugin Slots each
+            // Only push clear commands for slots that are actually populated to avoid queue saturation on reopen.
             for (ch in 0 until NativeEngine.TOTAL_MIXER_BUSES) {
                 NativeEngine.setMixerChannelVolume(ch, if (ch == NativeEngine.MASTER_BUS_CHANNEL) 0.95f else 0.85f)
                 NativeEngine.setMixerChannelPan(ch, 0.0f)
                 NativeEngine.setMixerChannelMute(ch, false)
                 NativeEngine.setMixerChannelSolo(ch, false)
                 for (sl in 0 until NativeEngine.NUM_MIXER_SLOTS) {
-                    NativeEngine.setMixerSlotPlugin(ch, sl, 0)
-                    NativeEngine.setMixerSlotBypass(ch, sl, false)
+                    if (NativeEngine.getMixerSlotPlugin(ch, sl) != 0) {
+                        NativeEngine.setMixerSlotPlugin(ch, sl, 0)
+                        NativeEngine.setMixerSlotBypass(ch, sl, false)
+                    }
                 }
             }
             val restoredChannels = mutableListOf<MixerChannelConfig>()
@@ -655,11 +723,13 @@ object ProjectManager {
                     val defaultVol = if (chIdx == NativeEngine.MASTER_BUS_CHANNEL) 0.95 else 0.85
                     val vol = chObj.optDouble("volume", defaultVol).toFloat()
                     val pan = chObj.optDouble("pan", 0.0).toFloat()
+                    val panY = chObj.optDouble("panY", 0.0).toFloat().coerceIn(-1f, 1f)
+                    val panZ = chObj.optDouble("panZ", 0.0).toFloat().coerceIn(-1f, 1f)
                     val mute = chObj.optBoolean("mute", false)
                     val solo = chObj.optBoolean("solo", false)
                     if (chIdx != NativeEngine.MASTER_BUS_CHANNEL) {
                         NativeEngine.setMixerChannelVolume(chIdx, vol)
-                        NativeEngine.setMixerChannelPan(chIdx, pan)
+                        NativeEngine.setMixerChannelSpatialPan(chIdx, pan, panY, panZ)
                         NativeEngine.setMixerChannelMute(chIdx, mute)
                         NativeEngine.setMixerChannelSolo(chIdx, solo)
                     }
@@ -687,7 +757,7 @@ object ProjectManager {
                             slotConfigs.add(MixerSlotConfig(sIdx, pType, bypassed, pList))
                         }
                     }
-                    restoredChannels.add(MixerChannelConfig(chIdx, vol, pan, mute, solo, slotConfigs))
+                    restoredChannels.add(MixerChannelConfig(chIdx, vol, pan, mute, solo, slotConfigs, panY, panZ))
                 }
             }
 
@@ -720,6 +790,9 @@ object ProjectManager {
                     val pitchSemitones = tObj.optDouble("pitchSemitones", 0.0).toFloat().coerceIn(-24f, 24f)
                     val pan = tObj.optDouble("pan", 0.0).toFloat().coerceIn(-1f, 1f)
                     val solo = tObj.optBoolean("solo", false)
+                    val unrouted = tObj.optBoolean("unrouted", false)
+                    val bypassMasterFx = tObj.optBoolean("bypassMasterFx", false)
+                    val mixerTrack = tObj.optInt("mixerTrack", 0).coerceIn(0, NativeEngine.NUM_MIXER_CHANNELS)
                     val peaksList = mutableListOf<Float>()
                     val peaksArr = tObj.optJSONArray("waveformPeaks")
                     if (peaksArr != null) {
@@ -756,6 +829,8 @@ object ProjectManager {
                     NativeEngine.setTimelineTrackParam(idx, NativeEngine.TIMELINE_PARAM_PITCH, pitchSemitones)
                     NativeEngine.setTimelineTrackParam(idx, NativeEngine.TIMELINE_PARAM_PAN, pan)
                     NativeEngine.setTimelineTrackParam(idx, NativeEngine.TIMELINE_PARAM_SOLO, if (solo) 1f else 0f)
+                    NativeEngine.setTimelineTrackParam(idx, NativeEngine.TIMELINE_PARAM_BYPASS_MASTER_FX, if (bypassMasterFx) 1f else 0f)
+                    NativeEngine.setTimelineTrackParam(idx, NativeEngine.TIMELINE_PARAM_MIXER_CH, (mixerTrack - 1).toFloat())
 
                     restoredTimeline.add(
                         TimelineTrackConfig(
@@ -779,6 +854,9 @@ object ProjectManager {
                             pitchSemitones = pitchSemitones,
                             pan = pan,
                             solo = solo,
+                            unrouted = unrouted,
+                            bypassMasterFx = bypassMasterFx,
+                            mixerTrack = mixerTrack,
                             sampleId = tObj.optString("sampleId", ""),
                             waveformPeaks = peaksList
                         )
@@ -875,6 +953,8 @@ object ProjectManager {
                 }
             }
 
+            val tDone = android.os.SystemClock.elapsedRealtime()
+            Log.d("StartupPerf", "project_total_load_ms=${tDone - tStart} timeline_tracks=${restoredTimeline.count { it.isLoaded }}")
             onProgress(1.0f, "Project successfully restored!")
             Result.success(
                 ProjectData(

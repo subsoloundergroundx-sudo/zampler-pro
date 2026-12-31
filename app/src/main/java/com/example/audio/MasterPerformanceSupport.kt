@@ -16,7 +16,8 @@ import kotlin.math.roundToInt
 
 enum class ConsolidationMode {
     RAW,
-    WITH_FX
+    WITH_FX,
+    WITH_MASTER_FX
 }
 
 data class PatternRenderOptions(
@@ -40,12 +41,30 @@ data class PatternConsolidatePrompt(
     val targetPadIndex: Int
 )
 
+data class PatternDropPrompt(
+    val sourceSlotIndex: Int,
+    val targetSlotIndex: Int
+)
+
+data class RecordSongFinishPrompt(
+    val filePath: String,
+    val fileName: String
+)
+
+enum class MasterConsolidateTarget(val label: String) {
+    NONE("OFF"),
+    TIMELINE("TIMELINE"),
+    PADS("PADS")
+}
+
 data class MasterRecorderConfig(
     val recordMasterBus: Boolean = true,
     val recordPadTriggers: Boolean = true,
     val recordMidiEvents: Boolean = true,
     val recordAutomationLanes: Boolean = true,
-    val autoQuantizeEvents: Boolean = true
+    val autoQuantizeEvents: Boolean = true,
+    val countIn3s: Boolean = false,
+    val consolidateTarget: MasterConsolidateTarget = MasterConsolidateTarget.NONE
 )
 
 enum class MasterExportFormat(
@@ -171,9 +190,9 @@ class MasterPerformanceCaptureSession {
         val elapsedSec = ((System.nanoTime() - startTimeNs).coerceAtLeast(0L)) / 1_000_000_000.0
         val wallBeat = recordingStartBeat + (elapsedSec * (bpm / 60.0)).toFloat().coerceAtLeast(0f)
         val supplied = beatSupplier?.invoke()
-        // Prefer real Timeline playhead when available and valid; otherwise fall back to wall clock from startBeat
-        return if (supplied != null && supplied >= 0f && supplied.isFinite()) {
-            max(recordingStartBeat, supplied)
+        // Prefer exact C++ audio playhead when playing/valid; fall back to monotonic wall clock when stopped
+        return if (supplied != null && supplied > 0f && supplied.isFinite()) {
+            supplied
         } else {
             wallBeat
         }
@@ -297,11 +316,12 @@ data class MasterCommitResult(
 object MasterTimelineCommitter {
 
     fun resolveConsolidationOptions(mode: ConsolidationMode): PatternRenderOptions {
-        val applyFx = (mode == ConsolidationMode.WITH_FX)
+        val applyChannelFx = (mode == ConsolidationMode.WITH_FX || mode == ConsolidationMode.WITH_MASTER_FX)
+        val applyMasterFx = (mode == ConsolidationMode.WITH_MASTER_FX)
         return PatternRenderOptions(
-            includeInserts = applyFx,
-            includeSends = applyFx,
-            includeMasterFx = false
+            includeInserts = applyChannelFx,
+            includeSends = applyChannelFx,
+            includeMasterFx = applyMasterFx
         )
     }
 
@@ -312,6 +332,31 @@ object MasterTimelineCommitter {
 
     fun masterExportFileName(ext: String): String = "zampler_master_performance.${ext.lowercase()}"
 
+    fun recQuantModeToSnapBeats(qMode: Int): Float = when (qMode) {
+        NativeEngine.REC_QUANT_FREE -> 0f
+        NativeEngine.REC_QUANT_1_32 -> 0.125f
+        NativeEngine.REC_QUANT_1_16 -> 0.25f
+        NativeEngine.REC_QUANT_1_8 -> 0.5f
+        NativeEngine.REC_QUANT_1_4 -> 1.0f
+        NativeEngine.REC_QUANT_1_2 -> 2.0f
+        NativeEngine.REC_QUANT_BAR -> 4.0f
+        else -> 0.25f
+    }
+
+    fun timelineSnapToRecQuantMode(snap: com.example.ui.components.TimelineSnap, pxPerBeatDp: Float = 36f): Int {
+        if (snap == com.example.ui.components.TimelineSnap.NONE) return NativeEngine.REC_QUANT_FREE
+        val beats = com.example.ui.components.effectiveTimelineSnapBeats(snap, pxPerBeatDp)
+        return when {
+            beats <= 0f -> NativeEngine.REC_QUANT_FREE
+            beats <= 0.16f -> NativeEngine.REC_QUANT_1_32
+            beats <= 0.35f -> NativeEngine.REC_QUANT_1_16
+            beats <= 0.75f -> NativeEngine.REC_QUANT_1_8
+            beats <= 1.5f -> NativeEngine.REC_QUANT_1_4
+            beats <= 3.0f -> NativeEngine.REC_QUANT_1_2
+            else -> NativeEngine.REC_QUANT_BAR
+        }
+    }
+
     fun commitEventsToTimeline(
         patternBank: List<PatternSlotConfig>,
         preferredPatternIndex: Int,
@@ -320,14 +365,20 @@ object MasterTimelineCommitter {
         timelineLanes: List<TimelineLaneConfig>,
         log: MasterEventLog,
         autoQuantize: Boolean,
-        originBeat: Float? = null
+        originBeat: Float? = null,
+        quantizeMode: Int? = null,
+        commitNotes: Boolean = true,
+        snapBeatsOverride: Float? = null
     ): MasterCommitResult {
         var newBank = patternBank
         var committedPatIdx: Int? = null
         var newPatClips = timelinePatternClips
         val baseBeat = originBeat?.coerceAtLeast(0f)
+        val effectiveQuantMode = quantizeMode ?: if (autoQuantize) NativeEngine.REC_QUANT_1_16 else NativeEngine.REC_QUANT_FREE
+        val effectiveSnapBeats = (snapBeatsOverride ?: recQuantModeToSnapBeats(effectiveQuantMode)).coerceAtLeast(0f)
+        val isFreeMode = !autoQuantize || effectiveQuantMode == NativeEngine.REC_QUANT_FREE || effectiveSnapBeats <= 0f
 
-        if (log.noteEvents.isNotEmpty()) {
+        if (commitNotes && log.noteEvents.isNotEmpty()) {
             val targetIdx = if (patternBank.getOrNull(preferredPatternIndex)?.notes?.isEmpty() == true) {
                 preferredPatternIndex
             } else {
@@ -350,11 +401,13 @@ object MasterTimelineCommitter {
             val maxTicks = normalizedLen * 2
             val convertedNotes = relNotes.map { ev ->
                 val rawFloatStep = ev.beatPos * 4f
-                val (tick, shift) = if (autoQuantize) {
-                    val quantizedStep = rawFloatStep.roundToInt().coerceIn(0, normalizedLen - 1)
-                    (quantizedStep * 2) to 0f
-                } else {
+                val (tick, shift) = if (isFreeMode) {
+                    // FREE / NONE mode: preserve exact unquantized continuous micro-timing!
                     PatternBankUtils.floatStepToTickAndShift(rawFloatStep, normalizedLen)
+                } else {
+                    val snappedBeat = ((ev.beatPos / effectiveSnapBeats).roundToInt() * effectiveSnapBeats).coerceAtLeast(0f)
+                    val snappedTick = (snappedBeat * 8f).roundToInt().coerceIn(0, maxTicks - 1)
+                    snappedTick to 0f
                 }
                 SequenceNote(
                     padIndex = ev.padIndex,
@@ -407,16 +460,17 @@ object MasterTimelineCommitter {
                 }
                 val rawLen = max(log.durationBeats, (events.maxOfOrNull { it.beatPos } ?: 0f) + 0.25f)
                 val clipLen = (ceil(rawLen * 4f) / 4f).coerceAtLeast(1f)
+                val dedupeEps = if (isFreeMode) 0.004f else 0.04f
                 val pts = events.map { ev ->
-                    val offset = if (autoQuantize) {
-                        ((ev.beatPos * 4f).roundToInt() / 4f).coerceIn(0f, clipLen)
-                    } else {
+                    val offset = if (isFreeMode) {
                         ev.beatPos.coerceIn(0f, clipLen)
+                    } else {
+                        ((ev.beatPos / effectiveSnapBeats).roundToInt() * effectiveSnapBeats).coerceIn(0f, clipLen)
                     }
                     AutomationPoint(beatOffset = offset, valueNorm = ev.valueNorm.coerceIn(0f, 1f))
                 }.sortedBy { it.beatOffset }
                     .fold(mutableListOf<AutomationPoint>()) { acc, p ->
-                        if (acc.isNotEmpty() && kotlin.math.abs(acc.last().beatOffset - p.beatOffset) < 0.05f) {
+                        if (acc.isNotEmpty() && kotlin.math.abs(acc.last().beatOffset - p.beatOffset) < dedupeEps) {
                             acc[acc.lastIndex] = p
                         } else {
                             acc.add(p)

@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">PadSampler</string>
+    <string name="splash_zampler_content_description">ZamPLER loading</string>
+    <string name="splash_restoring_project">RESTORING PROJECT…</string>
 </resources>

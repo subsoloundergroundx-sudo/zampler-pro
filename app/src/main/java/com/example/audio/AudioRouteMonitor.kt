@@ -21,10 +21,14 @@ data class AudioRouteInfo(
     val routeType: AudioRouteType = AudioRouteType.SPEAKER,
     val deviceName: String = "Built-in Speaker",
     val sampleRate: Int = 48000,
-    val framesPerBurst: Int = 192
+    val framesPerBurst: Int = 192,
+    val supportedSampleRates: List<Int> = emptyList()
 ) {
     val isBluetooth: Boolean
         get() = routeType == AudioRouteType.BLUETOOTH
+
+    val isUsbDac: Boolean
+        get() = routeType == AudioRouteType.USB
 }
 
 /**
@@ -33,7 +37,8 @@ data class AudioRouteInfo(
 data class OutputDeviceDescriptor(
     val id: Int,
     val type: Int,
-    val name: String
+    val name: String,
+    val supportedSampleRates: List<Int> = emptyList()
 )
 
 object AudioRouteClassifier {
@@ -85,43 +90,56 @@ object AudioRouteClassifier {
     }
 
     /**
+     * Picks the best real-time Bit-Perfect DAC sample rate supported by the USB-C device.
+     * Prefers 96kHz/48kHz/44.1kHz native rates within safe DSP bounds (44.1kHz..96kHz).
+     */
+    fun selectBitPerfectSampleRate(supportedRates: List<Int>, fallbackRate: Int = 48000): Int {
+        val valid = supportedRates.filter { it in 44100..96000 }.distinct()
+        if (valid.isEmpty()) return fallbackRate.coerceIn(44100, 96000)
+        if (fallbackRate in valid && fallbackRate >= 48000) return fallbackRate
+        return when {
+            48000 in valid -> 48000
+            96000 in valid -> 96000
+            88200 in valid -> 88200
+            44100 in valid -> 44100
+            else -> valid.maxOrNull() ?: fallbackRate.coerceIn(44100, 96000)
+        }
+    }
+
+    /**
      * Resolves the active user-facing audio route category and name from available output devices.
-     * Note: When wired/USB and Bluetooth are both connected, wired/USB typically takes priority on Android
-     * if plugged in most recently, while Bluetooth vs Speaker prioritizes external routes.
+     * Prioritizes USB-C DACs when connected so Bit-Perfect optimization targets the external DAC cleanly.
      */
     fun classify(
         outputs: List<OutputDeviceDescriptor>,
         sampleRate: Int,
         framesPerBurst: Int
     ): AudioRouteInfo {
-        val wired = outputs.lastOrNull { isWiredType(it.type) }
         val usb = outputs.lastOrNull { isUsbType(it.type) }
+        val wired = outputs.lastOrNull { isWiredType(it.type) }
         val bluetooth = outputs.lastOrNull { isBluetoothType(it.type) }
 
         return when {
-            bluetooth != null && wired == null && usb == null -> AudioRouteInfo(
-                routeType = AudioRouteType.BLUETOOTH,
-                deviceName = bluetooth.name.ifBlank { "Bluetooth Audio" },
+            usb != null -> AudioRouteInfo(
+                routeType = AudioRouteType.USB,
+                deviceName = usb.name.ifBlank { "USB-C DAC Audio" },
                 sampleRate = sampleRate,
-                framesPerBurst = framesPerBurst
+                framesPerBurst = framesPerBurst,
+                supportedSampleRates = usb.supportedSampleRates.filter { it in 8000..192000 }.distinct().sorted()
             )
             wired != null -> AudioRouteInfo(
                 routeType = AudioRouteType.WIRED,
                 deviceName = wired.name.ifBlank { "Wired Headphones" },
                 sampleRate = sampleRate,
-                framesPerBurst = framesPerBurst
-            )
-            usb != null -> AudioRouteInfo(
-                routeType = AudioRouteType.USB,
-                deviceName = usb.name.ifBlank { "USB Audio" },
-                sampleRate = sampleRate,
-                framesPerBurst = framesPerBurst
+                framesPerBurst = framesPerBurst,
+                supportedSampleRates = wired.supportedSampleRates.filter { it in 8000..192000 }.distinct().sorted()
             )
             bluetooth != null -> AudioRouteInfo(
                 routeType = AudioRouteType.BLUETOOTH,
                 deviceName = bluetooth.name.ifBlank { "Bluetooth Audio" },
                 sampleRate = sampleRate,
-                framesPerBurst = framesPerBurst
+                framesPerBurst = framesPerBurst,
+                supportedSampleRates = bluetooth.supportedSampleRates.filter { it in 8000..192000 }.distinct().sorted()
             )
             else -> AudioRouteInfo(
                 routeType = AudioRouteType.SPEAKER,
@@ -188,7 +206,8 @@ class AudioRouteMonitor(
             OutputDeviceDescriptor(
                 id = dev.id,
                 type = dev.type,
-                name = dev.productName?.toString()?.trim().orEmpty()
+                name = dev.productName?.toString()?.trim().orEmpty(),
+                supportedSampleRates = dev.sampleRates?.toList().orEmpty()
             )
         }.orEmpty()
 

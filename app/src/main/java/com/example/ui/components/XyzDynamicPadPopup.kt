@@ -102,6 +102,7 @@ fun XyzDynamicPadPopup(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.media.RegisterOverlayWindow()
         Column(
             modifier = Modifier
                 .widthIn(min = 280.dp, max = 360.dp)
